@@ -104,7 +104,9 @@ Claudes run with `--dangerously-skip-permissions`, so this is full control of th
   first"), a deadlock, and the desktop row stayed red. `Core::clear_escaped_dialogs` (in the poll
   loop) now reads the transcript of a `needs` claude that has a dialog on file. An `is_error` result
   for the dialog call followed by `[Request interrupted…` sets `waiting`. The same result followed
-  by more assistant output (a plan rejected with feedback) sets `working`.
+  by more assistant output (a plan rejected with feedback) sets `working`. A dismissal older than
+  the dialog on file (the transcript hasn't caught up yet) doesn't count — see
+  [sessions.md](sessions.md) "status words".
   **A question whose options carry a `preview` is drawn side by side** (measured on claude 2.1.296):
   a digit only moves the cursor, Enter picks, and there is no "Type something" row. So the answer is
   digit + Enter, and the phone offers no typed answer for such a question.

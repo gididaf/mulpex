@@ -303,8 +303,10 @@ list runs vertically). Terminals drag like instances: one list, one behavior.
 ## What a project tab shows
 
 Name + **two count badges in the sidebar's own dot colors**, so a tab reads the way a row does:
-**green = claudes done and idle** (`readyCount`, status `waiting`) and **red = claudes stopped on
-a question** (`needsCount`, status `needs`). An instance holding only a **watcher** — an agentalk
+**green = claudes done and idle** (`readyCount`, status `waiting`) and **red = claudes waiting on
+you** (`needsCount`: status `needs`, an open async question, a **deaf** claude — its hub listener is
+down, so peer mail won't reach it; the row shows a red `deaf` tag, claudes only, hidden when muted
+or failed — or a codex whose mail could not be delivered). An instance holding only a **watcher** — an agentalk
 pairing, its hub listener — is counted green, deliberately: it is waiting for a peer, which is
 idleness. (The updater's guard reads a separate flag for those; see
 [sessions.md](sessions.md).) Both hide at zero, and **both exclude muted

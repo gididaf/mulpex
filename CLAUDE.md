@@ -69,6 +69,8 @@ crates/mulpex-core/   headless lib: hook, mcp, persist, config (copied verbatim 
                         docs/codex.md)
                       + send (`mulpex-helper send`: a script outside any claude
                         drops mail and wakes an instance — docs/hub.md)
+                      + questions (async AskUserQuestion cards: the hook saves them,
+                        hub_question_edit/cancel change them, the app answers — docs/hub.md)
 crates/mulpex-helper/ bin: `hook <event>` / `mcp` / `listen` / `statusline` / `send` dispatch → mulpex-core
                       (there was a `crates/mulpex-cli/` here — `mpx`, a second host over
                        tmux — deleted 2026-09-17; see the note under this block)
@@ -134,6 +136,7 @@ src/                  Svelte/Vite frontend
   lib/pins.ts         ⌘⇧P: reads an xterm selection with its colours (also ⌘⇧E's reader)
   lib/rightPanel.ts   the always-shown side panel: width/tab (Board + questions · Pins · Explain)
   lib/board.ts        Board mirror of the backend; edits, chunked images, drops
+  lib/questions.ts    async questions per project; the Board tab's strip (`QuestionsStrip.svelte`)
   lib/explain.ts      ⌘⇧E panel state; lib/markdown.ts sanitizes what the panel renders
   lib/components/*     ProjectTabBar, CommandPalette, TopBar, InstanceList, HubPanel,
                       TerminalPane/View, MessageReader, Rename, RightPanel (BoardTab + CardOverlay, PinsTab, ExplainTab),
@@ -183,7 +186,9 @@ software: two JSON files in the scratch dir, running our own helper. It ships wi
 
 **The teeth.** Plugin monitors are an *experimental* component, and a dead one is never restarted —
 so the arm nudge stays as the **crash-only fallback**, still gated on `armed/<id>`'s heartbeat and
-therefore silent unless the monitor is genuinely gone. `HUB_RULES` now tells instances *not* to arm
+therefore silent unless the monitor is genuinely gone — plus the turn on which Claude Code reports a
+Monitor ending, judged by whether any listener process still holds `listeners/<id>` (the dead
+listener touched the heartbeat a second ago; `hook::listener_survives_expiry`). `HUB_RULES` now tells instances *not* to arm
 one (two listeners deliver every message twice), and `quietturn/<id>` still exists to keep the rare
 fallback re-arm from spending a Sonnet call on nothing. → [docs/hub.md](docs/hub.md)
 
@@ -494,8 +499,9 @@ and cost real time; each links to the measurement that settled it.
 - **A runtime-injected turn is not a user turn.** A `<task-notification>` fires `UserPromptSubmit`
   exactly like a prompt, so anything the hook *asks the model to do* must be gated on
   `nudges_welcome` — the arm nudge landing there is what made every instance open itself after an
-  app update. The peer snapshot is the one deliberate exception, because a hub wake *is* a
-  task-notification. → [docs/hub.md](docs/hub.md)
+  app update. Two deliberate exceptions: the peer snapshot, because a hub wake *is* a
+  task-notification, and the arm nudge on a Monitor-ending notice when no listener holds
+  `listeners/<id>` (the instance is deaf otherwise). → [docs/hub.md](docs/hub.md)
 - **Every command in `lib.rs`'s `generate_handler!` is classified in `remote/rpc.rs`** (allowed from a
   remote desktop, or denied with a reason) — a test fails otherwise. An unclassified command is a
   button that silently does nothing on a remote host's tab. → [docs/remote-hosts.md](docs/remote-hosts.md)
@@ -553,4 +559,4 @@ new work more than any individual fix is.
 
 ## Last Synced Commit
 
-`9b6fb23f8f62be9174386716bbd7f5ded455de1c` — 2026-11-03
+`be951cb9111d388abc850c284cb93abc3bc79173` — 2026-11-30

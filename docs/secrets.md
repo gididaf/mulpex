@@ -68,4 +68,5 @@ Saving under a name that already exists is refused, so a typo can't overwrite a 
   (including a bash `source` round-trip of nasty values).
 - `commands.rs` `secrets_*`; `menu.rs` `secrets` (Cmd+K, listed in `is_forwarded`).
 - `App.svelte` `openSecrets` / `sendSecretsTag`: refused with a toast on an open question
-  (`needs`) or no input box. A draft is allowed; the tag is appended to it.
+  (`needs` — claudes only: a codex's `needs` is a question asked in text, and its prompt stays
+  open, `dialogOpen`) or no input box. A draft is allowed; the tag is appended to it.

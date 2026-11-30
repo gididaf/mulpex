@@ -1900,7 +1900,7 @@ fn userpromptsubmit(ctx: &Ctx) -> anyhow::Result<()> {
     if codex_wake_turn {
         parts.push(CODEX_WAKE_NOTE.to_string());
     }
-    // The Board, only while the user has it on. A standing rule, not a one-off
+    // The Board, only while it is in use (has columns). A standing rule, not a one-off
     // ask, so it rides every turn like the peer snapshot: a board change arrives
     // as a hub wake, which is exactly the turn that needs it. It cannot feed
     // itself — following it never writes `board_on`. The columns ride with it,

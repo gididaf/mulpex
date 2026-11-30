@@ -109,7 +109,11 @@ so that case is cleared from outside: `Core::clear_escaped_dialogs` in the poll 
 transcript of a `needs` claude with a `dialog/<id>.json` on file — an `is_error` result for the
 dialog call plus the interrupt line → `waiting`; plus more assistant output (a plan rejected with
 feedback) → `working`. Left red, it also deadlocked Remote Control
-([remote-control.md](remote-control.md)).
+([remote-control.md](remote-control.md)). **Only a dismissal stamped at or after the dialog file's
+mtime counts** (`escaped_dialog`, transcript `timestamp`; an entry with no readable stamp is
+ignored): the hook writes `needs` ~110 ms before Claude Code appends the new dialog's `tool_use`
+(claude 2.1.318), and a poll in that gap read the PREVIOUS, escaped dialog as this one's —
+cloud#1, 2026-11-04, an open question turned `waiting` and the phone lost its buttons.
 
 #### "the dialog's own tool" is load-bearing: a background agent's `PostToolUse` fires here too
 

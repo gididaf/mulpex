@@ -35,7 +35,9 @@ against the *local* hub:
   The `UserPromptSubmit` arm nudge survives as the **crash-only fallback**: it still fires only
   while `listener_armed(ctx)` is false (i.e. `state_dir/armed/<id>`'s mtime is stale), which the
   living listener refreshes every second — so it is silent in normal operation and comes back on
-  its own if the monitor dies or a Claude Code version drops the feature. *(`hub_spawn` children
+  its own if the monitor dies or a Claude Code version drops the feature. One more trigger since
+  the deaf-instance fix: the turn on which Claude Code reports a Monitor ending, when no listener
+  process holds `listeners/<id>` (see "A Monitor ending is a turn that may re-arm" below). *(`hub_spawn` children
   still get an injected PTY prompt — their assigned task — via `rules.rs::spawn_prompt`; nothing
   about arming rides on it.)*
 - **On wake (auto-act):** the instance calls `mcp__mulpex__hub_inbox`, acts on the message(s)
@@ -284,8 +286,10 @@ discriminator that exists but is only half-applied is the cheapest kind of bug t
 
 Two halves fix it, and both matter:
 
-- **The nudges are asked of the user's turns only** (`nudges_welcome`). The **peer snapshot is
-  deliberately not gated** — a hub wake *is* a `<task-notification>`, and it is the very turn that
+- **The nudges are asked of the user's turns only** (`nudges_welcome`), with one later exception:
+  the arm nudge on a Monitor-ending notice when no listener holds `listeners/<id>` — that turn
+  cannot recreate its own trigger, because it fires only when nothing is listening. The **peer
+  snapshot is deliberately not gated** — a hub wake *is* a `<task-notification>`, and it is the very turn that
   most needs the unread-mail count. Verified: mail planted in `inbox/<id>/` still arrives on a
   Monitor-event wake with the arm nudge suppressed.
 - **The orphan wake is blocked outright** (`orphaned_task_wake` → `{"decision":"block"}`), so no

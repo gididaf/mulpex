@@ -15,7 +15,7 @@ the reason that outlived it.)
 | `hook.rs`, `config.rs` | [../../docs/sessions.md](../../docs/sessions.md) — what each status word means and why `needs` must mean "needs YOU"; [../../docs/hub.md](../../docs/hub.md) — listener arming and naming nudges; [../../docs/remote-control.md](../../docs/remote-control.md) — the `askq`/`plan` hooks write `dialog/<id>.json` before `needs` |
 | `statusline.rs` (`mulpex-helper statusline`) | its header — `--settings` replaces the person's own statusline, so it is found (project local > project > user) and run with the same stdin; context % goes to `ctx/<id>`. [../../docs/frontend.md](../../docs/frontend.md) — the sidebar side |
 | `secrets.rs` | [../../docs/secrets.md](../../docs/secrets.md) — the file format both processes read |
-| `mcp.rs` (`hub_send`/`hub_spawn`/`hub_set_name`/`hub_board`/`hub_reply_broadcast`) | [../../docs/hub.md](../../docs/hub.md) — `hub_board` only forwards; the board lives app-side (`src-tauri/src/board.rs`) |
+| `mcp.rs` (`hub_send`/`hub_spawn`/`hub_set_name`/`hub_board`/`hub_reply_broadcast`/`hub_question_edit`/`hub_question_cancel`), `questions.rs` (async-question cards — the one format the hook, the MCP tools and the app share) | [../../docs/hub.md](../../docs/hub.md) — `hub_board` only forwards; the board lives app-side (`src-tauri/src/board.rs`) |
 | `mcp.rs` (`hub_terminal_*`), `termlog.rs` | [../../docs/shell-terminals.md](../../docs/shell-terminals.md) |
 | `registry.rs` | [../../docs/hub.md](../../docs/hub.md) — the `<project>#<n>` grammar and its ordered parser |
 | `remote.rs` | [../../docs/remote-peers.md](../../docs/remote-peers.md) |
@@ -39,6 +39,7 @@ Traps that live in this crate specifically:
   `armed/`, `relisten/`, `pids/`, `listeners/`,
   `named/`, `namenudge/`, `spawning/`, `resumed/`, `sessionid/`, `quietturn/`, `ctx/`,
   `dialog/`, `secrets/`, `agents/`, `transcript/`, `agentready/`, `wake/`, `compactreq/`, `deaf/`, `closeself/`,
+  `questions/` (`questions/<id>/<qid>.json`, plus `questions/ids/` for unique qids),
   `compactnote/`, like `peers/` already does.
 - **`userpromptsubmit`'s `additionalContext` has a 9,500-char budget** (`hook::CONTEXT_LIMIT`):
   over 10,000 Claude Code shows the model only a 2 KB preview. Fixed-size parts go first and the
@@ -54,8 +55,9 @@ Traps that live in this crate specifically:
 - **A `<task-notification>` turn is the runtime talking, not the user.** It is a real turn that
   fires `UserPromptSubmit` like any other, so anything the hook *asks the model to do* has to be
   gated on it (`nudges_welcome`) — an arm nudge injected there made the instance start the very
-  Monitor whose death causes the next one. The peer snapshot is the deliberate exception: a hub
-  wake *is* a task-notification. → [../../docs/hub.md](../../docs/hub.md)
+  Monitor whose death causes the next one. Two deliberate exceptions: the peer snapshot (a hub
+  wake *is* a task-notification), and the arm nudge on a Monitor-ending notice when no listener
+  holds `listeners/<id>` (`monitor_expiry_turn` + `listener_survives_expiry`). → [../../docs/hub.md](../../docs/hub.md)
 - **`persist.rs`'s store columns are positional** (`<uuid>[\t<name>[\tmuted[\t<id>[\t<parent>[\tcollapsed[\tauto_compact[\tname_by[\ttodos[\tagent]]]]]]]]]`,
   `agent` written only as `codex`, so a claude line is unchanged). Only
   *trailing* empties may be dropped, or the id is read back as the name.
