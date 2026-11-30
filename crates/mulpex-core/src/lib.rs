@@ -405,7 +405,7 @@ pub fn agent_of(state_dir: &std::path::Path, id: usize) -> agent::Agent {
         .unwrap_or_default()
 }
 
-/// The written address of a row: `claude#3` or `codex#3`.
+/// The written address of a row: `claude#3`, `codex#3` or `local#3`.
 pub fn addr(state_dir: &std::path::Path, id: usize) -> String {
     format!("{}#{id}", agent_of(state_dir, id).word())
 }
@@ -514,6 +514,24 @@ mod tests {
         std::fs::write(dir.join("1"), "working").unwrap();
         assert!(close_busy_reason(&dir, 1).unwrap().contains("mid-turn"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod agent_file_tests {
+    /// A local coder's row is addressed `local#N` from `agents/<id>`, while
+    /// its helper (no `MULPEX_AGENT`) speaks the Claude dialect.
+    #[test]
+    fn a_local_row_reads_back_as_local() {
+        let dir = std::env::temp_dir().join(format!("mulpex-agentfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(super::AGENTS_DIR)).unwrap();
+        std::fs::write(super::agents_path(&dir, 4), "local").unwrap();
+        assert_eq!(super::agent_of(&dir, 4), crate::agent::Agent::Local);
+        assert_eq!(super::addr(&dir, 4), "local#4");
+        assert_eq!(super::addr(&dir, 5), "claude#5");
+        assert_eq!(crate::agent::Agent::Local.cli(), crate::agent::Agent::Claude);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

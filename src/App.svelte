@@ -16,6 +16,10 @@
     reorderProjects,
     reorderSessions,
     createSession,
+    localCoderReady,
+    localCoderGet,
+    localCoderSelfConnect,
+    LOCAL_CODER_NOT_CONNECTED,
     agentStatus,
     continueInOtherAgent,
     wakeTyped,
@@ -136,6 +140,7 @@
   import SecretsDialog from "./lib/components/SecretsDialog.svelte";
   import LiveTokenDialog from "./lib/components/LiveTokenDialog.svelte";
   import SystemReplaceDialog from "./lib/components/SystemReplaceDialog.svelte";
+  import LocalCoderDialog from "./lib/components/LocalCoderDialog.svelte";
   import RemoteDialog from "./lib/components/RemoteDialog.svelte";
   import BroadcastDialog from "./lib/components/BroadcastDialog.svelte";
   import { applySummaryEvent } from "./lib/broadcast";
@@ -430,6 +435,10 @@
   /** Mulpex ▸ Live Token…: the host (0 = this machine) whose settings are open. */
   let liveTokenHost = $state<number | null>(null);
   let systemReplaceHost = $state<number | null>(null);
+  /** Local Coder ▸ Connect… / Invite… / Manage Keys…: which, on which host
+   *  (Connect is host-scoped; the admin two are always this Mac). `retry`: a
+   *  ⌘⌥L found no connection — start the local coder once Connect succeeds. */
+  let localCoderDialog = $state<{ mode: "connect" | "invite" | "keys"; host: number; retry: boolean } | null>(null);
   /** ⌘⇧O: the Remote Control dialog is open. */
   /** ⌘⇧O is open on this host's Remote Control (0 = this Mulpex), or closed. */
   let remoteFor = $state<number | null>(null);
@@ -829,10 +838,41 @@
     return p;
   }
 
-  /** ⌘T (a claude) or ⌘⌥T (a codex). */
+  /** ⌘T (a claude), ⌘⌥T (a codex) or ⌘⌥L (a local coder). */
   async function newSession(agent: Agent = "claude") {
     const h = get(activeProjectHandle);
     if (h == null) return;
+    if (agent === "local") {
+      // Connected, and the model serving — else say why instead of starting
+      // a coder whose first turn can only fail. No connection opens Connect….
+      try {
+        flashToast("Checking the local model…");
+        await localCoderReady(slotOf(h));
+      } catch (e) {
+        const msg = String(e);
+        if (msg.includes(LOCAL_CODER_NOT_CONNECTED)) {
+          // An admin Mac connects itself (or the host whose tab this is) with
+          // a key of its own, no dialog; anyone else is asked for an invite.
+          const host = slotOf(h);
+          const me = await localCoderGet(0).catch(() => null);
+          if (!me?.admin) {
+            localCoderDialog = { mode: "connect", host, retry: true };
+            return;
+          }
+          try {
+            await localCoderSelfConnect(host, host > 0 ? hostName(host) : me.machine);
+            await localCoderReady(host);
+            flashToast(`Connected ${host > 0 ? hostName(host) : "this Mac"} to the local model`);
+          } catch (e2) {
+            flashNotice(`Could not start a local coder: ${e2}`, 8000);
+            return;
+          }
+        } else {
+          flashNotice(`Could not start a local coder: ${msg}`, 8000);
+          return;
+        }
+      }
+    }
     if (agent === "codex" && !(await hasCodex(slotOf(h)))) {
       const where = isRemote(h) ? ` on ${hostName(slotOf(h))}` : "";
       flashNotice(`Codex isn't installed${where} — no \`codex\` was found (looked in ~/.local/bin and your login shell's PATH).`, 6000);
@@ -1207,7 +1247,8 @@
       return;
     }
     const host = slotOf(handle);
-    const found = await agentStatus(host).then((st) => st[to].found, () => false);
+    // `to` is never "local" (`otherAgent`); a local coder runs `claude` anyway.
+    const found = await agentStatus(host).then((st) => st[to === "codex" ? "codex" : "claude"].found, () => false);
     if (!found) {
       flashNotice(`${agentTitle(to)} isn't installed${host ? ` on ${hostName(host)}` : ""} — nothing to continue in.`, 6000);
       return;
@@ -1375,6 +1416,19 @@
         break;
       case "new_codex_session":
         if (h != null) await newSession("codex");
+        break;
+      case "new_local_coder":
+        if (h != null) await newSession("local");
+        break;
+      case "local_coder_connect":
+        // A remote host's tab connects that host.
+        localCoderDialog = { mode: "connect", host: get(activeHost), retry: false };
+        break;
+      case "local_coder_invite":
+        localCoderDialog = { mode: "invite", host: 0, retry: false };
+        break;
+      case "local_coder_keys":
+        localCoderDialog = { mode: "keys", host: 0, retry: false };
         break;
       case "new_terminal":
         if (h != null) await newTerminal();
@@ -1583,6 +1637,12 @@
       if (e.code === "KeyT" || e.code === "KeyS") {
         e.preventDefault();
         void handleMenu(e.code === "KeyT" ? "new_codex_session" : "continue_other_agent");
+        return;
+      }
+      // ⌘⌥L — New Local Coder, the same way (Option turns L into ¬).
+      if (e.code === "KeyL") {
+        e.preventDefault();
+        void handleMenu("new_local_coder");
         return;
       }
     }
@@ -2080,6 +2140,23 @@
       hostLabel={liveTokenHost > 0 ? hostName(liveTokenHost) : null}
       onclose={() => {
         liveTokenHost = null;
+        terminals.refocus();
+      }}
+    />
+  {/if}
+  {#if localCoderDialog != null}
+    {@const d = localCoderDialog}
+    <LocalCoderDialog
+      mode={d.mode}
+      host={d.host}
+      hostLabel={d.host > 0 ? hostName(d.host) : null}
+      onconnected={() => {
+        if (!d.retry) return;
+        localCoderDialog = null;
+        void newSession("local");
+      }}
+      onclose={() => {
+        localCoderDialog = null;
         terminals.refocus();
       }}
     />

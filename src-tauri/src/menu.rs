@@ -100,6 +100,10 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let new_codex_session = MenuItemBuilder::with_id("new_codex_session", "New Codex Session")
         .accelerator("Cmd+Alt+T")
         .build(app)?;
+    // ⌘⌥L: a local coder — claude on the self-hosted model (docs/local-coder.md).
+    let new_local_coder = MenuItemBuilder::with_id("new_local_coder", "New Local Coder")
+        .accelerator("Cmd+Alt+L")
+        .build(app)?;
     let new_terminal = MenuItemBuilder::with_id("new_terminal", "New Terminal")
         .accelerator("Cmd+Shift+T")
         .build(app)?;
@@ -142,6 +146,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .separator()
         .item(&new_session)
         .item(&new_codex_session)
+        .item(&new_local_coder)
         .item(&new_terminal)
         .item(&close_session)
         .separator()
@@ -294,11 +299,23 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&PredefinedMenuItem::close_window(app, None)?)
         .build()?;
 
+    // Local Coder (docs/local-coder.md). Invite… and Manage Keys… need the
+    // admin key, which only the admin Mac has — elsewhere they are not shown.
+    let lc_connect = MenuItemBuilder::with_id("local_coder_connect", "Connect…").build(app)?;
+    let mut lc_builder = SubmenuBuilder::new(app, "Local Coder").item(&lc_connect);
+    if crate::local_coder::is_admin() {
+        let lc_invite = MenuItemBuilder::with_id("local_coder_invite", "Invite…").build(app)?;
+        let lc_keys = MenuItemBuilder::with_id("local_coder_keys", "Manage Keys…").build(app)?;
+        lc_builder = lc_builder.separator().item(&lc_invite).item(&lc_keys);
+    }
+    let local_coder_menu = lc_builder.build()?;
+
     MenuBuilder::new(app)
         .item(&app_menu)
         .item(&file_menu)
         .item(&edit_menu)
         .item(&session_menu)
+        .item(&local_coder_menu)
         .item(&window_menu)
         .build()
 }

@@ -407,7 +407,7 @@ pub fn summarize(app: AppHandle, req_id: String, prompt: String) -> Result<(), S
     let agent = headless::preferred_agent();
     let mut cmd = headless::command(agent, &std::env::temp_dir())?;
     match agent {
-        Agent::Claude => cmd.args([
+        Agent::Claude | Agent::Local => cmd.args([
             "-p",
             "--model",
             "sonnet",

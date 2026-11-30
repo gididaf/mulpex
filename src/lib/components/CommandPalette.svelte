@@ -159,6 +159,8 @@
     const acts: Array<[string, string, string, boolean]> = [
       ["new_session", "New Session", "⌘T", true],
       ["new_codex_session", "New Codex Session", "⌘⌥T", true],
+      ["new_local_coder", "New Local Coder", "⌘⌥L", true],
+      ["local_coder_connect", "Local Coder: Connect…", "", true],
       ["new_terminal", "New Terminal", "⌘⇧T", true],
       ["rename", "Rename Session…", "⌘R", cur != null],
       // Confirmed even from here, unlike ⌘W/⌘⇧W: it kills a process that may be
@@ -167,7 +169,7 @@
       ["save_session", "Save Session", "⌘S", isClaude],
       [
         "continue_other_agent",
-        `Continue in ${cur?.kind === "codex" ? "Claude" : "Codex"}…`,
+        `Continue in ${cur?.kind === "claude" ? "Codex" : "Claude"}…`,
         "⌘⌥S",
         isClaude,
       ],

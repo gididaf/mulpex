@@ -542,6 +542,9 @@ fn on_message(slot: u32, epoch: u64, tx: &Sender<String>, m: Value) -> Option<En
             // The frontend compares this boot with the one its tabs were built
             // for, and rebuilds them when the host restarted.
             set_state(slot, epoch, "connected", None);
+            // An admin Mac gives the host a working Local Coder if it has none.
+            let host_name = inner().lock().unwrap().hosts.iter().find(|h| h.slot == slot).map(|h| h.name.clone());
+            crate::local_coder::provision_host(slot, host_name.unwrap_or_default());
             // Re-mirror every pane still open here: each restarts from a snapshot.
             mirror_log(&format!("welcome host={slot} epoch={epoch} resubscribing={}", subs.len()));
             for (h, id) in subs {
@@ -840,6 +843,12 @@ fn request(slot: u32, mut msg: Value) -> Result<Value, String> {
     let res = rx.recv_timeout(RPC_TIMEOUT).unwrap_or_else(|_| Err("the remote host didn't answer".into()));
     inner().lock().unwrap().pending.remove(&format!("{slot}-{rid}"));
     res
+}
+
+/// Run one of the host's commands (`rpc.rs`) from this backend — blocking.
+/// Arguments carry no project handle, so nothing is lowered.
+pub fn request_rpc(slot: u32, cmd: &str, args: Value) -> Result<Value, String> {
+    request(slot, json!({"t": "rpc", "cmd": cmd, "args": args}))
 }
 
 /// Every file under `paths` (a folder: everything in it, under its own name),

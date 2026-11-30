@@ -61,6 +61,13 @@ PIDS=()
 daemons() { cat "$WORK"/A/ptyd/ptyd.pid "$WORK"/B/ptyd/ptyd.pid 2>/dev/null || true; }
 cleanup() {
   [ -n "${KEEP:-}" ] && { echo "kept running: ${PIDS[*]} $(daemons) (work dir $WORK)"; return; }
+  # Revoke the key this run gave the host (at the end: revoked mid-run, the
+  # next reconnect would mint it another one — by design, docs/local-coder.md).
+  if [ -n "${LOCALCODER:-}" ] && [ -f "$WORK/A/local-coder.json" ]; then
+    LC_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$WORK/A/local-coder.json")
+    curl -s -m 10 -X DELETE "https://llm.dreamvps.com/admin/keys/$LC_ID" \
+      -H "Authorization: Bearer $(tr -d '\n' <"$HOME/.config/llm-dreamvps/admin.key")" >/dev/null || true
+  fi
   kill "${PIDS[@]}" $(daemons) 2>/dev/null || true
   rm -rf "$WORK"
 }
@@ -120,6 +127,26 @@ fi
 drive '{"menu":"new_terminal"}'; sleep 3
 drive '{"termInput":"echo typed-on-the-mac שלום\r"}'; sleep 3
 if grep -q "^typed-on-the-mac" "$WORK"/A/dump/2-*.txt; then echo "  ✓ typing reached the host"; else echo "  ✗ typing never arrived"; FAIL=1; fi
+
+# Local Coder (docs/local-coder.md), with LOCALCODER=1: this Mac holds the admin
+# key, so connecting gave the host a key of its own, named after it; and ⌘⌥L on
+# the host's tab starts the local coder ON the host. The key is revoked after.
+if [ -n "${LOCALCODER:-}" ]; then
+  if [ -f "$WORK/A/local-coder.json" ] && [ "$(stat -f %Lp "$WORK/A/local-coder.json")" = 600 ] \
+    && python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); assert c["label"]=="vm" and c["key"].startswith("lc_")' "$WORK/A/local-coder.json"; then
+    echo "  ✓ the host was given a Local Coder key on connect"
+  else
+    echo "  ✗ the host has no Local Coder key"; FAIL=1
+  fi
+  drive '{"menu":"new_local_coder"}'; sleep 8
+  # The project that tab shows is the one ⌘O just opened on the host — any of
+  # the host daemon's projects will do.
+  if grep -lx local "${TMPDIR%/}/mulpex-$(cat "$WORK/A/ptyd/ptyd.pid")"/*/agents/* >/dev/null 2>&1; then
+    echo "  ✓ ⌘⌥L on the host's tab started a local coder on the host"
+  else
+    echo "  ✗ ⌘⌥L on the host's tab started no local coder there"; FAIL=1
+  fi
+fi
 
 kill "$RELAY"; sleep 2
 req '{"op":"send","id":1,"data":"echo while-the-relay-was-down\r"}'

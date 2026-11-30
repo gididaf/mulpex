@@ -10,6 +10,7 @@ mod commands;
 mod hub;
 mod instance;
 mod live_token;
+mod local_coder;
 mod system_replace;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod menu;
@@ -68,6 +69,10 @@ fn is_forwarded(id: &str) -> bool {
             | "move_project_right"
             | "new_session"
             | "new_codex_session"
+            | "new_local_coder"
+            | "local_coder_connect"
+            | "local_coder_invite"
+            | "local_coder_keys"
             | "continue_other_agent"
             | "new_terminal"
             | "close_session"
@@ -225,6 +230,14 @@ pub fn run() {
             commands::system_replace_get,
             commands::system_replace_set,
             commands::system_replace_test,
+            commands::local_coder_get,
+            commands::local_coder_connect,
+            commands::local_coder_disconnect,
+            commands::local_coder_verify,
+            commands::local_coder_ready,
+            commands::local_coder_invite,
+            commands::local_coder_keys,
+            commands::local_coder_revoke,
             commands::live_token_get,
             commands::live_token_switch,
             commands::restart_app,

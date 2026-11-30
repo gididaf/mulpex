@@ -6,9 +6,14 @@
 
 import type { Agent, SessionKind } from "./ipc";
 
-/** A claude or a codex — not a terminal. */
+/** A claude, a codex or a local coder — not a terminal. */
 export const isAgent = (kind: SessionKind | undefined | null): kind is Agent =>
-  kind === "claude" || kind === "codex";
+  kind === "claude" || kind === "codex" || kind === "local";
+
+/** Runs Claude Code: a claude or a local coder (Claude Code on the
+ *  self-hosted model, docs/local-coder.md) — same TUI, dialogs, hooks. */
+export const runsClaudeCode = (kind: SessionKind | undefined | null): boolean =>
+  kind === "claude" || kind === "local";
 
 /** The row's agent, or null for a terminal. */
 export const agentOf = (kind: SessionKind | undefined | null): Agent | null =>
@@ -16,7 +21,7 @@ export const agentOf = (kind: SessionKind | undefined | null): Agent | null =>
 
 /** The word the sidebar uses: `claude`, `codex`, `term`. */
 export const kindWord = (kind: SessionKind | undefined | null): string =>
-  kind === "shell" ? "term" : kind === "codex" ? "codex" : "claude";
+  kind === "shell" ? "term" : kind === "codex" ? "codex" : kind === "local" ? "local" : "claude";
 
 /** The row label, with a space: `claude #1`, `codex #2`, `term #5`. */
 export const rowLabel = (kind: SessionKind | undefined | null, id: number): string =>
@@ -26,11 +31,13 @@ export const rowLabel = (kind: SessionKind | undefined | null, id: number): stri
 export const addr = (kind: SessionKind | undefined | null, id: number): string =>
   `${kindWord(kind)}#${id}`;
 
-/** "Claude" / "Codex", for menu items and messages. */
-export const agentTitle = (agent: Agent): string => (agent === "codex" ? "Codex" : "Claude");
+/** "Claude" / "Codex" / "Local Coder", for menu items and messages. */
+export const agentTitle = (agent: Agent): string =>
+  agent === "codex" ? "Codex" : agent === "local" ? "Local Coder" : "Claude";
 
-/** The agent a ⌘⌥S handoff moves this row to. */
-export const otherAgent = (agent: Agent): Agent => (agent === "codex" ? "claude" : "codex");
+/** The agent a ⌘⌥S handoff moves this row to: a claude → Codex, a codex or a
+ *  local coder → Claude (`Agent::other`). */
+export const otherAgent = (agent: Agent): Agent => (agent === "claude" ? "codex" : "claude");
 
 /** The address of instance `id` among `list` — `claude#3` / `codex#3` by its
  *  kind. One no longer open has no known kind, so it is just `#3` (the number

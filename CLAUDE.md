@@ -38,6 +38,7 @@ reasoning in `docs/`.
 | [docs/packaging.md](docs/packaging.md) | Helper sidecar bundling, TCC + signing identity, the DMG Finder race (`CI=true`), auto-update, teardown | `tauri.conf.json`, `scripts/release.sh`, `lib.rs` `RunEvent`, anything about shipping |
 | [docs/linux.md](docs/linux.md) | The Linux port: Super = ⌘, no native menu (the webview claims every shortcut via `lib/linuxKeys.ts` and draws a menu bar, `components/MenuBar.svelte`), Super+C/V clipboard, `/proc` process sweeps, title-bar badge, AppImage + deb signed on the Mac; the page crashing (WebKit's memory killer off, reload, panes rebuilt from the ring, `crashed.html` after 3 in 5 min) | `menu.rs` (every new shortcut also goes in `linuxKeys.ts`, every new item in `MenuBar.svelte`), the daemon's `procs.rs` process sweeps, `platform.ts`, `tauri.linux.conf.json`, `scripts/release-linux.sh`, `webcrash.rs` |
 | [docs/codex.md](docs/codex.md) | Codex as a second agent kind: the `Agent` abstraction (one function per concern, Claude golden-tested), the measured Codex 0.149.1 facts (per-launch `-c hooks.*`, MCP `env` table, `developer_instructions`, the trust-table and update-check flags, `Bash`/`apply_patch` tool names), the scratch-dir files codex hooks write, waking via `codex queue` + the ack, ⌘⌥T new codex, ⌘⌥S Continue in Codex/Claude (handoff), the documented gaps | `agent.rs`, `codex.rs`, any `Agent`-taking function, `wake.rs`, `handoff.rs`, `headless.rs`, `agent_transcript.rs`, `chat_codex.rs`, `promptbox.ts` |
+| [docs/local-coder.md](docs/local-coder.md) | ⌘⌥L Local Coder (`local#N`): Claude Code on the self-hosted model (`llm.dreamvps.com`) — `Agent::Local` whose `cli()` is Claude, the spawn env that strips every Anthropic credential and bypasses Live Token, `--model sonnet`; Local Coder ▸ Connect… (invite code `mpxlc1.…`, per host) / Invite… / Manage Keys… (admin Mac only); hub_spawn `agent:"local"` (only when the user asks) and its error reporting; an admin Mac auto-keys connected remote hosts | `local_coder.rs`, `LocalCoderDialog.svelte`, `agent.rs`, the Local arm in `pty.rs`/`headless.rs`, `provision_host` in `remote/client.rs` |
 | [docs/verification-log.md](docs/verification-log.md) | What was actually measured/driven, and what was NOT | Before claiming something is verified, or re-testing something |
 
 ## The key idea
@@ -104,6 +105,8 @@ src-tauri/            the Tauri app (Rust backend)
   src/secrets.rs      ⌘K Secrets: writes the 0600 `.env` files — docs/secrets.md
   src/system_replace.rs  System Text Replacements: optional `--replace` pairs for
                       interactive claudes — docs/system-replace.md
+  src/local_coder.rs  ⌘⌥L Local Coder: config, invites, server + admin calls, the spawn env,
+                      remote-host setup — docs/local-coder.md
   src/live_token.rs   Live Token: the machine's Token Manager account, switched from the
                       popup, pushed to the daemon's proxy — docs/live-token.md
   src/remote_update.rs  an update orders connected hosts to update first; wire.rs is the
@@ -281,7 +284,7 @@ stale reference resolves to a no-op) and its **own scratch dir** `temp/mulpex-<d
 ## Keyboard
 
 Native macOS menu accelerators (⌘T/**⌘⇧T**/⌘W/⌘R/**⌘⇧R** restart instance/**⌘S** save session/**⌘L** load session/**⌘⇧E** explain/**⌘K** secrets/**⌘⇧P** pin selection/**⌘⇧B** board/**⌘⇧A** questions/**⌘⇧K** request compact/**⌘⇧D** ask all claudes/**⌘⇧O** remote control/⌘M/⌘⇧M/⌘[ ⌘]/⌘O/⌘Q, plus **⌘⇧W** close project,
-**⌘⌥T** new codex, **⌘⌥S** continue in the other agent (both also claimed in the webview by `e.code`), **⌘⇧] / ⌘⇧[** next/prev project, **⌘⇧← / ⌘⇧→** move the active project's tab and
+**⌘⌥T** new codex, **⌘⌥L** new local coder, **⌘⌥S** continue in the other agent (both also claimed in the webview by `e.code`), **⌘⇧] / ⌘⇧[** next/prev project, **⌘⇧← / ⌘⇧→** move the active project's tab and
 **⌘⇧↑ / ⌘⇧↓** move the focused instance's sidebar row, **⌘⌥[ / ⌘⌥]** previous/next remote host —
 claimed in the webview by `e.code` too, since Option changes the bracket's character) are intercepted
 by the menu before xterm; Claude never uses ⌘, so there's zero collision. **⌘P** (the project
@@ -351,8 +354,9 @@ Copy/paste/select-all are predefined Edit-menu items macOS routes to the focused
 ## Vocabulary (fixed — use these words)
 
 - **project** — one entry in the project tab bar, named by its folder (`cloud`, `central-one`).
-- **instance** — one sidebar row: a claude, a **codex** or a terminal. Written **`claude#1`**,
-  **`codex#2`**, **`term#5`** (one number space — the hub accepts `codex#2`, `claude#2` or `2` alike),
+- **instance** — one sidebar row: a claude, a **codex**, a **local coder** or a terminal. Written
+  **`claude#1`**, **`codex#2`**, **`local#3`**, **`term#5`** (one number space — the hub accepts
+  `codex#2`, `claude#2` or `2` alike),
   no space, in prose, tool descriptions, `HUB_RULES` and error strings. Not "session", not "peer
   #3".
 

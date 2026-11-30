@@ -10,6 +10,7 @@
   // terminal or field it was in — Copy / Paste act on that, like Super+C / V.
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { activeId, hostProjects, sessions } from "../stores";
+  import { localCoderGet } from "../ipc";
 
   let {
     onmenu,
@@ -26,6 +27,11 @@
 
   const SEP: Item = { sep: true };
   const cmd = (label: string, id: string, keys?: string): Item => ({ label, keys, run: () => onmenu(id) });
+
+  /** This machine holds the Local Coder admin key (Invite… / Manage Keys…),
+   *  as `menu.rs` decides for the native menu. */
+  let lcAdmin = $state(false);
+  localCoderGet(0).then((s) => (lcAdmin = s.admin), () => {});
 
   const muted = $derived($sessions.find((s) => s.id === $activeId)?.muted ?? false);
 
@@ -56,6 +62,7 @@
         SEP,
         cmd("New Session", "new_session", "⌘T"),
         cmd("New Codex Session", "new_codex_session", "⌘⌥T"),
+        cmd("New Local Coder", "new_local_coder", "⌘⌥L"),
         cmd("New Terminal", "new_terminal", "⌘⇧T"),
         cmd("Close Session", "close_session", "⌘W"),
         SEP,
@@ -98,6 +105,13 @@
         cmd("Previous Session", "prev", "⌘["),
         cmd("Move Instance Up", "move_instance_up", "⌘⇧↑"),
         cmd("Move Instance Down", "move_instance_down", "⌘⇧↓"),
+      ],
+    },
+    {
+      title: "Local Coder",
+      items: [
+        cmd("Connect…", "local_coder_connect"),
+        ...(lcAdmin ? [SEP, cmd("Invite…", "local_coder_invite"), cmd("Manage Keys…", "local_coder_keys")] : []),
       ],
     },
     {

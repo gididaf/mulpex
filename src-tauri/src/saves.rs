@@ -57,6 +57,10 @@ pub struct SavedSession {
     pub last_prompt: String,
     #[serde(default)]
     pub last_reply: String,
+    /// `local` for a local coder's conversation (docs/local-coder.md), so ⌘L
+    /// resumes it on the local model; empty for a claude.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
     /// Filled by `list_sessions`, never stored: the row already running this
     /// conversation, which ⌘L focuses instead of starting a second claude on it.
     #[serde(default, skip_deserializing)]
@@ -81,8 +85,27 @@ fn valid_id(id: &str) -> bool {
 /// ⌘S: copy conversation `uuid` of project `dir` into the repo as `title`.
 /// Safe while the claude keeps writing: the copy is cut back to its last
 /// complete line, and lands by rename.
-pub fn save(dir: &Path, uuid: &str, title: &str) -> Result<SavedSession, String> {
-    save_from(&transcript_path(dir, uuid), &sessions_dir(dir), uuid, title)
+pub fn save(dir: &Path, uuid: &str, title: &str, agent: mulpex_core::agent::Agent) -> Result<SavedSession, String> {
+    let mut m = save_from(&transcript_path(dir, uuid), &sessions_dir(dir), uuid, title)?;
+    if agent == mulpex_core::agent::Agent::Local {
+        m.agent = agent.word().to_string();
+        let out = sessions_dir(dir);
+        write_atomic(
+            &out.join(format!("{uuid}.json")),
+            serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?.as_bytes(),
+        )?;
+    }
+    Ok(m)
+}
+
+/// The agent saved session `id` resumes on: a local coder's stays local.
+pub fn agent_of(dir: &Path, id: &str) -> mulpex_core::agent::Agent {
+    std::fs::read_to_string(sessions_dir(dir).join(format!("{id}.json")))
+        .ok()
+        .and_then(|t| serde_json::from_str::<SavedSession>(&t).ok())
+        .and_then(|m| mulpex_core::agent::Agent::parse(&m.agent))
+        .filter(|a| *a == mulpex_core::agent::Agent::Local)
+        .unwrap_or_default()
 }
 
 /// [`save`] with the paths spelled out: transcript `src`, sessions folder `out`.
@@ -114,6 +137,7 @@ fn save_from(src: &Path, out: &Path, uuid: &str, title: &str) -> Result<SavedSes
         first_prompt: p.first_prompt,
         last_prompt: p.last_prompt,
         last_reply: p.last_reply,
+        agent: String::new(),
         open_as: None,
     };
     write_atomic(
@@ -165,6 +189,7 @@ fn list_in(out: &Path) -> Vec<SavedSession> {
                         last_prompt: p.last_prompt,
                         last_reply: p.last_reply,
                         id,
+                        agent: String::new(),
                         open_as: None,
                     }
                 }

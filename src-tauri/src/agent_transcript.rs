@@ -30,7 +30,7 @@ pub fn path(
     id: usize,
 ) -> Option<PathBuf> {
     match agent {
-        Agent::Claude => Some(claude_path(project_dir, session_id)),
+        Agent::Claude | Agent::Local => Some(claude_path(project_dir, session_id)),
         Agent::Codex => codex_path(session_id, state_dir, id),
     }
 }
@@ -127,7 +127,7 @@ fn canon(p: &Path) -> PathBuf {
 /// it: user and assistant text, tool calls with a one-line summary.
 pub fn items(agent: Agent, line: &str) -> Vec<Item> {
     match agent {
-        Agent::Claude => crate::remote::chat::parse_line(line),
+        Agent::Claude | Agent::Local => crate::remote::chat::parse_line(line),
         Agent::Codex => crate::remote::chat_codex::parse_line(line),
     }
 }

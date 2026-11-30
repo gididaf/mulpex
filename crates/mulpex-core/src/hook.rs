@@ -1637,8 +1637,8 @@ fn compact_requested(ctx: &Ctx) -> bool {
 /// times a call (seen 2026-11-01); at most once per window is enough to keep a
 /// long turn from forgetting it.
 fn compact_note_every(agent: Agent) -> Option<std::time::Duration> {
-    match agent {
-        Agent::Claude => None,
+    match agent.cli() {
+        Agent::Claude | Agent::Local => None,
         Agent::Codex => Some(std::time::Duration::from_secs(30)),
     }
 }

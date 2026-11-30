@@ -423,12 +423,14 @@ mod tests {
             SavedSession { agent: Agent::Codex, ..numbered("c1", None, false, 4) },
             SavedSession { todos: true, ..numbered("u1", Some("x"), false, 5) },
             SavedSession { agent: Agent::Codex, todos: true, ..numbered("c2", Some("y"), true, 6) },
+            SavedSession { agent: Agent::Local, ..numbered("l1", None, false, 7) },
         ];
         store.save(&rows);
         let text = std::fs::read_to_string(store.path()).unwrap();
         assert!(text.contains("c1\t\t\t4\t\t\t\t\t\tcodex\n"), "{text}");
         assert!(text.contains("u1\tx\t\t5\t\t\t\t\ttodos\n"), "{text}");
         assert!(text.contains("c2\ty\tmuted\t6\t\t\t\t\ttodos\tcodex\n"), "{text}");
+        assert!(text.contains("l1\t\t\t7\t\t\t\t\t\tlocal\n"), "{text}");
         assert_eq!(store.load(), rows);
         let _ = std::fs::remove_dir_all(&dir);
     }

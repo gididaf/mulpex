@@ -315,7 +315,7 @@ pub enum Address {
     Foreign { qualifier: String, id: usize },
 }
 
-const ADDRESS_HELP: &str = "Use a number (\"3\"), \"claude#3\" or \"codex#3\" for an instance in THIS project, \
+const ADDRESS_HELP: &str = "Use a number (\"3\"), \"claude#3\", \"codex#3\" or \"local#3\" for an instance in THIS project, \
      \"<project>#<n>\" (e.g. \"central-one#3\") for one in another open project, or \"all\" to \
      reach every other instance in this project.";
 
@@ -486,6 +486,8 @@ mod tests {
         // A codex row shares the number space and the rule.
         assert_eq!(parse_address("codex#3").unwrap(), Address::Local(3));
         assert_eq!(parse_address("Codex#all").unwrap(), Address::LocalAll);
+        // So does a local coder.
+        assert_eq!(parse_address("local#3").unwrap(), Address::Local(3));
     }
 
     #[test]

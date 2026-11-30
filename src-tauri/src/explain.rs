@@ -117,7 +117,7 @@ Answer it by the same rules: simple Hebrew, key terms explained, no tools, short
 /// own child report.
 fn delete_fork(agent: Agent, dir: &Path, fork: &str) {
     match agent {
-        Agent::Claude => {
+        Agent::Claude | Agent::Local => {
             let path = crate::handoff_doc::transcript_path(dir, fork);
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_dir_all(path.with_extension(""));
@@ -180,7 +180,7 @@ pub fn start(
     let fork = Fork { agent, dir: dir.clone(), req_id: req_id.clone(), uuid: None };
     FORKS.lock().unwrap().get_or_insert_with(HashMap::new).insert((handle, id), fork);
     let resume: Vec<&str> = match agent {
-        Agent::Claude => vec!["--resume", uuid.as_str(), "--fork-session"],
+        Agent::Claude | Agent::Local => vec!["--resume", uuid.as_str(), "--fork-session"],
         Agent::Codex => vec!["fork", uuid.as_str()],
     };
     run(app, agent, handle, id, req_id, dir, &resume, true, prompt_for(&question))
@@ -205,7 +205,7 @@ pub fn followup(
         return Err("Nothing to follow up on — press Clear and ask again".into());
     };
     let resume: Vec<&str> = match agent {
-        Agent::Claude => vec!["--resume", &fork],
+        Agent::Claude | Agent::Local => vec!["--resume", &fork],
         Agent::Codex => vec!["resume", &fork],
     };
     run(app, agent, handle, id, req_id, dir, &resume, false, followup_prompt(&question))
@@ -251,7 +251,7 @@ fn run(
     cancel(handle, id);
     let mut cmd: Command = headless::command(agent, &dir)?;
     match agent {
-        Agent::Claude => cmd
+        Agent::Claude | Agent::Local => cmd
             .args([
                 "-p",
                 "--model",

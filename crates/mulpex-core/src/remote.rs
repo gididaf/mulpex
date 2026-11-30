@@ -311,7 +311,7 @@ pub fn peer_rules(token: &str) -> String {
 pub fn peer_rules_for(agent: crate::agent::Agent, token: &str) -> String {
     let text = peer_rules(token);
     match agent {
-        crate::agent::Agent::Claude => text,
+        crate::agent::Agent::Claude | crate::agent::Agent::Local => text,
         crate::agent::Agent::Codex => text
             .replacen("You are a REMOTE CLAUDE CODE INSTANCE.", "You are a REMOTE CODEX INSTANCE.", 1)
             .replacen(
@@ -331,7 +331,7 @@ pub fn peer_rules_for(agent: crate::agent::Agent, token: &str) -> String {
 pub fn rules_b64_for(agent: crate::agent::Agent, token: &str) -> String {
     let rules = peer_rules_for(agent, token);
     match agent {
-        crate::agent::Agent::Claude => b64(rules.as_bytes()),
+        crate::agent::Agent::Claude | crate::agent::Agent::Local => b64(rules.as_bytes()),
         crate::agent::Agent::Codex => b64(crate::codex::toml_str(&rules).as_bytes()),
     }
 }
@@ -347,7 +347,7 @@ pub fn remote_launch_command_for(
     replace_shell: bool,
     task_b64: Option<&str>,
 ) -> String {
-    if agent == crate::agent::Agent::Claude {
+    if agent.cli() == crate::agent::Agent::Claude {
         return remote_launch_command(cwd, rules_b64, replace_shell, task_b64);
     }
     let cd = match cwd {
@@ -409,7 +409,7 @@ pub fn write_agent(state_dir: &Path, id: usize, agent: crate::agent::Agent) -> s
 /// [`looks_like_claude_tui`] for either agent.
 pub fn looks_like_tui(agent: crate::agent::Agent, screen: &str) -> bool {
     match agent {
-        crate::agent::Agent::Claude => looks_like_claude_tui(screen),
+        crate::agent::Agent::Claude | crate::agent::Agent::Local => looks_like_claude_tui(screen),
         crate::agent::Agent::Codex => looks_like_codex_tui(screen),
     }
 }
@@ -417,7 +417,7 @@ pub fn looks_like_tui(agent: crate::agent::Agent, screen: &str) -> bool {
 /// [`has_spinner`] for either agent.
 pub fn has_spinner_for(agent: crate::agent::Agent, screen: &str) -> bool {
     match agent {
-        crate::agent::Agent::Claude => has_spinner(screen),
+        crate::agent::Agent::Claude | crate::agent::Agent::Local => has_spinner(screen),
         crate::agent::Agent::Codex => codex_working(screen),
     }
 }

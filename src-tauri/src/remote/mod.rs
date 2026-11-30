@@ -555,7 +555,7 @@ pub fn project_view(
             let claude = s.kind.is_agent();
             // The open question or plan, while the claude is waiting on it. A
             // codex has no dialog: its `needs` is a question asked in text.
-            let needs = s.kind == crate::snapshot::SessionKind::Claude
+            let needs = matches!(s.kind, crate::snapshot::SessionKind::Claude | crate::snapshot::SessionKind::Local)
                 && st.is_some_and(|e| e.status == crate::snapshot::Status::Needs);
             let dialog = if needs { dialog::read(state_dir, s.id) } else { None };
             json!({

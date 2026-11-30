@@ -18,7 +18,7 @@
     /** "claude" for every agent row — an older phone opens anything else as
      *  a terminal — with `agent` saying which (absent from an older Mac). */
     kind: "claude" | "shell";
-    agent?: "claude" | "codex" | null;
+    agent?: "claude" | "codex" | "local" | null;
     name: string | null;
     task: string | null;
     status: "working" | "waiting" | "needs" | null;
@@ -467,7 +467,7 @@
   }
 
   function label(r: Row): string {
-    return r.kind === "shell" ? `term#${r.id}` : `${r.agent === "codex" ? "codex" : "claude"}#${r.id}`;
+    return r.kind === "shell" ? `term#${r.id}` : `${r.agent === "codex" || r.agent === "local" ? r.agent : "claude"}#${r.id}`;
   }
 
   /** Context window used, as the desktop colors it: gray, then yellow at 50%,

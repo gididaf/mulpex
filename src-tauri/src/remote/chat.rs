@@ -252,7 +252,7 @@ pub struct Tail {
 /// One transcript line's items, in `agent`'s format.
 fn parse_for(agent: Agent, line: &str) -> Vec<Item> {
     match agent {
-        Agent::Claude => parse_line(line),
+        Agent::Claude | Agent::Local => parse_line(line),
         Agent::Codex => super::chat_codex::parse_line(line),
     }
 }

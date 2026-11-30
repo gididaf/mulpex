@@ -26,9 +26,9 @@ export type ProjectHandle = number;
 /** What a session runs. Terminals share the list, the id space and every
  *  (project, id)-keyed mechanism with instances. A claude and a codex are both
  *  agents — hub peers sharing one number space (`agents.ts`, docs/codex.md). */
-export type SessionKind = "claude" | "codex" | "shell";
+export type SessionKind = "claude" | "codex" | "local" | "shell";
 /** The two agent kinds. */
-export type Agent = "claude" | "codex";
+export type Agent = "claude" | "codex" | "local";
 
 export interface SessionInfo {
   id: number;
@@ -872,3 +872,51 @@ export const remoteSetRelayUrl = (url: string) =>
   invoke<RemoteStatus>("remote_set_relay_url", { url });
 
 export { Channel };
+
+// ---------- Local Coder (docs/local-coder.md) ----------
+
+export interface LocalCoderStatus {
+  connected: boolean;
+  url: string;
+  label: string;
+  /** `lc_abc…wxyz`, never the key. */
+  keyHint: string;
+  model: string;
+  /** This machine holds the admin key (Invite…, Manage Keys…). */
+  admin: boolean;
+  /** This machine's name — the label of a key an admin makes for it. */
+  machine: string;
+}
+export interface LocalCoderInvite {
+  id: string;
+  label: string;
+  code: string;
+}
+export interface LocalCoderKey {
+  id: string | number;
+  label: string;
+  prefix: string;
+  created_at: number | null;
+  last_used_at: number | null;
+  revoked_at: number | null;
+  requests: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+}
+/** The backend's "not connected" error starts with this; it opens Connect…. */
+export const LOCAL_CODER_NOT_CONNECTED = "Local Coder is not connected";
+export const localCoderGet = (host: number) => call<LocalCoderStatus>("local_coder_get", {}, host);
+export const localCoderConnect = (host: number, code: string) =>
+  call<LocalCoderStatus>("local_coder_connect", { code }, host);
+export const localCoderDisconnect = (host: number) => call<LocalCoderStatus>("local_coder_disconnect", {}, host);
+export const localCoderReady = (host: number) => call<void>("local_coder_ready", {}, host);
+/** Admin only, always this Mac. */
+export const localCoderInvite = (label: string) => call<LocalCoderInvite>("local_coder_invite", { label }, 0);
+export const localCoderKeys = () => call<{ keys: LocalCoderKey[] }>("local_coder_keys", {}, 0);
+export const localCoderRevoke = (id: string) => call<void>("local_coder_revoke", { id }, 0);
+/** Admin Mac only: make a key for `host` (0 = this Mac) and connect it with it.
+ *  `label` names the key on the server — the machine it is for. */
+export async function localCoderSelfConnect(host: number, label: string): Promise<LocalCoderStatus> {
+  const inv = await localCoderInvite(label);
+  return localCoderConnect(host, inv.code);
+}

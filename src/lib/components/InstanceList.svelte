@@ -28,7 +28,7 @@
     showQuestion(h, (get(questions).get(h) ?? []).find((q) => q.instance === id));
   }
   import type { SessionInfo, Status, WakeMark } from "../ipc";
-  import { rowLabel } from "../agents";
+  import { rowLabel, runsClaudeCode } from "../agents";
   import { onMount } from "svelte";
   import { compactLines } from "../compact";
 
@@ -424,6 +424,9 @@
           {#if s.kind === "codex"}
             <!-- Codex's own prompt mark; the word in the label says it too. -->
             <span class="agent" title="OpenAI Codex">&gt;_</span>
+          {:else if s.kind === "local"}
+            <!-- A local coder: Claude Code on the self-hosted model. -->
+            <span class="agent local" title="Local Coder — Claude Code on your self-hosted model">⌂</span>
           {/if}
           {#if s.collapsed && fam.count > 0}
             <span class="folded" class:needs={fam.needs} title={fam.needs ? "one of them needs you" : ""}>
@@ -441,7 +444,7 @@
               >
             {/if}
           {/if}
-          {#if s.kind === "claude" && !s.failed && !s.muted && $activeProject?.deaf?.has(s.id)}
+          {#if runsClaudeCode(s.kind) && !s.failed && !s.muted && $activeProject?.deaf?.has(s.id)}
             <span
               class="deaf"
               title="Hub listener is down — peer mail won't wake it. Type anything here to revive it."
@@ -716,6 +719,10 @@
     font-family: var(--mono, ui-monospace, monospace);
     font-size: 0.66rem;
     line-height: 1;
+  }
+  .agent.local {
+    color: #c678dd;
+    font-size: 0.78rem;
   }
   .wake {
     font-size: 0.72rem;

@@ -338,10 +338,12 @@ pub fn resolve_claude() -> Option<&'static PathBuf> {
 /// own (docs/codex.md), and Mulpex passes every flag it needs itself; resolving
 /// through the alias would hand the child someone else's argv.
 pub fn resolve(agent: Agent) -> Option<&'static PathBuf> {
+    // A local coder runs `claude`.
+    let agent = agent.cli();
     static CLAUDE: OnceLock<Option<PathBuf>> = OnceLock::new();
     static CODEX: OnceLock<Option<PathBuf>> = OnceLock::new();
     let cell = match agent {
-        Agent::Claude => &CLAUDE,
+        Agent::Claude | Agent::Local => &CLAUDE,
         Agent::Codex => &CODEX,
     };
     cell.get_or_init(|| {
@@ -351,7 +353,7 @@ pub fn resolve(agent: Agent) -> Option<&'static PathBuf> {
             .map(|d| PathBuf::from(d).join(name))
             .find(|c| is_executable(c));
         match agent {
-            Agent::Claude => on_path,
+            Agent::Claude | Agent::Local => on_path,
             Agent::Codex => on_path.or_else(|| probe_login_shell_which(name)),
         }
     })

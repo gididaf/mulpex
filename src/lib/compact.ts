@@ -38,7 +38,7 @@ import { activeProjectHandle, descendantsOf, projects, saveStatusOf } from "./st
 import { terminals } from "./terminals";
 import { compactsHeld } from "./checkpoint";
 import { isRemote } from "./hosts";
-import { addrIn, agentOf } from "./agents";
+import { addrIn, agentOf, runsClaudeCode } from "./agents";
 import { Attempts } from "./compactRetry";
 import {
   compactGiveUp,
@@ -234,7 +234,7 @@ export function autoCompactTick(h: ProjectHandle) {
 }
 
 /** Whether a row of this kind is ever auto-compacted: claudes only (see above). */
-const autoCompacts = (kind: SessionInfo["kind"]): boolean => kind === "claude";
+const autoCompacts = (kind: SessionInfo["kind"]): boolean => runsClaudeCode(kind);
 
 /** The lowest threshold claude#id's own rule or any ancestor's puts on it, if any. */
 function ruleFor(list: SessionInfo[], id: number): number | null {

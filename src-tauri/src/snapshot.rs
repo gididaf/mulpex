@@ -52,6 +52,8 @@ impl Status {
 pub enum SessionKind {
     Claude,
     Codex,
+    /// A local coder (`local#N`): claude on the self-hosted model.
+    Local,
     Shell,
 }
 
@@ -62,6 +64,7 @@ impl SessionKind {
         match self {
             SessionKind::Claude => Some(Agent::Claude),
             SessionKind::Codex => Some(Agent::Codex),
+            SessionKind::Local => Some(Agent::Local),
             SessionKind::Shell => None,
         }
     }
@@ -77,6 +80,7 @@ impl From<mulpex_core::agent::Agent> for SessionKind {
         match a {
             mulpex_core::agent::Agent::Claude => SessionKind::Claude,
             mulpex_core::agent::Agent::Codex => SessionKind::Codex,
+            mulpex_core::agent::Agent::Local => SessionKind::Local,
         }
     }
 }

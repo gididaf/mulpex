@@ -80,7 +80,7 @@
       </div>
     {:else if activeEmpty}
       <div class="empty">
-        Nothing running — press ⌘T for a Claude instance, ⌘⌥T for Codex, ⌘⇧T for a terminal
+        Nothing running — press ⌘T for a Claude instance, ⌘⌥T for Codex, ⌘⌥L for a local coder, ⌘⇧T for a terminal
       </div>
     {/if}
     {#if $activeProject && $activeHost && !$activeHostOnline}

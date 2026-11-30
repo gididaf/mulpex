@@ -296,7 +296,7 @@ pub fn append_system_prompt(helper: &std::path::Path) -> String {
 /// text and ends on [`crate::codex::WAITING_MARKER`]) and no plan dialog.
 pub fn system_prompt_for(helper: &std::path::Path, agent: crate::agent::Agent) -> String {
     match agent {
-        crate::agent::Agent::Claude => append_system_prompt(helper),
+        crate::agent::Agent::Claude | crate::agent::Agent::Local => append_system_prompt(helper),
         crate::agent::Agent::Codex => {
             let hub = codex_hub_rules().replace("__MULPEX_BIN__", &helper.to_string_lossy());
             format!("{hub}\n{CODEX_PLANNING_RULES}")
@@ -385,7 +385,7 @@ fn codex_hub_rules() -> String {
 /// sentence that names it says how a codex asks instead.
 pub fn board_rule(agent: crate::agent::Agent) -> std::borrow::Cow<'static, str> {
     match agent {
-        crate::agent::Agent::Claude => std::borrow::Cow::Borrowed(BOARD_RULE),
+        crate::agent::Agent::Claude | crate::agent::Agent::Local => std::borrow::Cow::Borrowed(BOARD_RULE),
         crate::agent::Agent::Codex => std::borrow::Cow::Owned(
             BOARD_RULE
                 .replacen("BUT THE BOARD NEVER REPLACES AskUserQuestion", "BUT THE BOARD NEVER REPLACES ASKING ME DIRECTLY", 1)

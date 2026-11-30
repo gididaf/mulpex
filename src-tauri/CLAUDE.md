@@ -15,6 +15,7 @@ Root rules: [../CLAUDE.md](../CLAUDE.md).
 | `explain.rs`, `explain_prompt.md` (⌘⇧E: a Sonnet `--fork-session` explains a selection; follow-ups `--resume` that fork; Mulpex deletes it) | [../docs/explain.md](../docs/explain.md) — why follow-ups resume instead of re-fork (measured cache cost), why it is gated on the transcript file |
 | `secrets.rs` (⌘K) | [../docs/secrets.md](../docs/secrets.md) |
 | `live_token.rs` (Mulpex ▸ Live Token…: the machine's Claude Token Manager account for the daemon's token-swapping proxy; `spawn_env` in `pty.rs`/`headless.rs`) | [../docs/live-token.md](../docs/live-token.md) — why `ANTHROPIC_BASE_URL` and not the unix socket, why the env token stays real, why not `refresh.sh` |
+| `local_coder.rs` (⌘⌥L Local Coder: config, invites, admin, spawn env, `provision_host`), the Local arm in `pty.rs`/`headless.rs` | [../docs/local-coder.md](../docs/local-coder.md) — never let an Anthropic credential reach the server; hub_spawn must not block the poll loop |
 | `system_replace.rs` (Mulpex ▸ System Text Replacements…: `--replace` pairs in the Claude arm of `pty.rs::Session::spawn`) | [../docs/system-replace.md](../docs/system-replace.md) — off = zero args (other users run a plain `claude`), interactive only, the measured 400 |
 | `broadcast.rs`, `broadcast_prompt.md` (⌘⇧D Ask All Claudes) | [../docs/hub.md](../docs/hub.md) |
 | `pins.rs` (⌘⇧P) | [../docs/frontend.md](../docs/frontend.md) |

@@ -72,6 +72,11 @@ pub const ALLOWED: &[&str] = &[
     "system_replace_get",
     "system_replace_set",
     "system_replace_test",
+    "local_coder_get",
+    "local_coder_connect",
+    "local_coder_disconnect",
+    "local_coder_verify",
+    "local_coder_ready",
     "live_token_get",
     "live_token_switch",
     "browse_dir",
@@ -114,6 +119,9 @@ pub const ALLOWED: &[&str] = &[
 ///   remote-control plumbing itself.
 /// - `promptbox_diag`: a refusal THIS window's prompt check made, about its own
 ///   xterm, written to this machine's disk.
+/// - `local_coder_invite`, `local_coder_keys`, `local_coder_revoke`: the admin
+///   key lives only on the admin Mac; a remote host never mints or revokes
+///   keys (the Mac sets a host up itself, `local_coder::provision_host`).
 #[cfg_attr(not(test), allow(dead_code))]
 pub const DENIED: &[&str] = &[
     "switch_project",
@@ -139,6 +147,9 @@ pub const DENIED: &[&str] = &[
     "remote_set_relay_url",
     "remote_reply",
     "promptbox_diag",
+    "local_coder_invite",
+    "local_coder_keys",
+    "local_coder_revoke",
     "host_list",
     "host_update",
     "host_update_cancel",
@@ -280,6 +291,11 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
         "system_replace_get" => out(c::system_replace_get()),
         "system_replace_set" => out(c::system_replace_set(arg(args, "settings")?)?),
         "system_replace_test" => out(c::system_replace_test(arg(args, "settings")?)?),
+        "local_coder_get" => out(c::local_coder_get()),
+        "local_coder_connect" => out(c::local_coder_connect(arg(args, "code")?)?),
+        "local_coder_disconnect" => out(c::local_coder_disconnect()?),
+        "local_coder_verify" => out(c::local_coder_verify()),
+        "local_coder_ready" => out(c::local_coder_ready()?),
         "live_token_get" => out(c::live_token_get()),
         "live_token_switch" => out(c::live_token_switch(arg(args, "id")?)?),
         "browse_dir" => out(c::browse_dir(arg(args, "path")?)?),

@@ -807,19 +807,21 @@ pub fn save_session(
     project_handle: ProjectHandle,
     id: usize,
 ) -> Result<crate::saves::SavedSession, String> {
-    let (dir, uuid, title) = {
+    let (dir, uuid, title, agent) = {
         let ws = state.ws.lock().unwrap();
         let core = ws.project(project_handle).ok_or("no such project")?;
         let s = core.sessions.iter().find(|s| s.id == id).ok_or(format!("#{id} is not open"))?;
-        match s.kind.agent() {
-            Some(mulpex_core::agent::Agent::Claude) => {}
+        // A local coder's transcript is a claude's; it is saved the same way
+        // and marked so ⌘L resumes it on the local model.
+        let agent = match s.kind.agent() {
+            Some(a @ (mulpex_core::agent::Agent::Claude | mulpex_core::agent::Agent::Local)) => a,
             Some(_) => return Err("saving a codex conversation isn't supported yet".into()),
             None => return Err(format!("term#{id} is a terminal — only a claude can be saved")),
-        }
-        let title = core.names.get(&id).cloned().unwrap_or_else(|| format!("claude#{id}"));
-        (core.project_dir.clone(), s.session_id.clone(), title)
+        };
+        let title = core.names.get(&id).cloned().unwrap_or_else(|| format!("{}#{id}", agent.word()));
+        (core.project_dir.clone(), s.session_id.clone(), title, agent)
     };
-    crate::saves::save(&dir, &uuid, &title)
+    crate::saves::save(&dir, &uuid, &title, agent)
 }
 
 /// ⌘⇧E Explain: the first `question` of claude#`id`'s side chat
@@ -951,6 +953,55 @@ pub fn system_replace_test(
     crate::system_replace::test(&settings)
 }
 
+/// Local Coder ▸ Connect…: what this Mulpex is connected to (host-scoped: a
+/// remote host's tab asks that host). Never the key itself.
+#[tauri::command]
+pub fn local_coder_get() -> crate::local_coder::Status {
+    crate::local_coder::status()
+}
+
+/// Local Coder ▸ Connect…: paste an invite code; checked with `/whoami`
+/// before it is saved.
+#[tauri::command(async)]
+pub fn local_coder_connect(code: String) -> Result<crate::local_coder::Status, String> {
+    crate::local_coder::connect(&code)
+}
+
+#[tauri::command]
+pub fn local_coder_disconnect() -> Result<crate::local_coder::Status, String> {
+    crate::local_coder::disconnect()
+}
+
+/// Whether the saved key still works (`false` only when the server refused it).
+#[tauri::command(async)]
+pub fn local_coder_verify() -> bool {
+    crate::local_coder::verify()
+}
+
+/// Before ⌘⌥L: connected and the model serving, else the reason
+/// (`local_coder::NOT_CONNECTED` makes the frontend open Connect…).
+#[tauri::command(async)]
+pub fn local_coder_ready() -> Result<(), String> {
+    crate::local_coder::ready()
+}
+
+/// Local Coder ▸ Invite… (admin Mac only): mint a key, return its invite code.
+#[tauri::command(async)]
+pub fn local_coder_invite(label: String) -> Result<crate::local_coder::Invite, String> {
+    crate::local_coder::invite(&label)
+}
+
+/// Local Coder ▸ Manage Keys… (admin Mac only): the server's key list.
+#[tauri::command(async)]
+pub fn local_coder_keys() -> Result<serde_json::Value, String> {
+    crate::local_coder::list_keys()
+}
+
+#[tauri::command(async)]
+pub fn local_coder_revoke(id: String) -> Result<(), String> {
+    crate::local_coder::revoke(&id)
+}
+
 /// Mulpex ▸ Live Token…: this machine's Token Manager accounts, the one in
 /// use, and its limits (`live_token.rs`). `async` so the call to Token Manager
 /// (up to 8 s) runs off the main thread.
@@ -1061,11 +1112,12 @@ pub fn load_save(
         }
     }
     let title = crate::saves::restore(&dir, &id)?;
+    let agent = crate::saves::agent_of(&dir, &id);
     let mut ws = state.ws.lock().unwrap();
     let core = ws.project_mut(project_handle).ok_or("no such project")?;
     let title = (!title.is_empty()).then_some(title);
     let info = core
-        .spawn_instance_resuming(mulpex_core::agent::Agent::Claude, id, title)
+        .spawn_instance_resuming(agent, id, title)
         .map_err(|e| e.to_string())?;
     Ok(LoadResult { info, existing: false })
 }

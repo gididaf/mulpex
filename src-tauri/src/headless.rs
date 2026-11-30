@@ -45,7 +45,7 @@ pub struct Job<'a> {
 /// Run `job` on `agent` and return its answer text.
 pub fn run(agent: Agent, job: &Job) -> Result<String, String> {
     match agent {
-        Agent::Claude => run_claude(job),
+        Agent::Claude | Agent::Local => run_claude(agent, job),
         Agent::Codex => run_codex(job),
     }
 }
@@ -58,23 +58,29 @@ pub fn preferred_agent() -> Agent {
 
 /// The binary, or the error a caller shows (and the handoff falls back on).
 pub fn binary(agent: Agent) -> Result<&'static PathBuf, String> {
-    claude_bin::resolve(agent).ok_or_else(|| format!("{} not found", agent.word()))
+    claude_bin::resolve(agent.cli()).ok_or_else(|| format!("{} not found", agent.cli().word()))
 }
 
 /// A child of `agent` in `dir` with the scrubbed login env: no `MULPEX_*`, no
 /// `CLAUDE_CODE_CHILD_SESSION` (`forwarded_env`), none of the markers codex
 /// sets in commands it runs, and — for claude — the machine's Live Token.
+/// A local coder's run gets the local server's env instead, and never an
+/// Anthropic credential (`local_coder::apply_to_command`).
 /// Args, stdio and the spawn are the caller's.
 pub fn command(agent: Agent, dir: &Path) -> Result<Command, String> {
     let mut cmd = Command::new(binary(agent)?);
     cmd.env_clear()
-        .envs(claude_bin::forwarded_env().into_iter().filter(|(k, _)| match agent {
-            Agent::Claude => true,
+        .envs(claude_bin::forwarded_env().into_iter().filter(|(k, _)| match agent.cli() {
+            Agent::Claude | Agent::Local => true,
             Agent::Codex => !mulpex_core::codex::CHILD_ENV_DENY.contains(&k.as_str()),
         }))
         .env("PATH", claude_bin::merged_path());
-    if agent == Agent::Claude {
-        cmd.envs(crate::live_token::spawn_env().unwrap_or_default());
+    match agent {
+        Agent::Claude => {
+            cmd.envs(crate::live_token::spawn_env().unwrap_or_default());
+        }
+        Agent::Local => crate::local_coder::apply_to_command(&mut cmd)?,
+        Agent::Codex => {}
     }
     cmd.current_dir(dir);
     Ok(cmd)
@@ -125,9 +131,9 @@ fn claude_args<'a>(model: &'a str, fork: Option<&'a str>) -> Vec<&'a str> {
     args
 }
 
-fn run_claude(job: &Job) -> Result<String, String> {
+fn run_claude(agent: Agent, job: &Job) -> Result<String, String> {
     let args = claude_args(job.model, job.fork);
-    let mut cmd = command(Agent::Claude, job.dir)?;
+    let mut cmd = command(agent, job.dir)?;
     cmd.args(&args);
     let (status, out, err) = run_child(cmd, job.prompt, job.timeout)?;
     if !status.success() {

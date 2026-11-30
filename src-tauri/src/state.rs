@@ -610,6 +610,9 @@ struct PendingSpawn {
     remaining: VecDeque<String>,
     /// Ids launched so far, reported together once the batch finishes.
     ids: Vec<usize>,
+    /// Why a child could not be launched (e.g. Local Coder not connected),
+    /// handed back with the ids so `hub_spawn` can say so.
+    errors: Vec<String>,
 }
 
 impl Core {
@@ -997,6 +1000,11 @@ impl Core {
     ) -> anyhow::Result<SessionInfo> {
         let parent_agent = self.agent_of(parent_id).unwrap_or_default();
         let agent = agent.unwrap_or(parent_agent);
+        if agent == Agent::Local {
+            // Never blocks the poll loop: a known-down server refuses, an
+            // unknown one starts (its first turn shows the server's error).
+            crate::local_coder::spawn_check().map_err(anyhow::Error::msg)?;
+        }
         let name = name_from_task(&task);
         // Publish the assignment BEFORE the child exists, both because injection
         // is asynchronous and because a spawn child's task is never captured by
@@ -1252,6 +1260,7 @@ impl Core {
                 agent,
                 remaining: tasks.into(),
                 ids: Vec::new(),
+                errors: Vec::new(),
             });
         }
 
@@ -1264,15 +1273,23 @@ impl Core {
         if due {
             if let Some(mut batch) = self.pending_spawns.pop_front() {
                 if let Some(task) = batch.remaining.pop_front() {
-                    if let Ok(info) = self.spawn_instance_with_task_as(batch.from, task, batch.agent) {
-                        batch.ids.push(info.id);
-                        spawned_any = true;
+                    match self.spawn_instance_with_task_as(batch.from, task, batch.agent) {
+                        Ok(info) => {
+                            batch.ids.push(info.id);
+                            spawned_any = true;
+                        }
+                        Err(e) => {
+                            let e = e.to_string();
+                            if !batch.errors.contains(&e) {
+                                batch.errors.push(e);
+                            }
+                        }
                     }
                     self.last_spawn_at = Some(Instant::now());
                 }
                 if batch.remaining.is_empty() {
                     // Batch complete — hand the waiting `hub_spawn` its ids.
-                    let done = serde_json::json!({ "ids": batch.ids }).to_string();
+                    let done = serde_json::json!({ "ids": batch.ids, "errors": batch.errors }).to_string();
                     let _ = std::fs::write(dir.join(format!("{}.done", batch.token)), done);
                 } else {
                     self.pending_spawns.push_front(batch);
@@ -2202,7 +2219,7 @@ impl Core {
         //
         // A codex has no listener to re-arm (the app rings it, `wake.rs`), so
         // the flag is a claude's only.
-        if resume && agent == Agent::Claude {
+        if resume && agent.cli() == Agent::Claude {
             let _ = std::fs::create_dir_all(self.state_dir.join(mulpex_core::RESUMED_DIR));
             let _ = std::fs::write(
                 mulpex_core::resumed_in_place_path(&self.state_dir, id),
@@ -2480,6 +2497,10 @@ impl Core {
                 Agent::Claude => "Claude exited immediately, before this session was usable. \
                                   Its output above is all it managed to say. Press ⌘W to \
                                   dismiss this, or ⌘T to try again."
+                    .to_string(),
+                Agent::Local => "The local coder exited immediately, before this session was \
+                                 usable. Its output above is all it managed to say. Press ⌘W \
+                                 to dismiss this, or ⌘⌥L to try again."
                     .to_string(),
                 // `codex resume <id>` on a thread Codex no longer has prints
                 // "No saved session found" and exits 1 (measured, docs/codex.md).
@@ -3109,7 +3130,7 @@ impl Core {
     pub fn refresh_deaf(&mut self) {
         let listening: Vec<(usize, bool)> = self
             .live_instances()
-            .filter(|s| s.kind.agent() == Some(Agent::Claude) && s.is_alive())
+            .filter(|s| s.kind.agent().map(Agent::cli) == Some(Agent::Claude) && s.is_alive())
             .map(|s| (s.id, self.listener_alive(s.id)))
             .collect();
         let now = Instant::now();
@@ -3735,7 +3756,7 @@ pub const AUTO_COMPACT_CHOICES: [u8; 4] = [50, 60, 70, 80];
 /// which is why a codex orchestrator's rule covers only its claudes.
 fn auto_compact_message(agent: Agent, pct: Option<u8>) -> String {
     let (who, reacher) = match agent {
-        Agent::Claude => ("you and your claudes", "you or one of them"),
+        Agent::Claude | Agent::Local => ("you and your claudes", "you or one of them"),
         Agent::Codex => ("your claudes", "one of them"),
     };
     match pct {
@@ -3770,7 +3791,7 @@ fn compact_give_up_message(compacted: bool, reason: &str) -> String {
 /// `reconcile_session_ids` adopts (docs/codex.md S10).
 fn fresh_session_id(agent: Agent) -> String {
     match agent {
-        Agent::Claude => persist::new_uuid(),
+        Agent::Claude | Agent::Local => persist::new_uuid(),
         Agent::Codex => String::new(),
     }
 }
@@ -3779,6 +3800,7 @@ fn kind_of(s: &Session) -> SessionKind {
     match s.kind {
         pty::SessionKind::Claude => SessionKind::Claude,
         pty::SessionKind::Codex => SessionKind::Codex,
+        pty::SessionKind::Local => SessionKind::Local,
         pty::SessionKind::Shell => SessionKind::Shell,
     }
 }
@@ -7790,5 +7812,197 @@ mod codex_live {
         assert!(stored.iter().any(|s| s.session_id == bogus && s.agent == Agent::Codex), "{stored:?}");
         core.teardown();
         done(l);
+    }
+}
+
+/// Live tests of a local coder (`Agent::Local`, docs/local-coder.md): a real
+/// `claude` on the daemon's PTY talking to the self-hosted model. `#[ignore]`d:
+/// they need the server up and a key in `~/.config/llm-dreamvps/dev.key`. Run:
+///   cargo build -p mulpex-helper && cargo test -p mulpex --lib -- \
+///     --ignored --nocapture --test-threads=1 local_live
+#[cfg(test)]
+mod local_live {
+    use super::tests::env_guard;
+    use super::*;
+
+    fn poll(core: &mut Core, secs: u64, f: &dyn Fn(&Core) -> bool) -> bool {
+        for _ in 0..(secs * 5) {
+            std::thread::sleep(Duration::from_millis(200));
+            core.reap_dead();
+            core.refresh_worked();
+            core.reconcile_session_ids();
+            core.process_spawn_requests();
+            if f(core) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::new();
+        let mut it = s.chars().peekable();
+        while let Some(c) = it.next() {
+            if c == '\x1b' {
+                if it.peek() == Some(&'[') {
+                    it.next();
+                    while let Some(&n) = it.peek() {
+                        it.next();
+                        if n.is_ascii_alphabetic() || n == '~' {
+                            break;
+                        }
+                    }
+                } else {
+                    it.next();
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    fn env_of(pid: &str) -> String {
+        let out = std::process::Command::new("ps").args(["eww", "-o", "command=", "-p", pid.trim()]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    #[test]
+    #[ignore]
+    fn local_live_spawns_answers_and_carries_no_anthropic_token() {
+        let _env = env_guard();
+        let root = std::env::temp_dir().join(format!("mulpex-locallive-{}", persist::new_uuid()));
+        let project_dir = root.join("project");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let home = root.join("mulpex-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var("MULPEX_HOME", &home);
+        let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("target/debug/mulpex-helper");
+        let helper = root.join("mulpex-helper");
+        std::fs::copy(&built, &helper).expect("build mulpex-helper first");
+        std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // An isolated Claude config with onboarding, bypass mode and this
+        // fresh folder's trust pre-answered (nothing written to ~/.claude).
+        let cfg = root.join("claude-cfg");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let canon = project_dir.canonicalize().unwrap();
+        std::fs::write(
+            cfg.join(".claude.json"),
+            serde_json::json!({
+                "hasCompletedOnboarding": true,
+                "bypassPermissionsModeAccepted": true,
+                "theme": "dark",
+                "projects": { canon.to_string_lossy(): { "hasTrustDialogAccepted": true } },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::env::set_var("CLAUDE_CONFIG_DIR", &cfg);
+
+        // Not connected: a local spawn is refused with the Connect… text.
+        let mut core = Core::open(1, project_dir.clone(), &helper, root.join("state"), (110, 40)).unwrap();
+        let err = core.spawn_agent(Agent::Local).err().expect("refused").to_string();
+        assert!(err.contains(crate::local_coder::NOT_CONNECTED), "{err}");
+        assert!(core.sessions.is_empty());
+
+        // Connect with an invite built from the dev key.
+        let key = std::fs::read_to_string(std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".config/llm-dreamvps/dev.key"))
+            .expect("dev key")
+            .trim()
+            .to_string();
+        let code = crate::local_coder::encode_invite(crate::local_coder::DEFAULT_URL, &key, "local_live test");
+        let st = crate::local_coder::connect(&code).expect("connect");
+        assert!(st.connected && st.model == "qwen3.8-27b", "{st:?}");
+        let mode = std::fs::metadata(home.join("local-coder.json")).unwrap().permissions();
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777, 0o600);
+        crate::local_coder::ready().expect("the model must be serving");
+
+        // A spawned local coder with a task: delivered, answered by the model.
+        let info = core
+            .spawn_instance_with_task_as(42, "Reply with exactly the word READY and nothing else.".into(), Some(Agent::Local))
+            .unwrap();
+        let id = info.id;
+        assert_eq!(info.kind, SessionKind::Local);
+        assert_eq!(std::fs::read_to_string(mulpex_core::agents_path(&core.state_dir, id)).unwrap(), "local");
+        assert_eq!(mulpex_core::addr(&core.state_dir, id), format!("local#{id}"));
+
+        let pid = std::fs::read_to_string(core.state_dir.join(mulpex_core::PIDS_DIR).join(id.to_string())).unwrap();
+        let env = env_of(&pid);
+        assert!(env.contains("ANTHROPIC_BASE_URL=https://llm.dreamvps.com"), "{env}");
+        assert!(env.contains("ANTHROPIC_AUTH_TOKEN=lc_"), "no local key in the env");
+        assert!(!env.contains("CLAUDE_CODE_OAUTH_TOKEN="), "an Anthropic token reached a local coder");
+        assert!(!env.contains("ANTHROPIC_API_KEY="), "an Anthropic key reached a local coder");
+        assert!(!env.contains("MULPEX_AGENT="), "the helper must speak claude");
+
+        if std::env::var("LOCAL_LIVE_HOLD").is_ok() {
+            eprintln!("HOLD pid={} state={}", pid.trim(), core.state_dir.display());
+            std::thread::sleep(Duration::from_secs(240));
+        }
+        let sid = core.sessions[0].session_id.clone();
+        let transcript = crate::agent_transcript::path(Agent::Local, &project_dir, &sid, &core.state_dir, id).unwrap();
+        let answered = poll(&mut core, 60, &|c| {
+            !mulpex_core::spawn_delivery_path(&c.state_dir, id).exists()
+                && std::fs::read_to_string(&transcript).is_ok_and(|t| t.contains("READY") && t.contains("\"assistant\""))
+        });
+        let t = std::fs::read_to_string(&transcript).unwrap_or_default();
+        if !answered {
+            {
+                let bytes = core.sessions[0].desktop_tap().ring;
+                let text = String::from_utf8_lossy(&bytes);
+                let plain: String = strip_ansi(&text);
+                let n = plain.chars().count();
+                eprintln!("---- pane tail ----\n{}", plain.chars().skip(n.saturating_sub(2500)).collect::<String>());
+            }
+        }
+        assert!(
+            answered,
+            "no answer: alive={} verdict={:?} failed={:?}\ntranscript tail: {}",
+            core.sessions[0].is_alive(),
+            std::fs::read_to_string(mulpex_core::spawn_delivery_path(&core.state_dir, id)).ok(),
+            core.failed.get(&id),
+            t.chars().rev().take(1500).collect::<Vec<_>>().into_iter().rev().collect::<String>()
+        );
+        let stored = core.store.load();
+        assert_eq!(stored[0].agent, Agent::Local, "{stored:?}");
+
+        // A hidden run (⌘S / ⌘⌥S / ⌘⇧E) forks the conversation on the local
+        // server too, with no Anthropic credential.
+        let answer = crate::headless::run(
+            Agent::Local,
+            &crate::headless::Job {
+                dir: &project_dir,
+                model: "sonnet",
+                fork: Some(&sid),
+                prompt: "Which single word did you reply with earlier? Answer with that word only.",
+                timeout: Duration::from_secs(180),
+            },
+        )
+        .expect("hidden local run");
+        assert!(answer.contains("READY"), "{answer}");
+
+        // hub_spawn from a local coder defaults to a local coder.
+        let child = core.spawn_instance_with_task_as(id, "Reply with exactly OK.".into(), None).unwrap();
+        assert_eq!(child.kind, SessionKind::Local);
+        assert_eq!(core.parents.get(&child.id), Some(&id));
+
+        // ⌘⇧R: same row, still a local coder, resumed and alive.
+        core.restart_instance(id).unwrap();
+        let s = core.sessions.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(s.kind, pty::SessionKind::Local);
+        assert_eq!(s.session_id, sid);
+        std::thread::sleep(Duration::from_secs(8));
+        core.reap_dead();
+        assert!(core.sessions.iter().any(|s| s.id == id && s.is_alive()), "the resumed local coder died");
+        assert!(!core.failed.contains_key(&id), "{:?}", core.failed.get(&id));
+
+        // Disconnected: hub_spawn of a local coder is refused, with the reason.
+        crate::local_coder::disconnect().unwrap();
+        let err = core.spawn_instance_with_task_as(id, "x".into(), Some(Agent::Local)).err().expect("refused").to_string();
+        assert!(err.contains(crate::local_coder::NOT_CONNECTED), "{err}");
+
+        core.teardown();
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        std::env::remove_var("MULPEX_HOME");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -41,6 +41,8 @@ use mulpex_core::rules::{append_system_prompt, spawn_prompt_for};
 pub enum SessionKind {
     Claude,
     Codex,
+    /// A local coder: `claude` on the self-hosted model (docs/local-coder.md).
+    Local,
     Shell,
 }
 
@@ -50,6 +52,7 @@ impl SessionKind {
         match self {
             SessionKind::Claude => Some(Agent::Claude),
             SessionKind::Codex => Some(Agent::Codex),
+            SessionKind::Local => Some(Agent::Local),
             SessionKind::Shell => None,
         }
     }
@@ -69,6 +72,7 @@ impl SessionKind {
         match w {
             "shell" => SessionKind::Shell,
             "codex" => SessionKind::Codex,
+            "local" => SessionKind::Local,
             _ => SessionKind::Claude,
         }
     }
@@ -79,6 +83,7 @@ impl From<Agent> for SessionKind {
         match a {
             Agent::Claude => SessionKind::Claude,
             Agent::Codex => SessionKind::Codex,
+            Agent::Local => SessionKind::Local,
         }
     }
 }
@@ -715,7 +720,7 @@ impl Session {
                 )
             }
             SpawnSpec::Agent {
-                agent: Agent::Claude,
+                agent: agent @ (Agent::Claude | Agent::Local),
                 settings_path,
                 state_dir,
                 helper_path,
@@ -725,15 +730,25 @@ impl Session {
                 parent_agent,
                 plain_prompt,
             } => {
+                let local = agent == Agent::Local;
+                // A local coder's env first: refuse before anything starts when
+                // it is not connected (the error is what the user sees).
+                let local_env = if local { Some(crate::local_coder::spawn_env().map_err(anyhow::Error::msg)?) } else { None };
                 let mut cmd = claude_command()?;
                 // Mulpex ▸ System Text Replacements…: `--replace OLD NEW` pairs
                 // for the user's own launcher in front of `claude`. Empty unless
                 // switched on (`system_replace.rs`), and only here — interactive
-                // claudes — never in the headless `-p` runs.
-                for a in crate::system_replace::args() {
-                    cmd.arg(a);
+                // claudes — never in the headless `-p` runs, nor local coders.
+                if !local {
+                    for a in crate::system_replace::args() {
+                        cmd.arg(a);
+                    }
                 }
                 cmd.arg("--dangerously-skip-permissions");
+                if local {
+                    cmd.arg("--model");
+                    cmd.arg(crate::local_coder::LOCAL_MODEL_ARG);
+                }
                 if resume {
                     cmd.arg("--resume");
                 } else {
@@ -790,8 +805,20 @@ impl Session {
                 // Live Token: point the API at the daemon's proxy, which puts
                 // the machine's current token on every request (`live_token.rs`).
                 // Nothing on a machine without Token Manager.
-                for (k, v) in crate::live_token::spawn_env().unwrap_or_default() {
-                    cmd.env(k, v);
+                // A local coder bypasses it: every Anthropic credential and base
+                // URL is stripped and the server's are set (`local_coder.rs`), so
+                // no Anthropic token ever reaches the local server.
+                if let Some((strip, set)) = local_env {
+                    for k in strip {
+                        cmd.env_remove(k);
+                    }
+                    for (k, v) in set {
+                        cmd.env(k, v);
+                    }
+                } else {
+                    for (k, v) in crate::live_token::spawn_env().unwrap_or_default() {
+                        cmd.env(k, v);
+                    }
                 }
                 cmd.env("MULPEX_INSTANCE_ID", id.to_string());
                 cmd.env("MULPEX_STATE_DIR", state_dir);
@@ -882,7 +909,7 @@ impl Session {
         if let Some(agent) = kind.agent() {
             let p = mulpex_core::agents_path(&state_dir, id);
             match agent {
-                Agent::Codex => {
+                Agent::Codex | Agent::Local => {
                     if let Some(d) = p.parent() {
                         let _ = std::fs::create_dir_all(d);
                     }

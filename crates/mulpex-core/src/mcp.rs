@@ -187,7 +187,7 @@ pub(crate) fn tool_defs() -> Value {
         },
         {
             "name": "hub_spawn",
-            "description": "Start one or more NEW instances (claude by default for a claude, codex for a codex — see `agent`) in this same project, each seeded with its own task that it begins working on immediately and autonomously. Use this to fan work out — e.g. fetch a list of tickets/items and spawn one instance per item to handle it in parallel. Each new instance is a full sibling on the coordination hub; it is told you are its spawner and will hub_send its result back to you when done. Returns the new instances' ids so you can track them (hub_instances) or message them (hub_send). Max 8 per call — for more, call again in batches. Seeding is NOT instant: the task is typed into each new instance once its UI is up, so this call waits for that and reports it. Read the reply: `ok` is true ONLY when every task actually reached its instance. `tasks_not_delivered_yet` means still starting (leave them alone, re-check with hub_instances); `tasks_never_delivered` means the task was LOST and you must hub_send it yourself. A brand-new instance reporting `status: waiting` with no visible activity is normal while delivery is pending — do not read it as a failure.",
+            "description": "Start one or more NEW instances (by default the same kind as you: claude, codex or local coder — see `agent`) in this same project, each seeded with its own task that it begins working on immediately and autonomously. Use this to fan work out — e.g. fetch a list of tickets/items and spawn one instance per item to handle it in parallel. Each new instance is a full sibling on the coordination hub; it is told you are its spawner and will hub_send its result back to you when done. Returns the new instances' ids so you can track them (hub_instances) or message them (hub_send). Max 8 per call — for more, call again in batches. Seeding is NOT instant: the task is typed into each new instance once its UI is up, so this call waits for that and reports it. Read the reply: `ok` is true ONLY when every task actually reached its instance. `tasks_not_delivered_yet` means still starting (leave them alone, re-check with hub_instances); `tasks_never_delivered` means the task was LOST and you must hub_send it yourself. A brand-new instance reporting `status: waiting` with no visible activity is normal while delivery is pending — do not read it as a failure.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -196,7 +196,7 @@ pub(crate) fn tool_defs() -> Value {
                         "items": { "type": "string" },
                         "description": "One task per new instance to create. Each string is the full assignment that instance will start on (e.g. one ticket's title + details).",
                     },
-                    "agent": { "type": "string", "enum": ["claude", "codex"], "description": "Optional: which coding agent the new instances run — \"claude\" (Claude Code) or \"codex\" (OpenAI Codex CLI). Defaults to your own kind." },
+                    "agent": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Optional: which coding agent the new instances run — \"claude\" (Claude Code), \"codex\" (OpenAI Codex CLI) or \"local\" (a local coder: Claude Code on the user's self-hosted model, shown as local#N). Defaults to your own kind. Spawn \"local\" ONLY when the user explicitly asks for a local coder — never on your own judgment." },
                 },
                 "required": ["tasks"],
             },
@@ -1254,11 +1254,14 @@ fn hub_spawn(ctx: &Ctx, args: &Value) -> Result<String, String> {
         ));
     }
 
-    // Which agent the new instances run: as asked, else the spawner's own.
+    // Which agent the new instances run: as asked, else the spawner's own —
+    // its ROW's kind (`agents/<id>`), not this helper's dialect, which is
+    // Claude for a local coder too.
     let agent = match args.get("agent").and_then(|a| a.as_str()) {
-        None => ctx.agent,
-        Some(word) => crate::agent::Agent::parse(word)
-            .ok_or_else(|| format!("unknown agent \"{word}\" — use \"claude\" or \"codex\"."))?,
+        None => crate::agent_of(&ctx.state_dir, ctx.instance),
+        Some(word) => crate::agent::Agent::parse(word).ok_or_else(|| {
+            format!("unknown agent \"{word}\" — use \"claude\", \"codex\" or \"local\".")
+        })?,
     };
 
     let spawn_dir = ctx.state_dir.join("spawn");
@@ -1274,6 +1277,12 @@ fn hub_spawn(ctx: &Ctx, args: &Value) -> Result<String, String> {
     for _ in 0..60 {
         if let Ok(content) = std::fs::read_to_string(&done) {
             let _ = std::fs::remove_file(&done);
+            // Children the app could not launch at all, and why (a local coder
+            // with no connection or a down server).
+            let errors: Vec<String> = serde_json::from_str::<Value>(&content)
+                .ok()
+                .and_then(|v| Some(v.get("errors")?.as_array()?.iter().filter_map(|e| e.as_str().map(str::to_string)).collect()))
+                .unwrap_or_default();
             let ids: Vec<u64> = serde_json::from_str::<Value>(&content)
                 .ok()
                 .and_then(|v| {
@@ -1293,13 +1302,23 @@ fn hub_spawn(ctx: &Ctx, args: &Value) -> Result<String, String> {
             // the assignment had landed at a moment when it provably had not, and
             // every signal it could check said the same thing a LOST task says.
             // So wait for the injector's own verdict before answering.
+            if ids.is_empty() && !errors.is_empty() {
+                return Err(format!("no instance was started: {}", errors.join("; ")));
+            }
             let d = await_delivery(ctx, &ids);
             let (delivered, pending, failed, mangled) = (d.done, d.pending, d.failed, d.mangled);
             let ok = !ids.is_empty()
+                && errors.is_empty()
                 && failed.is_empty()
                 && pending.is_empty()
                 && mangled.is_empty();
-            let note = if ok {
+            let note = if !errors.is_empty() {
+                format!(
+                    "WARNING — only some instances started ({ids:?}); the rest could not be \
+                     launched: {}. Their tasks were not assigned to anyone.",
+                    errors.join("; ")
+                )
+            } else if ok {
                 "Their tasks have been delivered — each instance was verified to have received \
                  the exact task you wrote — and they are working on them. They will hub_send \
                  their results back to you when done."
@@ -1957,8 +1976,12 @@ fn hub_remote_open(ctx: &Ctx, args: &Value) -> Result<String, String> {
     // and claude is what every remote had before Codex existed.
     let agent = match args.get("agent").and_then(|a| a.as_str()) {
         None => crate::agent::Agent::Claude,
-        Some(word) => crate::agent::Agent::parse(word)
-            .ok_or_else(|| format!("unknown agent \"{word}\" — use \"claude\" or \"codex\"."))?,
+        Some(word) => match crate::agent::Agent::parse(word) {
+            Some(crate::agent::Agent::Local) | None => {
+                return Err(format!("unknown agent \"{word}\" — use \"claude\" or \"codex\"."))
+            }
+            Some(a) => a,
+        },
     };
     let token = remote::new_token(ctx.instance, now_ms());
     let rules_b64 = remote::rules_b64_for(agent, &token);
@@ -2881,7 +2904,7 @@ pub(crate) fn peers_context_within(ctx: &Ctx, budget: usize) -> Option<String> {
 
     let mut s = String::from(
         match ctx.agent {
-            crate::agent::Agent::Claude => {
+            crate::agent::Agent::Claude | crate::agent::Agent::Local => {
                 "[Mulpex hub] You are one of several parallel Claude instances in this project."
             }
             crate::agent::Agent::Codex => {
