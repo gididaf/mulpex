@@ -689,13 +689,13 @@ pub fn quit_app(app: AppHandle) {
     app.exit(0)
 }
 
-/// ⌘⇧B: every claude that can be asked, in every project.
+/// ⌘⇧D: every claude that can be asked, in every project.
 #[tauri::command]
 pub fn broadcast_targets(state: State<AppState>) -> Vec<crate::broadcast::Target> {
     state.ws.lock().unwrap().broadcast_targets()
 }
 
-/// ⌘⇧B: ask the picked claudes, replacing any earlier round. Returns its id.
+/// ⌘⇧D: ask the picked claudes, replacing any earlier round. Returns its id.
 #[tauri::command]
 pub fn broadcast_send(
     state: State<AppState>,

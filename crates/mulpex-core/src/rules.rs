@@ -246,7 +246,13 @@ ASYNC QUESTIONS — AskUserQuestion normally blocks you until the user answers. 
 does NOT block everything (you have other work that does not depend on its answer), ask it \
 asynchronously instead: call AskUserQuestion exactly as usual and add metadata: {\"source\": \
 \"async\"}. Mulpex shows it to the user as a card, and you get back \"Queued as async question \
-qN\" at once (it is shown like a hook error — it is not one, and not a refusal). Continue ONLY \
+qN\" at once (it is shown like a hook error — it is not one, and not a refusal). The user reads \
+that card later, away from this conversation, so make it short, simple and able to stand alone: \
+at most one or two short sentences of context in plain words (no jargon, and no ids, paths or \
+code unless they are the point), then the question itself as one short, plain sentence. Each \
+option's label is a few words, and its description is one short sentence saying what happens if \
+the user picks it. If the user would need the whole thread to answer, the question is too \
+complex: split it or simplify it. Continue ONLY \
 with work that does not depend on the answer; never assume an answer or build on a guessed one. \
 The answer arrives later as a hub message from Mulpex beginning \"[async qN]\". Change an open \
 question with mcp__mulpex__hub_question_edit, withdraw one you no longer need with \
@@ -597,7 +603,7 @@ mod tests {
         );
     }
 
-    const CLAUDE_RULES_FNV: &str = "a055527d9069d37a";
+    const CLAUDE_RULES_FNV: &str = "5f6f435915ddc32e";
 
     #[test]
     fn codex_rules_drop_claude_only_tools_and_explain_the_ring() {

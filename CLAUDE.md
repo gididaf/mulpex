@@ -23,9 +23,9 @@ reasoning in `docs/`.
 | --- | --- | --- |
 | [docs/ptyd.md](docs/ptyd.md) | `mulpex-ptyd`, the daemon that owns every PTY so claudes and terminals outlive an app restart: who owns what, the stable scratch root, quit vs detach vs crash, adoption (`ptyd-rows.json`), repainting an adopted pane (snapshot / ring from spawn / redraw), `PROTO` and why an update never replaces a running daemon, `latest.json`'s `ptyd`/`ptyd_min`, the TCC measurement | `crates/mulpex-ptyd/*`, `pty.rs` `Session`/`OutputSink`, `ptyd.rs`, `Core::open`, `lib.rs` `teardown`, `updater.ts`, `remote_update.rs`, anything about restarting |
 | [docs/rendering.md](docs/rendering.md) | One geometry; RTL/BiDi; terminals alive while hidden | `terminals.ts`, `TerminalView/Pane.svelte`, `styles.css`, any spawn/resize path |
-| [docs/frontend.md](docs/frontend.md) | Sidebar order (claudes above terminals), context menu, dropped paths, mute, drag-reorder, tab badges, attention/dock, hub panel, the always-shown side panel (⌘⇧D Board · ⌘⇧Q Questions · ⌘⇧P Pins · ⌘⇧E Explain) — Board (`hub_board`: one per project, the user's columns + descriptions claudes follow, edits queued until UPDATE (real changes only, unsent comments editable), images; opt-in per project via the tab's right-click) · Pins · Explain tabs (one global column — every PTY shares one geometry) | `src/lib/components/*`, `stores.ts`, `attention.ts`, `App.svelte` |
+| [docs/frontend.md](docs/frontend.md) | Sidebar order (claudes above terminals), context menu, dropped paths, mute, drag-reorder, tab badges, attention/dock, hub panel, the always-shown side panel (⌘⇧B Board · ⌘⇧A Questions · ⌘⇧P Pins · ⌘⇧E Explain) — Board (`hub_board`: one per project, the user's columns + descriptions claudes follow, edits queued until UPDATE (real changes only, unsent comments editable), images; opt-in per project via the tab's right-click) · Pins · Explain tabs (one global column — every PTY shares one geometry) | `src/lib/components/*`, `stores.ts`, `attention.ts`, `App.svelte` |
 | [docs/sessions.md](docs/sessions.md) | One Mulpex per home (`app.lock`; a second launch focuses the first and exits; a restart waits); finding the `claude` binary + login env; status words (`needs`/`working`); watchers vs work in flight (`watchers.txt`, agentalk); failed starts; stable instance numbers; failed restores; ⌘⇧R restart-in-place; ⌘⇧K Request Compact (checkpoint note → `/compact` → resume prompt) and the right-click auto-compact rule for an orchestrator and its claudes; the update checkpoint (every claude stops via an app-sent hub message, `checkpoint.json`, wake after relaunch once each listener is up; ⌘⇧Q Checkpoint & Quit removed 2026-11-30) | `instance.rs`, `main.rs`, `claude_bin.rs`, `pty.rs` spawn, `hook.rs` status writes, `persist.rs`, `reap_dead` |
-| [docs/hub.md](docs/hub.md) | Idle-wake listener, ⌘⇧B Ask All Claudes (`hub_reply_broadcast`), `hub_set_name`, cross-project `<project>#<n>`, `hub_spawn` + argv task delivery and its hook-side verification, `hub_close`, `hub_send` to a list (`cc`, skipped recipients) or to a sidebar name (`hub_instances` shows names), the Board (`hub_board`: what a claude sees, the outbox, the store, migration from To Do), async questions (AskUserQuestion + `metadata.source: "async"` → hook deny → Questions tab → `[async qN]` mail) | `mcp.rs`, `hook.rs`, `registry.rs`, `state.rs` poll-loop handshakes |
+| [docs/hub.md](docs/hub.md) | Idle-wake listener, ⌘⇧D Ask All Claudes (`hub_reply_broadcast`), `hub_set_name`, cross-project `<project>#<n>`, `hub_spawn` + argv task delivery and its hook-side verification, `hub_close`, `hub_send` to a list (`cc`, skipped recipients) or to a sidebar name (`hub_instances` shows names), the Board (`hub_board`: what a claude sees, the outbox, the store, migration from To Do), async questions (AskUserQuestion + `metadata.source: "async"` → hook deny → Questions tab → `[async qN]` mail) | `mcp.rs`, `hook.rs`, `registry.rs`, `state.rs` poll-loop handshakes |
 | [docs/shell-terminals.md](docs/shell-terminals.md) | ⌘⇧T shells, `vtgrid` transcript + screen frames, `hub_terminal_*`, is-a-command-running, killing jobs | `vtgrid.rs`, `termlog.rs`, `SessionKind`, the daemon's `DSession::kill` + `procs.rs` (tty sweep, kill sequence), terminal MCP tools |
 | [docs/remote-peers.md](docs/remote-peers.md) | `hub_remote_open`, base64-argv task delivery + its 32 k cap, the `<<<MPX …>>>` marker, screen-only reads | `remote.rs`, the remote watcher in `state.rs` |
 | [docs/explain.md](docs/explain.md) | ⌘⇧E Explain: the side panel's Explain tab is a `/btw`-style chat about a claude's conversation, answered in simple Hebrew; a hidden Sonnet `--fork-session` of the conversation writes it (streamed, markdown sanitized, hard RTL); follow-ups `--resume` that fork (cache: $0.12 vs $0.91 for a re-fork), which Mulpex deletes on close; gated on the transcript file, not `worked`. Replaced Explain Selection (2026-11-30), `/explain` (2026-10-08) and the Explainer panel before it | `explain.rs`, `explain_prompt.md`, `lib/explain.ts`, `ExplainTab.svelte`, `lib/markdown.ts`, `Core::explain_target` |
@@ -120,7 +120,7 @@ src-tauri/            the Tauri app (Rust backend)
   src/spawnprint.rs   what marks a running claude ↻ outdated (rules/tools changed since
                       its spawn) — docs/frontend.md
   src/webcrash.rs     a crashed page reloads itself; Linux memory killer off — docs/linux.md
-  src/broadcast.rs    ⌘⇧B Ask All Claudes: one question to every claude, answers via
+  src/broadcast.rs    ⌘⇧D Ask All Claudes: one question to every claude, answers via
                       `hub_reply_broadcast`, a Sonnet summary — docs/hub.md
   src/menu.rs         native ⌘ menu; ids forwarded to the frontend as a `menu` event
   src/project.rs      recents + open-project set (~/.mulpex/recents.txt, open.txt)
@@ -275,7 +275,7 @@ stale reference resolves to a no-op) and its **own scratch dir** `temp/mulpex-<d
 
 ## Keyboard
 
-Native macOS menu accelerators (⌘T/**⌘⇧T**/⌘W/⌘R/**⌘⇧R** restart instance/**⌘S** save instance/**⌘L** load save/**⌘⇧E** explain/**⌘K** secrets/**⌘⇧P** pin selection/**⌘⇧D** board/**⌘⇧Q** questions/**⌘⇧K** request compact/**⌘⇧B** ask all claudes/**⌘⇧O** remote control/⌘M/⌘⇧M/⌘[ ⌘]/⌘O/⌘Q, plus **⌘⇧W** close project,
+Native macOS menu accelerators (⌘T/**⌘⇧T**/⌘W/⌘R/**⌘⇧R** restart instance/**⌘S** save instance/**⌘L** load save/**⌘⇧E** explain/**⌘K** secrets/**⌘⇧P** pin selection/**⌘⇧B** board/**⌘⇧A** questions/**⌘⇧K** request compact/**⌘⇧D** ask all claudes/**⌘⇧O** remote control/⌘M/⌘⇧M/⌘[ ⌘]/⌘O/⌘Q, plus **⌘⇧W** close project,
 **⌘⌥T** new codex, **⌘⌥S** continue in the other agent (both also claimed in the webview by `e.code`), **⌘⇧] / ⌘⇧[** next/prev project, **⌘⇧← / ⌘⇧→** move the active project's tab and
 **⌘⇧↑ / ⌘⇧↓** move the focused instance's sidebar row, **⌘⌥[ / ⌘⌥]** previous/next remote host —
 claimed in the webview by `e.code` too, since Option changes the bracket's character) are intercepted
@@ -292,7 +292,7 @@ AppKit never falls through to the main menu. Since focus is almost always in the
 accelerator that competes with a text-editing binding is effectively dead.
 
 So **⌘⇧] / ⌘⇧[, ⌘⇧← / ⌘⇧→ and ⌘⇧↑ / ⌘⇧↓ are declared in the menu but claimed in the webview**
-(as are ⌘⇧P / ⌘⇧D / ⌘⇧E / ⌘⇧K / ⌘⇧Q / ⌘⇧B)
+(as are ⌘⇧P / ⌘⇧B / ⌘⇧A / ⌘⇧E / ⌘⇧K / ⌘⇧D)
 (`App.svelte::onGlobalKey`), where a DOM keydown runs *before* that default action. Matched on
 `e.code` — `e.key` is `}`/`{` for the brackets and layout-dependent. Why the brackets failed is
 *not* established (they are not a text-editing binding; AppKit matching a shifted-punctuation key

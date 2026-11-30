@@ -206,14 +206,16 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .accelerator("Cmd+Shift+M")
         .build(app)?;
     // The side panel is always shown; one key per tab picks it (`rightPanel.ts`):
-    // ⌘⇧D Board, ⌘⇧Q Questions, ⌘⇧P Pins (Pin Selection), ⌘⇧E Explain. All four
+    // ⌘⇧B Board, ⌘⇧A Questions, ⌘⇧P Pins (Pin Selection), ⌘⇧E Explain. All four
     // are claimed in the webview too (`App.svelte::onGlobalKey`), so a focused
-    // terminal can't swallow them. ⌘⇧Q was Checkpoint & Quit until 2026-11-30.
+    // terminal can't swallow them. Not ⌘⇧Q: on macOS that is the Apple menu's
+    // Log Out, which AppKit matches before our menus and before the webview
+    // sees the key (measured 2026-11-30: ⌘⇧Q opened the log-out dialog).
     let show_board = MenuItemBuilder::with_id("show_board", "Show Board")
-        .accelerator("Cmd+Shift+D")
+        .accelerator("Cmd+Shift+B")
         .build(app)?;
     let show_questions = MenuItemBuilder::with_id("show_questions", "Show Questions")
-        .accelerator("Cmd+Shift+Q")
+        .accelerator("Cmd+Shift+A")
         .build(app)?;
     // A chat about the focused claude's conversation, in Hebrew (`explain.rs`,
     // `ExplainTab.svelte`).
@@ -236,10 +238,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let compact = MenuItemBuilder::with_id("request_compact", "Request Compact")
         .accelerator("Cmd+Shift+K")
         .build(app)?;
-    // ⌘⇧B: ask every claude in every project one question (`broadcast.rs`).
+    // ⌘⇧D: ask every claude in every project one question (`broadcast.rs`).
+    // Was ⌘⇧B until 2026-11-30; it is rarely used, so the Board took ⌘⇧B.
     // Also claimed in the webview, like ⌘⇧P.
     let ask_all = MenuItemBuilder::with_id("ask_all", "Ask All Claudes…")
-        .accelerator("Cmd+Shift+B")
+        .accelerator("Cmd+Shift+D")
         .build(app)?;
     let next = MenuItemBuilder::with_id("next", "Next Session")
         .accelerator("Cmd+]")

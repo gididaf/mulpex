@@ -63,7 +63,7 @@ pub fn name_request_path(state_dir: &std::path::Path, id: usize) -> std::path::P
     state_dir.join(NAMEREQ_DIR).join(id.to_string())
 }
 
-/// One "Ask All Claudes" round (⌘⇧B): `<state_dir>/broadcast/<bid>/`. The app
+/// One "Ask All Claudes" round (⌘⇧D): `<state_dir>/broadcast/<bid>/`. The app
 /// writes `open` there when it sends the question; `hub_reply_broadcast` writes
 /// `<id>.json` beside it. `None` for an id that is not a plain token, so a reply
 /// can never name a path outside the dir.

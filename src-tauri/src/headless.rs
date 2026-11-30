@@ -1,6 +1,6 @@
 //! One read-only headless run of an agent: `claude -p` or `codex exec`. The
 //! save (⌘S), the handoff (⌘⌥S) and Import Docs all go through [`run`]; the
-//! streaming callers (⌘⇧E, the ⌘⇧B summary) build their child from
+//! streaming callers (⌘⇧E, the ⌘⇧D summary) build their child from
 //! [`command`] and parse the stream themselves.
 //!
 //! **Claude** argv is what `saves.rs::run_claude` always ran, byte for byte.
@@ -50,7 +50,7 @@ pub fn run(agent: Agent, job: &Job) -> Result<String, String> {
     }
 }
 
-/// The agent for a job that belongs to no row (the ⌘⇧B summary, Import Docs):
+/// The agent for a job that belongs to no row (the ⌘⇧D summary, Import Docs):
 /// claude when it is installed, else codex.
 pub fn preferred_agent() -> Agent {
     if claude_bin::resolve(Agent::Claude).is_some() { Agent::Claude } else { Agent::Codex }

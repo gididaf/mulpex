@@ -439,8 +439,8 @@
   /** ⌘⇧O: the Remote Control dialog is open. */
   /** ⌘⇧O is open on this host's Remote Control (0 = this Mulpex), or closed. */
   let remoteFor = $state<number | null>(null);
-  /** ⌘⇧B: the Ask All Claudes popup is open (the round itself outlives it). */
-  /** ⌘⇧B is open, for this host's claudes (0 = this Mulpex). */
+  /** ⌘⇧D: the Ask All Claudes popup is open (the round itself outlives it). */
+  /** ⌘⇧D is open, for this host's claudes (0 = this Mulpex). */
   let askAllHost = $state<number | null>(null);
   /** File ▸ Connect to Remote Mulpex…: the pairing dialog is open. */
   let showConnect = $state(false);
@@ -1544,7 +1544,7 @@
         else openPanel("pins");
         break;
       }
-      // ⌘⇧D / ⌘⇧Q: the side panel's Board / Questions tab. The panel is
+      // ⌘⇧B / ⌘⇧A: the side panel's Board / Questions tab. The panel is
       // always shown; these only pick the tab.
       case "show_board":
         openPanel("board");
@@ -1690,11 +1690,11 @@
         void handleMenu("explain");
         return;
       }
-      // ⌘⇧D / ⌘⇧Q — the side panel's Board / Questions tab, claimed here
+      // ⌘⇧B / ⌘⇧A — the side panel's Board / Questions tab, claimed here
       // for the same reason.
-      if (e.code === "KeyD" || e.code === "KeyQ") {
+      if (e.code === "KeyB" || e.code === "KeyA") {
         e.preventDefault();
-        void handleMenu(e.code === "KeyD" ? "show_board" : "show_questions");
+        void handleMenu(e.code === "KeyB" ? "show_board" : "show_questions");
         return;
       }
       // ⌘⇧K — Request Compact, claimed here for the same reason.
@@ -1703,8 +1703,8 @@
         void handleMenu("request_compact");
         return;
       }
-      // ⌘⇧B — Ask All Claudes, likewise.
-      if (e.code === "KeyB") {
+      // ⌘⇧D — Ask All Claudes, likewise.
+      if (e.code === "KeyD") {
         e.preventDefault();
         void handleMenu("ask_all");
         return;

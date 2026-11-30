@@ -1,5 +1,5 @@
 <script lang="ts">
-  // ⌘⇧B Ask All Claudes: one question to every claude in every project of the
+  // ⌘⇧D Ask All Claudes: one question to every claude in every project of the
   // host in front (`broadcast.rs`, `lib/broadcast.ts`). Compose view while no
   // round is open; then a row per claude and the Sonnet summary. Closing keeps
   // the round going.

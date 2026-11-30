@@ -1,5 +1,5 @@
 // The side panel: one column right of the terminal with four fixed tabs —
-// Board · Questions · Pins · Explain. It is always shown; ⌘⇧D / ⌘⇧Q / ⌘⇧P /
+// Board · Questions · Pins · Explain. It is always shown; ⌘⇧B / ⌘⇧A / ⌘⇧P /
 // ⌘⇧E (or a click) pick the tab. There is no way to hide it (the user's call,
 // 2026-11-30: one key per tab replaced ⌘⇧L's show/hide).
 //

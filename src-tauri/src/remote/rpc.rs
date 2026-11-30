@@ -326,7 +326,7 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
         "checkpoint_pending" => out(c::checkpoint_pending(st())),
         "checkpoint_wake" => out(c::checkpoint_wake(st(), app.clone())),
         "checkpoint_dismiss" => out(c::checkpoint_dismiss(app.clone())),
-        // ⌘⇧B on a remote tab asks this host's claudes. The host keeps one
+        // ⌘⇧D on a remote tab asks this host's claudes. The host keeps one
         // round, so this replaces one started from its own window (and the
         // reverse); the summary runs here, its events forwarded.
         "broadcast_targets" => out(c::broadcast_targets(st())),

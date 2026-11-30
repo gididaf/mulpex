@@ -367,12 +367,16 @@ already be in `needs` at launch and a burst of stale banners would bury the live
 > **with nothing of its own still running** — see **`needs` must mean "needs YOU"** in
 > [sessions.md](sessions.md).
 
-## The side panel: Board ⌘⇧D · Questions ⌘⇧Q · Pins ⌘⇧P · Explain ⌘⇧E
+## The side panel: Board ⌘⇧B · Questions ⌘⇧A · Pins ⌘⇧P · Explain ⌘⇧E
 
 One column right of the terminal with **four fixed tabs**, in that order. **It is always shown**:
 nothing closes, and each tab has its own key (claimed in `App.svelte::onGlobalKey` as well as the
 menu, menu ids `show_board` / `show_questions` / `pin_selection` / `explain`). Pressing the key of
-the tab already showing does nothing. Until 2026-11-30 ⌘⇧L (and a ✕ in the header) showed and hid
+the tab already showing does nothing. Each tab's label shows its key, e.g. "Board (⌘⇧B)".
+**Not ⌘⇧Q:** Questions shipped on it in v0.59.1, and on macOS it opened the system's "log out
+now?" dialog. Log Out lives in the Apple menu, which AppKit searches for key equivalents before
+the app's own menus and before the webview gets a keydown, so neither layer can claim it. The
+same day Board took ⌘⇧B from Ask All Claudes (rarely used), which moved to ⌘⇧D. Until 2026-11-30 ⌘⇧L (and a ✕ in the header) showed and hid
 the whole panel; the user asked for one key per tab instead, to swap between them quickly. Each tab
 shows the focused instance's content, except the Board, which is the project's. Shell:
 `RightPanel.svelte`; state: `lib/rightPanel.ts` (`frac`, `tab`, in localStorage as
@@ -494,7 +498,7 @@ could not outlive the app (the tab says so on a shell).
   claude emits none of those modes. Don't drop it to "let the user choose"; that brings back a pin
   key that can never work, and leaves `promptbox.ts` reading a screen it was never measured on.
 
-## Ask All Claudes popup (⌘⇧B)
+## Ask All Claudes popup (⌘⇧D; ⌘⇧B until 2026-11-30)
 
 `BroadcastDialog.svelte` is a modal with two views.
 
@@ -506,7 +510,7 @@ could not outlive the app (the tab says so on a shell).
 The round lives in `lib/broadcast.ts`, not in the popup:
 
 - Closing the popup keeps the round polling. A summary that comes due while the popup is closed
-  still runs, and ⌘⇧B reopens onto it.
+  still runs, and ⌘⇧D reopens onto it.
 - A summary written early is redone once every row is in.
 - "New question" cancels the round on the backend.
 
@@ -515,7 +519,7 @@ The round lives in `lib/broadcast.ts`, not in the popup:
 - The summary takes one direction from the question's first letter. Its bullets open with an
   English `project · claude#N`, so a per-block `dir="auto"` would read a Hebrew summary as LTR.
 
-**Shortcut:** ⌘⇧B is declared in the menu and claimed in `onGlobalKey`, like ⌘⇧K. The backend is
+**Shortcut:** ⌘⇧D is declared in the menu and claimed in `onGlobalKey`, like ⌘⇧K. The backend is
 in [hub.md](hub.md).
 
 ## Questions tab (async AskUserQuestion)
@@ -527,6 +531,18 @@ options when any option has a `preview`, per-question notes, one Submit (enabled
 question has an answer) and Dismiss. Each question picks its own direction (Hebrew → RTL). Unsent
 picks are kept in memory per card (`draftFor`) and survive switching; when claude edits the card
 (`rev`), picks whose label still exists stay.
+
+**Readable question text (2026-11-30).** The user found long cards hard to read: the question was
+one block of small bold plain text. Now it is Markdown (`renderMarkdownAuto`, sanitized), normal
+weight, 0.9rem, line-height 1.55. The other half is content, so `PLANNING_RULES` ("ASYNC QUESTIONS")
+asks claudes for 1–2 short plain sentences of context, then one short question, short option
+descriptions, and a card that stands alone without the thread.
+
+**Lists in `renderMarkdownAuto` take their direction from their own text** (`listDirs`). A
+`dir="auto"` on `<ul>` never sees the text, because it all sits in `<li dir="auto">` and `dir=auto`
+skips descendants with a `dir`. Every list therefore fell back to LTR: a Hebrew list got
+left-aligned text with its bullets on the far right edge. This affected Board cards and Ask All
+answers too.
 
 Attention: `ProjectState.qopen` (id → open cards) is filled by `loadQuestions`; a row with any
 counts in `needsCount` (red tab badge, dock badge) and in its parent's family dot, and the row shows

@@ -62,7 +62,7 @@ pub struct Workspace {
     /// ⌘⇧Q Checkpoint & Quit: who was asked to stop, and wakes still queued
     /// after a relaunch. See `checkpoint.rs`.
     pub checkpoint: crate::checkpoint::Checkpoint,
-    /// ⌘⇧B Ask All Claudes: the one round in flight. See `broadcast.rs`.
+    /// ⌘⇧D Ask All Claudes: the one round in flight. See `broadcast.rs`.
     pub broadcast: crate::broadcast::Broadcast,
 }
 

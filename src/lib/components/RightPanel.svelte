@@ -1,6 +1,6 @@
 <script lang="ts">
   // The side panel: a column right of the terminal with four fixed tabs,
-  // Board ⌘⇧D · Questions ⌘⇧Q · Pins ⌘⇧P · Explain ⌘⇧E. The Board is the
+  // Board ⌘⇧B · Questions ⌘⇧A · Pins ⌘⇧P · Explain ⌘⇧E. The Board is the
   // project's; Pins and Explain show the focused instance's content. Always
   // shown — neither a tab nor the panel closes.
   //
@@ -34,8 +34,8 @@
   const ex = $derived(h != null && id != null ? $explains.get(explainKey(h, id)) : undefined);
 
   const TABS: { tab: PanelTab; label: string; keys: string }[] = [
-    { tab: "board", label: "Board", keys: "⌘⇧D" },
-    { tab: "questions", label: "Questions", keys: "⌘⇧Q" },
+    { tab: "board", label: "Board", keys: "⌘⇧B" },
+    { tab: "questions", label: "Questions", keys: "⌘⇧A" },
     { tab: "pins", label: "Pins", keys: "⌘⇧P" },
     { tab: "explain", label: "Explain", keys: "⌘⇧E" },
   ];
@@ -97,7 +97,7 @@
           title={t.keys}
           onclick={() => pick(t.tab)}
         >
-          {t.label}
+          {t.label}<span class="keys">({t.keys})</span>
           {#if t.tab === "board" && boardCount}<span class="count" title="Cards a claude updated since you last opened them, and column changes waiting for you">{boardCount}</span>{/if}
           {#if t.tab === "questions" && qCount}<span class="count q" title="Open async questions in this project">{qCount}</span>{/if}
           {#if t.tab === "pins" && pinCount}<span class="count dim">{pinCount}</span>{/if}
@@ -165,8 +165,24 @@
   }
   .tabs {
     display: flex;
+    flex: 1;
     min-width: 0;
     overflow: hidden;
+    /* A size container: its width comes from the header (flex: 1), never
+       from the tabs inside it. */
+    container-type: inline-size;
+  }
+  /* Each tab shows its key, e.g. "Board (⌘⇧B)". A panel too narrow for all four
+     drops the keys (the tooltip still has them) rather than cutting off tabs. */
+  .keys {
+    margin-inline-start: -0.15rem;
+    font-weight: 400;
+    opacity: 0.75;
+  }
+  @container (max-width: 26rem) {
+    .keys {
+      display: none;
+    }
   }
   .tab {
     display: flex;

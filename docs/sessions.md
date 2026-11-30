@@ -896,9 +896,9 @@ the GUI** (the sidebar line, ⌘⇧K with the terminal focused, the phone button
 
 ## Checkpoint (the update banner's "Checkpoint & update"), and waking them after the relaunch
 
-> **⌘⇧Q Checkpoint & Quit was removed on 2026-11-30** (⌘⇧Q is now the side panel's Questions tab).
+> **⌘⇧Q Checkpoint & Quit was removed on 2026-11-30** (the side panel's Questions tab briefly took ⌘⇧Q, then ⌘⇧A — macOS keeps ⌘⇧Q for Log Out).
 > The user's reasons: claudes no longer stop when Mulpex updates (the PTY daemon keeps them,
-> [ptyd.md](ptyd.md)), and ⌘⇧B Ask All Claudes covers "tell everyone something". The machinery
+> [ptyd.md](ptyd.md)), and ⌘⇧D Ask All Claudes covers "tell everyone something". The machinery
 > below stays, because an update that must **replace** the daemon still stops every claude: the
 > update banner's "Checkpoint & update" and a remote-ordered host update run it. Its `quit` and
 > `restart` modes (`checkpoint.ts`) have no entry point any more; the text below still describes

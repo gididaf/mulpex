@@ -871,7 +871,7 @@ export const updateSurvives = (ptyd: number | null, ptydMin: number | null) =>
 /** Quit through the normal teardown — the end of ⌘⇧Q Checkpoint & Quit. */
 export const quitApp = () => invoke<void>("quit_app");
 
-/** ⌘⇧B Ask All Claudes (`broadcast.rs`): one claude that can be asked. */
+/** ⌘⇧D Ask All Claudes (`broadcast.rs`): one claude that can be asked. */
 export interface BroadcastTarget {
   handle: ProjectHandle;
   project: string;

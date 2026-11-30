@@ -3,6 +3,7 @@
   // panel — options (radio or checkboxes), "Other", a preview beside the options
   // when any has one, per-question notes, one Submit for the whole card.
   import type { QCard } from "../ipc";
+  import { renderMarkdownAuto } from "../markdown";
   import { answerCard, dismissCard, draftFor, forgetDraft, saveDraft, type QDraft } from "../questions";
 
   let { handle, card }: { handle: number; card: QCard } = $props();
@@ -96,7 +97,9 @@
     {#if d}
       <section class="q" dir={/[\u0590-\u05FF\u0600-\u06FF]/.test(q.question) ? "rtl" : "ltr"}>
         {#if q.header}<div class="hdr" dir="auto">{q.header}</div>{/if}
-        <div class="text" dir="auto">{q.question}</div>
+        <!-- Markdown, sanitized in renderMarkdownAuto: each block picks its own
+             direction, so a Hebrew paragraph reads right-to-left beside an English one. -->
+        <div class="text">{@html renderMarkdownAuto(q.question)}</div>
         <div class="body" class:split={hasPreview}>
           <div class="opts" role={q.multiSelect ? "group" : "radiogroup"}>
             {#each q.options as o (o.label)}
@@ -191,11 +194,41 @@
     color: var(--accent);
     font-weight: 700;
   }
+  /* Normal weight and room between lines: a long question set in small bold
+     type was hard to read (the user's report, 2026-11-30). */
   .text {
-    font-size: 0.85rem;
-    font-weight: 600;
-    white-space: pre-wrap;
+    font-size: 0.9rem;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+  .text :global(p) {
+    margin: 0 0 0.5rem;
     unicode-bidi: plaintext;
+  }
+  .text :global(p:last-child) {
+    margin-bottom: 0;
+  }
+  .text :global(ul),
+  .text :global(ol) {
+    margin: 0 0 0.5rem;
+    padding-inline-start: 1.2rem;
+  }
+  .text :global(strong) {
+    color: var(--label);
+  }
+  .text :global(code) {
+    unicode-bidi: isolate;
+    padding: 0.05rem 0.3rem;
+    border-radius: 3px;
+    background: var(--bg-elev);
+    font-size: 0.84em;
+  }
+  .text :global(pre) {
+    direction: ltr;
+    overflow-x: auto;
+    padding: 0.4rem 0.5rem;
+    border-radius: 4px;
+    background: var(--bg-elev);
   }
   .body.split {
     display: grid;

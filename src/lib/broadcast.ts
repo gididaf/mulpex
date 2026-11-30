@@ -1,11 +1,11 @@
-// ⌘⇧B Ask All Claudes: the round in flight and its summary.
+// ⌘⇧D Ask All Claudes: the round in flight and its summary.
 //
 // The backend (`broadcast.rs`) sends the question, decides each row's state and
 // runs the Sonnet summary; this module polls it while a round is open — whether
 // or not the popup is showing — and starts the summary by itself once every row
 // is final. Memory only: a relaunch forgets the round.
 //
-// One round per host: ⌘⇧B asks the claudes of the host in front (0 = this
+// One round per host: ⌘⇧D asks the claudes of the host in front (0 = this
 // Mulpex, else a remote host's slot, where the round and its summary run), and
 // a round on one host keeps going while another host is in front.
 

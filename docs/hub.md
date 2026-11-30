@@ -805,7 +805,7 @@ not, so pushing into the inbox is the durable way to watch something.
   An MCP server spawned before this shipped shows the sender as `claude#0`.
 - Code: `crates/mulpex-core/src/send.rs`.
 
-## Ask All Claudes (⌘⇧B) — the one app message that IS answered
+## Ask All Claudes (⌘⇧D) — the one app message that IS answered
 
 `broadcast.rs` sends one question to the picked claudes of every open project, through
 `send_app_message` like the senders above.
@@ -815,7 +815,7 @@ not, so pushing into the inbox is the durable way to watch something.
   translates `targets[].handle`). The round and its Sonnet summary run on that host;
   `broadcast-summary` is in `desktop.rs::EVENT_NAMES`, and `broadcast.ts` matches it by `reqId`.
 - **One round per host.** `broadcast.ts` keeps a round per slot, so a local round keeps going while
-  a remote host is in front. A host still keeps one round of its own: a ⌘⇧B from its own window
+  a remote host is in front. A host still keeps one round of its own: a ⌘⇧D from its own window
   replaces one started from afar, and the reverse (chosen 2026-10-19). The answer cannot come back by `hub_send`: "Mulpex"
 is not an address, and `HUB_RULES` forbids trying. So there is a dedicated tool,
 `hub_reply_broadcast {id, answer}`:

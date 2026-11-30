@@ -1,4 +1,4 @@
-//! ⌘⇧B Ask All Claudes: one question to every claude in every open project,
+//! ⌘⇧D Ask All Claudes: one question to every claude in every open project,
 //! a row per claude showing whether it has answered, and a Sonnet summary of
 //! the answers once they are in.
 //!
