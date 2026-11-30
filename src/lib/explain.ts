@@ -1,18 +1,18 @@
-// ⌘⇧E Explain Selection: per-instance side-panel state. The explanation itself
-// is written by a hidden Sonnet fork of the instance's conversation
-// (`src-tauri/src/explain.rs`) and streams in as `explain-progress` events.
+// ⌘⇧E Explain: per-instance side-panel chat about a claude's conversation, like
+// `/btw` but in simple Hebrew. The answers are written by a hidden Sonnet fork
+// of the instance's conversation (`src-tauri/src/explain.rs`) and stream in as
+// `explain-progress` events.
 //
 // Memory only: gone on quit, instance close, or project close. One thread per
-// instance — a new ⌘⇧E replaces it, and the old fork is killed backend-side.
-// Follow-ups extend the thread by resuming that fork (the conversation is then
-// read back from the prompt cache). Closing the panel deletes the fork.
+// instance. The first question forks the conversation; follow-ups resume that
+// fork (the conversation is then read back from the prompt cache). Clear
+// discards the thread and deletes the fork.
 
 import { get, writable } from "svelte/store";
 import { explainClose, explainFollowup, explainStart, type ExplainProgressEvent } from "./ipc";
 
 export interface ExplainTurn {
-  /** The follow-up question; null on the first turn, which explains the quote. */
-  question: string | null;
+  question: string;
   /** The answer so far (markdown). */
   text: string;
   state: "streaming" | "done" | "error";
@@ -24,8 +24,6 @@ export interface Explain {
   /** The request in flight (or the last one), so a late event from a replaced
    *  one is ignored. */
   reqId: string;
-  /** The selected text, shown as a quote on top. */
-  quote: string;
   turns: ExplainTurn[];
 }
 
@@ -33,6 +31,11 @@ export interface Explain {
 export const explains = writable<Map<string, Explain>>(new Map());
 
 export const explainKey = (handle: number, id: number) => `${handle}:${id}`;
+
+/** Set by ⌘⇧E; the Explain tab focuses its question box and clears it —
+ *  also when the tab only mounts because of that same press. */
+export const explainFocus = writable(false);
+export const focusExplain = () => explainFocus.set(true);
 
 function set(key: string, e: Explain | null) {
   explains.update((m) => {
@@ -52,35 +55,22 @@ function editLast(key: string, reqId: string, f: (t: ExplainTurn) => ExplainTurn
   set(key, { ...cur, turns });
 }
 
-const newTurn = (question: string | null): ExplainTurn => ({
-  question,
-  text: "",
-  state: "streaming",
-  error: null,
-});
+const newTurn = (question: string): ExplainTurn => ({ question, text: "", state: "streaming", error: null });
 
-/** Open (or replace) claude#id's panel and start explaining `quote`. */
-export async function startExplain(handle: number, id: number, quote: string) {
-  const key = explainKey(handle, id);
-  const reqId = crypto.randomUUID();
-  set(key, { reqId, quote, turns: [newTurn(null)] });
-  try {
-    await explainStart(handle, id, reqId, quote);
-  } catch (err) {
-    editLast(key, reqId, (t) => ({ ...t, state: "error", error: String(err) }));
-  }
-}
-
-/** Ask a follow-up in claude#id's panel. Ignored while an answer is streaming. */
-export async function askFollowup(handle: number, id: number, question: string) {
+/** Ask `question` in claude#id's chat. The thread's first answered question
+ *  made the fork; until one has, this forks the conversation again (keeping
+ *  the failed turns on screen). Ignored while an answer is streaming. */
+export async function askExplain(handle: number, id: number, question: string) {
   const key = explainKey(handle, id);
   const cur = get(explains).get(key);
   const q = question.trim();
-  if (!cur || !q || isStreaming(cur)) return;
+  if (!q || (cur && isStreaming(cur))) return;
   const reqId = crypto.randomUUID();
-  set(key, { ...cur, reqId, turns: [...cur.turns, newTurn(q)] });
+  const forked = cur?.turns.some((t) => t.state === "done") ?? false;
+  set(key, { reqId, turns: [...(cur?.turns ?? []), newTurn(q)] });
   try {
-    await explainFollowup(handle, id, reqId, q);
+    if (forked) await explainFollowup(handle, id, reqId, q);
+    else await explainStart(handle, id, reqId, q);
   } catch (err) {
     editLast(key, reqId, (t) => ({ ...t, state: "error", error: String(err) }));
   }
@@ -95,14 +85,14 @@ export function applyExplainProgress(ev: ExplainProgressEvent) {
   else editLast(key, ev.reqId, (t) => ({ ...t, state: "error", error: ev.text || "unknown error" }));
 }
 
-/** ✕ / Esc: close the panel, stop its explain and delete its fork. */
+/** Clear: discard the thread, stop its answer and delete its fork. */
 export function closeExplain(handle: number, id: number) {
   if (!get(explains).has(explainKey(handle, id))) return;
   explainClose(handle, id).catch(() => {});
   set(explainKey(handle, id), null);
 }
 
-/** Forget panels for a gone instance, or a whole closed project, stopping any
+/** Forget threads for a gone instance, or a whole closed project, stopping any
  *  fork still running for them. */
 export function dropExplains(handle: number, id?: number) {
   for (const k of get(explains).keys()) {

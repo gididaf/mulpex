@@ -4,8 +4,8 @@ One Mulpex driving another. The user's case is a Mac driving a Linux VM, which i
 reachable over RDP (laggy, and copy/paste breaks). The VM's projects show up on the Mac as tabs
 behind a **host switcher**. Each claude there is a **real terminal mirror** of the VM's pane: you
 type into it, and copy/paste uses the Mac's own clipboard. Every feature works on a remote tab:
-saves, explain, secrets, pins, compact, open/close projects, drag-and-drop, ⌘⇧Q (which restarts
-the host) and the host's own ⌘⇧O.
+saves, explain, secrets, pins, compact, open/close projects, drag-and-drop, and the host's own ⌘⇧O.
+(⌘⇧Q, which checkpointed and restarted the host, was removed on 2026-11-30 — docs/sessions.md.)
 
 Built on Remote Control (`remote-control.md`), and uses the same relay, pairing and encryption.
 A remote desktop pairs exactly like a phone. Then it says `hello` as a desktop and gets the host
@@ -157,6 +157,10 @@ The rest of the lease:
 
 ## Checkpoint, restart and the wake offer on a host
 
+> ⌘⇧Q Checkpoint & Quit was removed on 2026-11-30, so nothing starts a `restart`-mode round on a
+> host any more; this section is the history of how it worked. A remote-ordered *update*
+> ([Updates](#updates-the-hosts-go-first-remote_updaters-updaterts)) still checkpoints a host whose daemon must be replaced.
+
 Before 2026-10-16 ⌘⇧Q on a remote tab stopped the **Mac's** claudes and quit the Mac; the host was
 untouched, because every `checkpoint_*`, `restart_app` and `remote_*` command was `DENIED`. Now:
 
@@ -172,7 +176,7 @@ untouched, because every `checkpoint_*`, `restart_app` and `remote_*` command wa
 - **The link dropping mid-round** greys the final button and says the claudes stay stopped;
   Cancel once it is back un-stops them.
 - **Plain restart:** the host switcher's right-click ▸ **Restart Mulpex…**. It names any claude
-  still `working` there (cut off mid-turn, resumed after) and points at ⌘⇧Q; Restart anyway.
+  still `working` there (cut off mid-turn, resumed after); Restart anyway.
 - **The "Wake all" offer** of a host relaunched at a checkpoint (someone ⌘⇧Q'd *on* it and started
   it again) shows on the Mac too: `checkpoint_pending` is read through the link on every connect.
   Wake/dismiss on either side emits `checkpoint-changed`, forwarded to the Mac as

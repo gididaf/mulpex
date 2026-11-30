@@ -255,7 +255,7 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
             h()?,
             id()?,
             arg(args, "reqId")?,
-            arg(args, "selection")?,
+            arg(args, "question")?,
         )?),
         "explain_followup" => out(c::explain_followup(
             app.clone(),

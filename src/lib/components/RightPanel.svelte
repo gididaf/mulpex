@@ -1,14 +1,15 @@
 <script lang="ts">
-  // The side panel (⌘⇧L): a column right of the terminal with four fixed tabs,
-  // Board · Questions · Pins · Explain. The Board is the project's; Pins and Explain show the
-  // focused instance's content. Tabs never close — only the panel hides.
+  // The side panel: a column right of the terminal with four fixed tabs,
+  // Board ⌘⇧D · Questions ⌘⇧Q · Pins ⌘⇧P · Explain ⌘⇧E. The Board is the
+  // project's; Pins and Explain show the focused instance's content. Always
+  // shown — neither a tab nor the panel closes.
   //
   // A real column, so the terminal narrows instead of being covered. That
-  // resizes every PTY (one geometry — docs/rendering.md), which is why it opens
-  // and closes for the whole app, never per instance, and why a drag of its edge
+  // resizes every PTY (one geometry — docs/rendering.md), which is why it is one
+  // column for the whole app, never per instance, and why a drag of its edge
   // only commits its width on release.
   import { activeProjectHandle, activeId } from "../stores";
-  import { rightPanel, setPanelOpen, setTab, setPanelFrac, clampFrac, type PanelTab } from "../rightPanel";
+  import { rightPanel, setTab, setPanelFrac, clampFrac, type PanelTab } from "../rightPanel";
   import { boards, unreadCount, proposalCount } from "../board";
   import { pins, pinKey } from "../pins";
   import { explains, explainKey, isStreaming } from "../explain";
@@ -32,11 +33,11 @@
   const pinCount = $derived(h != null && id != null ? ($pins.get(pinKey(h, id))?.length ?? 0) : 0);
   const ex = $derived(h != null && id != null ? $explains.get(explainKey(h, id)) : undefined);
 
-  const TABS: { tab: PanelTab; label: string }[] = [
-    { tab: "board", label: "Board" },
-    { tab: "questions", label: "Questions" },
-    { tab: "pins", label: "Pins" },
-    { tab: "explain", label: "Explain" },
+  const TABS: { tab: PanelTab; label: string; keys: string }[] = [
+    { tab: "board", label: "Board", keys: "⌘⇧D" },
+    { tab: "questions", label: "Questions", keys: "⌘⇧Q" },
+    { tab: "pins", label: "Pins", keys: "⌘⇧P" },
+    { tab: "explain", label: "Explain", keys: "⌘⇧E" },
   ];
 
   function pick(tab: PanelTab) {
@@ -93,6 +94,7 @@
           class="tab"
           class:on={$rightPanel.tab === t.tab}
           aria-selected={$rightPanel.tab === t.tab}
+          title={t.keys}
           onclick={() => pick(t.tab)}
         >
           {t.label}
@@ -103,7 +105,6 @@
         </button>
       {/each}
     </div>
-    <button class="x" title="Hide panel (⌘⇧L)" onclick={() => { setPanelOpen(false); terminals.refocus(); }}>✕</button>
   </header>
   <div class="body">
     {#if $rightPanel.tab === "board"}
@@ -213,19 +214,6 @@
   }
   .dot.live {
     background: var(--dot-working);
-  }
-  .x {
-    align-self: center;
-    border: none;
-    background: none;
-    color: var(--text-dim);
-    font-size: 0.9rem;
-    padding: 0.1rem 0.35rem;
-    border-radius: 4px;
-  }
-  .x:hover {
-    background: var(--border);
-    color: var(--text);
   }
   .body {
     flex: 1;

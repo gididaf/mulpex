@@ -110,11 +110,11 @@
   import { pastePaths } from "./lib/paths";
   import { IS_LINUX } from "./lib/platform";
   import { addPin, dropPins, loadPins, reloadPins } from "./lib/pins";
-  import { openPanel, togglePanel, toggleTab } from "./lib/rightPanel";
+  import { openPanel } from "./lib/rightPanel";
   import { boards, dropBoard, loadBoard, setBoardOn, takeDrop } from "./lib/board";
   import { dropQuestions, loadQuestions } from "./lib/questions";
   import { autoCompactTick, dropCompact, toggleCompact } from "./lib/compact";
-  import { applyExplainProgress, dropExplains, startExplain } from "./lib/explain";
+  import { applyExplainProgress, dropExplains, focusExplain } from "./lib/explain";
   import { initAttention } from "./lib/attention";
 
   import ProjectPicker from "./lib/components/ProjectPicker.svelte";
@@ -124,7 +124,7 @@
   import UpdateBanner from "./lib/components/UpdateBanner.svelte";
   import CheckpointPanel from "./lib/components/CheckpointPanel.svelte";
   import ResumeDialog from "./lib/components/ResumeDialog.svelte";
-  import { checkpointOpen, checkResume, compactsHeld, initCheckpointEvents, startCheckpoint } from "./lib/checkpoint";
+  import { checkpointOpen, checkResume, compactsHeld, initCheckpointEvents } from "./lib/checkpoint";
   import FdaBanner from "./lib/components/FdaBanner.svelte";
   import { checkFda, openFda } from "./lib/fda";
   import { checkForUpdate, startUpdateChecks } from "./lib/updater";
@@ -315,8 +315,7 @@
   }
 
   /** The host menu's "Restart Mulpex…": no checkpoint, so a claude mid-turn is
-   *  cut off (it resumes after the restart, minus that turn) — say who first,
-   *  and point at ⌘⇧Q, which stops them cleanly. */
+   *  cut off (it resumes after the restart, minus that turn) — say who first. */
   async function restartHost(slot: number) {
     const name = hostName(slot);
     const busy: string[] = [];
@@ -326,8 +325,7 @@
     }
     const msg = busy.length
       ? `${busy.length} ${busy.length === 1 ? "claude is" : "claudes are"} working on ${name}: ${busy.join(", ")}. ` +
-        `Restarting now cuts ${busy.length === 1 ? "it" : "them"} off mid-turn. ` +
-        `Checkpoint & Quit (⌘⇧Q on one of ${name}'s tabs) stops them cleanly first.`
+        `Restarting now cuts ${busy.length === 1 ? "it" : "them"} off mid-turn.`
       : `Restart Mulpex on ${name}? Its claudes come back as they were.`;
     const ok = await confirm(msg, {
       title: `Restart ${name}`,
@@ -700,7 +698,7 @@
   }
 
   /** Bring one instance of any project to the front — a notification click, or
-   * a row in the ⌘⇧Q checkpoint panel. Same path as clicking the sidebar row. */
+   * a row in the checkpoint panel. Same path as clicking the sidebar row. */
   function focusInstance(handle: ProjectHandle, id: number) {
     selectProject(handle);
     unfoldTo(handle, id);
@@ -1194,30 +1192,19 @@
     if (b) sendBytes(handle, id, new TextEncoder().encode(b));
   }
 
-  /** ⌘⇧E: explain the focused claude's selection in the side panel's Explain tab, in simple
-   *  Hebrew (`lib/explain.ts`, `explain.rs`). A hidden fork of the conversation
-   *  writes it, so nothing is typed and mid-turn is fine. Claudes only — a shell
-   *  has no conversation to explain from. */
-  function explainSelection(handle: ProjectHandle, id: number) {
-    const s = get(projects).get(handle)?.sessions.find((x) => x.id === id);
-    if (!s) return;
-    if (s.kind === "shell") {
-      flashToast("Explain works on claudes and codexes only");
-      return;
-    }
-    const text = terminals.selectionText(handle, id);
-    if (!text) {
-      flashToast("Select some text first");
-      return;
-    }
-    startExplain(handle, id, text);
+  /** ⌘⇧E: show the side panel's Explain tab — a chat about the focused
+   *  claude's conversation in simple Hebrew (`lib/explain.ts`, `explain.rs`) —
+   *  with its question box focused. A shell has no conversation, so its tab
+   *  only says so. */
+  function showExplain(handle: ProjectHandle, id: number | null) {
     openPanel("explain");
-    terminals.refocus();
+    const s = id == null ? undefined : get(projects).get(handle)?.sessions.find((x) => x.id === id);
+    if (s && s.kind !== "shell") focusExplain();
   }
 
   /** ⌘⇧P: add the focused claude's selection to its pins (`pins.ts`), shown in
    *  the side panel's Pins tab, opening it there; with nothing selected, show
-   *  that tab — or hide the panel if it already shows it. Claudes only — a
+   *  that tab. Claudes only — a
    *  shell's rows are never restored, so a pin there could not outlive the app. */
   function pinSelection(handle: ProjectHandle, id: number) {
     const s = get(projects).get(handle)?.sessions.find((x) => x.id === id);
@@ -1228,7 +1215,7 @@
         flashToast("Pins work on claudes and codexes only");
         return;
       }
-      toggleTab("pins");
+      openPanel("pins");
       terminals.refocus();
       return;
     }
@@ -1548,20 +1535,22 @@
         if (h != null && cur != null) openSecrets(h, cur);
         break;
       }
-      case "explain": {
-        const cur = get(activeId);
-        if (h != null && cur != null) explainSelection(h, cur);
+      case "explain":
+        if (h != null) showExplain(h, get(activeId));
         break;
-      }
       case "pin_selection": {
         const cur = get(activeId);
         if (h != null && cur != null) pinSelection(h, cur);
+        else openPanel("pins");
         break;
       }
-      // ⌘⇧L: show/hide the side panel (To Do · Pins · Explain).
-      case "toggle_panel":
-        togglePanel();
-        terminals.refocus();
+      // ⌘⇧D / ⌘⇧Q: the side panel's Board / Questions tab. The panel is
+      // always shown; these only pick the tab.
+      case "show_board":
+        openPanel("board");
+        break;
+      case "show_questions":
+        openPanel("questions");
         break;
       case "request_compact": {
         const cur = get(activeId);
@@ -1602,10 +1591,6 @@
       case "system_replace":
         // Same as Live Token: a remote host's tab edits that host's rules.
         systemReplaceHost = get(activeHost);
-        break;
-      case "checkpoint_quit":
-        // A remote tab in front: checkpoint THAT host's claudes and restart it.
-        await startCheckpoint("quit", get(activeHost)).catch((e) => flashToast(String(e)));
         break;
       case "next":
         cycle(1);
@@ -1699,16 +1684,17 @@
         void handleMenu("pin_selection");
         return;
       }
-      // ⌘⇧E — Explain Selection, claimed here for the same reason.
+      // ⌘⇧E — Explain (the side panel's chat tab), claimed here for the same reason.
       if (e.code === "KeyE") {
         e.preventDefault();
         void handleMenu("explain");
         return;
       }
-      // ⌘⇧L — Show/Hide Side Panel, claimed here for the same reason.
-      if (e.code === "KeyL") {
+      // ⌘⇧D / ⌘⇧Q — the side panel's Board / Questions tab, claimed here
+      // for the same reason.
+      if (e.code === "KeyD" || e.code === "KeyQ") {
         e.preventDefault();
-        void handleMenu("toggle_panel");
+        void handleMenu(e.code === "KeyD" ? "show_board" : "show_questions");
         return;
       }
       // ⌘⇧K — Request Compact, claimed here for the same reason.
@@ -1721,12 +1707,6 @@
       if (e.code === "KeyB") {
         e.preventDefault();
         void handleMenu("ask_all");
-        return;
-      }
-      // ⌘⇧Q — Checkpoint & Quit, likewise.
-      if (e.code === "KeyQ") {
-        e.preventDefault();
-        void handleMenu("checkpoint_quit");
         return;
       }
       // `code` is the physical key — `key` is "}"/"{" here, and layout-dependent.
@@ -2006,7 +1986,7 @@
       stopHosts = await initHosts({ bootstrapProject, dropProject, afterChange: afterHostChange });
       if (!ws.projects.length && get(hosts).size > 0) selectHost([...get(hosts).keys()].sort((a, b) => a - b)[0]);
       ready = true;
-      // After a ⌘⇧Q Checkpoint & Quit: offer to wake the claudes that stopped.
+      // After a checkpointed update: offer to wake the claudes that stopped.
       void checkResume();
       // Non-blocking: the probe shells out to the login shell, so let the UI
       // paint first. Only matters for the picker's banner.

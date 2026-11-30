@@ -1,4 +1,7 @@
-// ⌘⇧Q Checkpoint & Quit, and the "drive again" offer after the relaunch.
+// The update checkpoint ("Checkpoint & update"), and the "drive again" offer
+// after the relaunch. ⌘⇧Q Checkpoint & Quit, its first entry point, was removed
+// on 2026-11-30 (docs/sessions.md); the `quit` and `restart` modes below have
+// had no caller since.
 //
 // The backend (`checkpoint.rs`) sends the hub messages and records who was
 // asked; this module watches them stop. A claude counts as stopped once the stop

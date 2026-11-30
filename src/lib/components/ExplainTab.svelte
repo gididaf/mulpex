@@ -1,24 +1,36 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { explains, explainKey, closeExplain, askFollowup, isStreaming } from "../explain";
+  import { explains, explainKey, closeExplain, askExplain, isStreaming, explainFocus } from "../explain";
   import { terminals } from "../terminals";
   import { renderMarkdown } from "../markdown";
   import { activeProjectHandle, activeId, sessions } from "../stores";
   import { addr } from "../agents";
 
-  // The side panel's Explain tab (⌘⇧E): the active claude's explanation. A tab,
-  // so it never closes — Clear discards the thread (and its fork); hiding the
-  // panel keeps it.
+  // The side panel's Explain tab (⌘⇧E): a side chat about the active claude's
+  // conversation, like /btw but answered in simple Hebrew. The first question
+  // forks the conversation; the rest are follow-ups. Clear discards the thread
+  // (and its fork); switching tabs or instances keeps it.
   const handle = $derived($activeProjectHandle);
   const id = $derived($activeId);
   const kind = $derived(id != null ? $sessions.find((s) => s.id === id)?.kind : undefined);
   const who = $derived(id != null ? addr(kind, id) : "");
+  const canAsk = $derived(id != null && kind != null && kind !== "shell");
 
   const ex = $derived(handle != null && id != null ? $explains.get(explainKey(handle, id)) : undefined);
   const busy = $derived(ex ? isStreaming(ex) : false);
 
-  let draft = $state("");
+  /** Unsent drafts per instance, so switching instances doesn't mix them. */
+  let drafts: Record<string, string> = $state({});
+  const dkey = $derived(handle != null && id != null ? explainKey(handle, id) : "");
   let bodyEl: HTMLDivElement | undefined = $state();
+  let boxEl: HTMLTextAreaElement | undefined = $state();
+
+  // ⌘⇧E: focus the box. A click on the tab leaves focus where it was.
+  $effect(() => {
+    if (!$explainFocus || !boxEl) return;
+    explainFocus.set(false);
+    tick().then(() => boxEl?.focus());
+  });
 
   // Follow the answer down while it streams — unless the user scrolled up to
   // read something earlier.
@@ -32,9 +44,10 @@
   });
 
   function ask() {
-    if (busy || !draft.trim() || handle == null || id == null) return;
-    askFollowup(handle, id, draft);
-    draft = "";
+    const q = drafts[dkey] ?? "";
+    if (busy || !q.trim() || handle == null || id == null) return;
+    askExplain(handle, id, q);
+    drafts[dkey] = "";
     pinned = true;
   }
 
@@ -62,47 +75,50 @@
   }
 </script>
 
-{#if ex}
+{#if canAsk}
   <!-- Esc here hands focus back to the terminal. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <div class="panel" role="region" tabindex="-1" {onkeydown} aria-label="Explanation">
+  <div class="panel" role="region" tabindex="-1" {onkeydown} aria-label="Explain">
     <div class="bar">
       <span class="who">{who}</span>
-      <button class="clear" title="Discard this explanation" onclick={clear}>Clear</button>
+      {#if ex}<button class="clear" title="Discard this chat" onclick={clear}>Clear</button>{/if}
     </div>
-    <blockquote dir="auto">{ex.quote}</blockquote>
     <div class="body" dir="rtl" bind:this={bodyEl} {onscroll}>
-      {#each ex.turns as t, i (i)}
-        {#if t.question}<div class="q" dir="auto">{t.question}</div>{/if}
-        <!-- Sanitized in renderMarkdown. -->
-        {#if t.text}<div class="text">{@html renderMarkdown(t.text)}</div>{/if}
-        {#if t.state === "streaming" && !t.text}
-          <div class="wait">{i === 0 ? "קורא את השיחה…" : "חושב…"}</div>
-        {/if}
-        {#if t.state === "error"}
-          <div class="err" dir="auto">{t.error}</div>
-        {/if}
-      {/each}
+      {#if !ex}
+        <div class="empty">שאל כל שאלה על השיחה של {who}.<br />התשובה תהיה בעברית פשוטה.</div>
+      {:else}
+        {#each ex.turns as t, i (i)}
+          <div class="q" dir="auto">{t.question}</div>
+          <!-- Sanitized in renderMarkdown. -->
+          {#if t.text}<div class="text">{@html renderMarkdown(t.text)}</div>{/if}
+          {#if t.state === "streaming" && !t.text}
+            <div class="wait">{i === 0 ? "קורא את השיחה…" : "חושב…"}</div>
+          {/if}
+          {#if t.state === "error"}
+            <div class="err" dir="auto">{t.error}</div>
+          {/if}
+        {/each}
+      {/if}
     </div>
     <div class="ask">
       <textarea
         dir="auto"
         rows="2"
-        placeholder="שאלה נוספת…"
-        bind:value={draft}
+        placeholder={ex ? "שאלה נוספת…" : "מה תרצה לדעת?"}
+        bind:this={boxEl}
+        value={drafts[dkey] ?? ""}
+        oninput={(e) => (drafts[dkey] = e.currentTarget.value)}
         onkeydown={onDraftKey}
       ></textarea>
-      <button class="send" disabled={busy || !draft.trim()} onclick={ask} title="Ask (Enter)">שאל</button>
+      <button class="send" disabled={busy || !(drafts[dkey] ?? "").trim()} onclick={ask} title="Ask (Enter)">שאל</button>
     </div>
   </div>
 {:else}
   <div class="empty">
     {#if id == null}
       No instance selected.
-    {:else if kind === "shell"}
-      Explain works on claudes and codexes only.
     {:else}
-      Nothing explained for {who}.<br />Select text in the conversation and press ⌘⇧E.
+      Explain works on claudes and codexes only.
     {/if}
   </div>
 {/if}
@@ -141,22 +157,10 @@
   }
   .empty {
     padding: 1.2rem 0.9rem;
+    text-align: center;
     color: var(--text-faint);
     font-size: 0.85rem;
     line-height: 1.5;
-  }
-  blockquote {
-    margin: 0.7rem 0.9rem 0;
-    padding: 0.4rem 0.6rem;
-    max-height: 8rem;
-    overflow-y: auto;
-    border-inline-start: 3px solid var(--accent);
-    background: var(--bg);
-    color: var(--text-dim);
-    font-size: 0.78rem;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    unicode-bidi: plaintext;
   }
   .body {
     flex: 1;

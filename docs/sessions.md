@@ -894,11 +894,19 @@ started a turn. The first note wording ("finish to a safe checkpoint") let claud
 steps of a short task, which is why it now says *next* checkpoint and *no new steps*. **Not driven in
 the GUI** (the sidebar line, ⌘⇧K with the terminal focused, the phone button).
 
-## Checkpoint & Quit (⌘⇧Q), and waking them after the relaunch
+## Checkpoint (the update banner's "Checkpoint & update"), and waking them after the relaunch
+
+> **⌘⇧Q Checkpoint & Quit was removed on 2026-11-30** (⌘⇧Q is now the side panel's Questions tab).
+> The user's reasons: claudes no longer stop when Mulpex updates (the PTY daemon keeps them,
+> [ptyd.md](ptyd.md)), and ⌘⇧B Ask All Claudes covers "tell everyone something". The machinery
+> below stays, because an update that must **replace** the daemon still stops every claude: the
+> update banner's "Checkpoint & update" and a remote-ordered host update run it. Its `quit` and
+> `restart` modes (`checkpoint.ts`) have no entry point any more; the text below still describes
+> them as they were.
 
 Quitting with several projects of working claudes used to mean stopping each one by hand and,
 after the relaunch, waking each one by hand. ⌘⇧Q (Mulpex menu, ⌘P, the update banner's
-"Checkpoint & update") does both ends. Plain ⌘Q is unchanged and still quits at once.
+"Checkpoint & update") did both ends. Plain ⌘Q is unchanged and still quits at once.
 
 - **Stop.** `checkpoint.rs::checkpoint_stop` drops one hub message into the inbox of every live
   claude in every project, idle ones too (an idle one may hold agentalk or another monitor that

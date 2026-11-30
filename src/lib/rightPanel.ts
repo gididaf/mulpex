@@ -1,8 +1,9 @@
 // The side panel: one column right of the terminal with four fixed tabs —
-// Board · Questions · Pins · Explain. Tabs never close; only the whole panel shows or
-// hides (⌘⇧L, or the ✕ in its header).
+// Board · Questions · Pins · Explain. It is always shown; ⌘⇧D / ⌘⇧Q / ⌘⇧P /
+// ⌘⇧E (or a click) pick the tab. There is no way to hide it (the user's call,
+// 2026-11-30: one key per tab replaced ⌘⇧L's show/hide).
 //
-// One switch for the whole app, not per instance: every PTY shares one
+// One column for the whole app, not per instance: every PTY shares one
 // geometry (docs/rendering.md), so a column that came and went with the focused
 // instance would resize every claude on each switch. `frac` is its share of the
 // pane's width. Remembered in localStorage — a per-viewer nicety.
@@ -12,7 +13,6 @@ import { writable } from "svelte/store";
 export type PanelTab = "board" | "questions" | "pins" | "explain";
 
 export interface RightPanel {
-  open: boolean;
   frac: number;
   tab: PanelTab;
 }
@@ -26,23 +26,31 @@ export const clampFrac = (f: number) => Math.min(PANEL_MAX_FRAC, Math.max(PANEL_
 
 const TABS: PanelTab[] = ["board", "questions", "pins", "explain"];
 
-function load(): RightPanel {
-  const def: RightPanel = { open: false, frac: 0.3, tab: "board" };
+/** A saved `open: false` (the panel could hide until
+ *  2026-11-30) is ignored: the panel is always shown now. */
+function parsePanel(saved: string | null, old: string | null): RightPanel {
+  const def: RightPanel = { frac: 0.3, tab: "board" };
   try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    if (v && typeof v.open === "boolean" && typeof v.frac === "number") {
+    const v = JSON.parse(saved ?? "null");
+    if (v && typeof v.frac === "number") {
       // "todo" was the Board's tab before it replaced the To Do list.
       const tab = v.tab === "todo" ? "board" : v.tab;
-      return { open: v.open, frac: clampFrac(v.frac), tab: TABS.includes(tab) ? tab : "board" };
+      return { frac: clampFrac(v.frac), tab: TABS.includes(tab) ? tab : "board" };
     }
-    const old = JSON.parse(localStorage.getItem(OLD_KEY) ?? "null");
-    if (old && typeof old.open === "boolean" && typeof old.frac === "number") {
-      return { open: old.open, frac: clampFrac(old.frac), tab: "pins" };
-    }
+    const o = JSON.parse(old ?? "null");
+    if (o && typeof o.frac === "number") return { frac: clampFrac(o.frac), tab: "pins" };
   } catch {
-    /* no storage: defaults */
+    /* unreadable: defaults */
   }
   return def;
+}
+
+function load(): RightPanel {
+  try {
+    return parsePanel(localStorage.getItem(KEY), localStorage.getItem(OLD_KEY));
+  } catch {
+    return parsePanel(null, null);
+  }
 }
 
 export const rightPanel = writable<RightPanel>(load());
@@ -54,15 +62,8 @@ rightPanel.subscribe((v) => {
   }
 });
 
-/** Show the panel on `tab`. */
-export const openPanel = (tab: PanelTab) => rightPanel.update((p) => ({ ...p, open: true, tab }));
-export const setPanelOpen = (open: boolean) => rightPanel.update((p) => ({ ...p, open }));
-export const togglePanel = () => rightPanel.update((p) => ({ ...p, open: !p.open }));
-export const setTab = (tab: PanelTab) => rightPanel.update((p) => ({ ...p, tab }));
+/** Show `tab`. Already showing it: nothing changes. */
+export const openPanel = (tab: PanelTab) => rightPanel.update((p) => (p.tab === tab ? p : { ...p, tab }));
+export const setTab = openPanel;
 export const setPanelFrac = (frac: number) =>
   rightPanel.update((p) => ({ ...p, frac: clampFrac(frac) }));
-
-/** Show `tab`, or — when the panel is already showing it — hide the panel.
- *  ⌘⇧P with nothing selected. */
-export const toggleTab = (tab: PanelTab) =>
-  rightPanel.update((p) => (p.open && p.tab === tab ? { ...p, open: false } : { ...p, open: true, tab }));

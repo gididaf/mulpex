@@ -47,12 +47,6 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     // once granted, since the grant can be revoked behind our back.
     let full_disk_access =
         MenuItemBuilder::with_id("full_disk_access", "Grant Full Disk Access…").build(app)?;
-    // ⌘⇧Q: ask every claude to stop at a checkpoint, then quit once they have
-    // (`checkpoint.rs`). Plain ⌘Q stays the instant quit. Also claimed in
-    // `App.svelte::onGlobalKey`, since a focused terminal can eat a ⌘⇧ chord.
-    let checkpoint_quit = MenuItemBuilder::with_id("checkpoint_quit", "Checkpoint & Quit…")
-        .accelerator("Cmd+Shift+Q")
-        .build(app)?;
     // Settings for `live_token.rs` (off unless a token file is set). No
     // accelerator, for the same reason as Check for Updates.
     let live_token = MenuItemBuilder::with_id("live_token", "Live Token…").build(app)?;
@@ -72,7 +66,6 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .hide_others()
         .show_all()
         .separator()
-        .item(&checkpoint_quit)
         .quit()
         .build()?;
 
@@ -212,10 +205,19 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let messages = MenuItemBuilder::with_id("messages", "Messages")
         .accelerator("Cmd+Shift+M")
         .build(app)?;
-    // Explains the focused claude's selection in the side panel's Explain tab,
-    // in Hebrew (`explain.rs`, `ExplainTab.svelte`).
-    // ⌘⇧E, beside ⌘⇧P and ⌘⇧L (the side panel's other keys); claimed in the webview too.
-    let explain = MenuItemBuilder::with_id("explain", "Explain Selection")
+    // The side panel is always shown; one key per tab picks it (`rightPanel.ts`):
+    // ⌘⇧D Board, ⌘⇧Q Questions, ⌘⇧P Pins (Pin Selection), ⌘⇧E Explain. All four
+    // are claimed in the webview too (`App.svelte::onGlobalKey`), so a focused
+    // terminal can't swallow them. ⌘⇧Q was Checkpoint & Quit until 2026-11-30.
+    let show_board = MenuItemBuilder::with_id("show_board", "Show Board")
+        .accelerator("Cmd+Shift+D")
+        .build(app)?;
+    let show_questions = MenuItemBuilder::with_id("show_questions", "Show Questions")
+        .accelerator("Cmd+Shift+Q")
+        .build(app)?;
+    // A chat about the focused claude's conversation, in Hebrew (`explain.rs`,
+    // `ExplainTab.svelte`).
+    let explain = MenuItemBuilder::with_id("explain", "Explain…")
         .accelerator("Cmd+Shift+E")
         .build(app)?;
     // Hands the focused claude a 0600 .env and types its path (`secrets.rs`).
@@ -223,15 +225,10 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .accelerator("Cmd+K")
         .build(app)?;
     // ⌘⇧P: add the selection to the focused claude's pins (the side panel's
-    // Pins tab), or with nothing selected show/hide that tab (`pins.ts`). Also claimed in the webview (`App.svelte::onGlobalKey`),
+    // Pins tab), or with nothing selected show that tab (`pins.ts`). Also claimed in the webview (`App.svelte::onGlobalKey`),
     // whose ⌘P palette arm would otherwise take it.
     let pin = MenuItemBuilder::with_id("pin_selection", "Pin Selection")
         .accelerator("Cmd+Shift+P")
-        .build(app)?;
-    // ⌘⇧L: show/hide the side panel (To Do · Pins · Explain — `rightPanel.ts`).
-    // Also claimed in the webview, like ⌘⇧P, so a focused terminal can't swallow it.
-    let side_panel = MenuItemBuilder::with_id("toggle_panel", "Show/Hide Side Panel")
-        .accelerator("Cmd+Shift+L")
         .build(app)?;
     // ⌘⇧K: ask the focused claude to stop at a checkpoint, then /compact it and
     // tell it to continue (`lib/compact.ts`). Pressed again, it cancels. Also
@@ -270,12 +267,14 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&load)
         .item(&mute)
         .item(&messages)
-        .item(&explain)
         .item(&secrets)
-        .item(&pin)
-        .item(&side_panel)
         .item(&compact)
         .item(&ask_all)
+        .separator()
+        .item(&show_board)
+        .item(&show_questions)
+        .item(&pin)
+        .item(&explain)
         .separator()
         .item(&next)
         .item(&prev)

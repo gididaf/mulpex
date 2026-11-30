@@ -705,16 +705,16 @@ export const saveCheck = (projectHandle: ProjectHandle, id: number) =>
 export const saveSession = (projectHandle: ProjectHandle, id: number) =>
   call<void>("save_session", { projectHandle, id });
 
-/** ⌘⇧E: explain `selection` from claude#id's pane in the side panel, in a fresh
- *  fork of its conversation (`explain.rs`). Resolves once the fork is running;
+/** ⌘⇧E Explain: the first `question` of claude#id's side chat, answered in a
+ *  fresh fork of its conversation (`explain.rs`). Resolves once the fork is running;
  *  the answer streams as `explain-progress` events carrying `reqId`. Rejects
  *  when there is no conversation to fork yet. */
 export const explainStart = (
   projectHandle: ProjectHandle,
   id: number,
   reqId: string,
-  selection: string,
-) => call<void>("explain_start", { projectHandle, id, reqId, selection });
+  question: string,
+) => call<void>("explain_start", { projectHandle, id, reqId, question });
 
 /** A follow-up question in claude#id's panel, answered by its fork. */
 export const explainFollowup = (

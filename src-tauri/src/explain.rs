@@ -1,10 +1,11 @@
-//! ⌘⇧E Explain Selection: the user selects part of a claude's pane they don't
-//! understand, and a side panel explains it in simple Hebrew.
+//! ⌘⇧E Explain: a side chat about a claude's conversation, like `/btw` but in
+//! simple Hebrew. The user asks anything; follow-ups continue the thread.
 //!
-//! The selection is only the target. The context is the whole conversation:
-//! a hidden Sonnet fork of the instance (`--resume <uuid> --fork-session`, the
-//! same trick ⌘S uses — `saves.rs`) gets the selection as its prompt. Nothing is
-//! typed into the claude, so it works mid-turn and the conversation stays clean.
+//! The context is the whole conversation: a hidden Sonnet fork of the instance
+//! (`--resume <uuid> --fork-session`, the same trick ⌘S uses — `saves.rs`) gets
+//! the first question as its prompt. Nothing is typed into the claude, so it
+//! works mid-turn and the conversation stays clean. Until 2026-11-30 the first
+//! prompt was a terminal selection to explain (⌘⇧E Explain Selection).
 //!
 //! Measured 2026-10-07/08 on a 2.4 MB transcript (233 k tokens): the answer in
 //! 12–22 s for $0.92–0.95, almost all of it the cache write of the conversation.
@@ -95,16 +96,16 @@ pub fn cancel(handle: ProjectHandle, id: usize) {
     }
 }
 
-/// The prompt for a fresh ⌘⇧E.
-fn prompt_for(selection: &str) -> String {
-    PROMPT.replace("{{SELECTION}}", selection.trim())
+/// The prompt for a thread's first question.
+fn prompt_for(question: &str) -> String {
+    PROMPT.replace("{{QUESTION}}", question.trim())
 }
 
-/// The prompt for a follow-up. The fork already holds the selection, the rules
-/// and its own answers, so this is only the question.
+/// The prompt for a follow-up. The fork already holds the first question, the
+/// rules and its own answers, so this is only the question.
 fn followup_prompt(question: &str) -> String {
     format!(
-        "The user asks a follow-up question about your explanation, in the same side panel. \
+        "The user asks a follow-up question in the same side panel. \
 Answer it by the same rules: simple Hebrew, key terms explained, no tools, short.\n\n\
 <user_question>\n{}\n</user_question>\n",
         question.trim()
@@ -155,7 +156,7 @@ pub fn discard_all() {
     }
 }
 
-/// A fresh ⌘⇧E: explain `selection` for claude#id in a new fork of its
+/// A thread's first question: answer `question` for claude#id in a new fork of its
 /// conversation `uuid`, replacing the panel's previous fork. `dir` is the
 /// project dir — `--resume` finds a conversation by its cwd.
 pub fn start(
@@ -165,7 +166,7 @@ pub fn start(
     req_id: String,
     dir: PathBuf,
     uuid: String,
-    selection: String,
+    question: String,
 ) -> Result<(), String> {
     discard(handle, id);
     let agent = app
@@ -182,7 +183,7 @@ pub fn start(
         Agent::Claude => vec!["--resume", uuid.as_str(), "--fork-session"],
         Agent::Codex => vec!["fork", uuid.as_str()],
     };
-    run(app, agent, handle, id, req_id, dir, &resume, true, prompt_for(&selection))
+    run(app, agent, handle, id, req_id, dir, &resume, true, prompt_for(&question))
 }
 
 /// A follow-up in claude#id's panel: resume the panel's own fork, so the
@@ -201,7 +202,7 @@ pub fn followup(
         .and_then(|m| m.get(&(handle, id)))
         .and_then(|f| Some((f.agent, f.dir.clone(), f.uuid.clone()?)));
     let Some((agent, dir, fork)) = fork else {
-        return Err("Nothing to follow up on — select the text and press ⌘⇧E again".into());
+        return Err("Nothing to follow up on — press Clear and ask again".into());
     };
     let resume: Vec<&str> = match agent {
         Agent::Claude => vec!["--resume", &fork],
@@ -468,10 +469,10 @@ mod tests {
     }
 
     #[test]
-    fn prompt_carries_the_selection() {
-        let p = prompt_for("  idempotent teardown \n");
-        assert!(p.contains("idempotent teardown"));
-        assert!(!p.contains("{{SELECTION}}"));
+    fn prompt_carries_the_question() {
+        let p = prompt_for("  מה זה idempotent teardown? \n");
+        assert!(p.contains("<user_question>\nמה זה idempotent teardown?\n</user_question>"));
+        assert!(!p.contains("{{QUESTION}}"));
     }
 
     /// Lines measured 2026-10-21 from `codex exec --json`.

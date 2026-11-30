@@ -1,12 +1,19 @@
-# ⌘⇧E Explain Selection
+# ⌘⇧E Explain
 
-The user works in Hebrew and is not always following the technical detail. **Select the part you
-don't understand in a claude's pane, press ⌘⇧E**, and a side panel explains it in simple Hebrew. The
-selection is only the target; the context is the whole conversation. A box under the answer takes
-follow-up questions.
+The user works in Hebrew and is not always following the technical detail. **⌘⇧E opens the side
+panel's Explain tab: a chat about the focused claude's conversation**, like `/btw`, always answered
+in simple Hebrew. Ask anything; the context is the whole conversation, and follow-ups continue the
+thread.
 
-## History: why the last two designs went
+## History: why the last three designs went
 
+- **Explain Selection** (2026-10-08 → 2026-11-30): select the part you don't understand, press ⌘⇧E,
+  and the fork explained that selection; follow-ups came after. The user asked to drop the
+  selection step: they wanted to just ask whatever they like, with follow-ups, like `/btw` in
+  Hebrew. Everything below the prompt (the fork, streaming, follow-ups resuming the fork, deleting
+  it) is unchanged; only the first prompt (`explain_prompt.md`) carries a question instead of a
+  selection, and the `explain_start` command's argument is `question` (a new wire fingerprint, so
+  remote hosts update first).
 - **The Explainer** (until 2026-09-28): a third column that summarized every turn through a
   headless Sonnet side conversation fed by the hooks. Gone; [verification-log.md](verification-log.md)
   keeps what was measured about it.
@@ -20,13 +27,14 @@ follow-up questions.
 
 ## How it works
 
-`App.svelte::explainSelection` → `terminals.selectionText` (the pin reader, `captureSelection` +
-`plainText`, then clears the selection) → `lib/explain.ts::startExplain` → `explain_start` →
-`src-tauri/src/explain.rs`.
+⌘⇧E → `App.svelte::showExplain` (shows the tab, focuses its box via `explainFocus`) → the user's
+first question → `lib/explain.ts::askExplain` → `explain_start` → `src-tauri/src/explain.rs`. Until a
+turn has finished (`state: done`), the next question forks again rather than following up: the
+fork's uuid is only known once its child reports it.
 
 - **A hidden fork, not a typed command.** `claude -p --model sonnet --resume <uuid> --fork-session
   --tools "" --setting-sources "" --strict-mcp-config`, in the project dir, with the env scrubbed the
-  way ⌘S does it ([saves.md](saves.md)). The selection goes in the prompt (`explain_prompt.md`).
+  way ⌘S does it ([saves.md](saves.md)). The question goes in the prompt (`explain_prompt.md`).
   Nothing is typed into the claude, so it works mid-turn and over an open question, and the
   conversation stays clean.
 - **Streams.** `--output-format stream-json --verbose --include-partial-messages`; each `text_delta`
@@ -38,8 +46,7 @@ follow-up questions.
   `/resume` has its whole history on disk before anyone prompts it, while `worked` only turns on at
   the first prompt. Gating on `worked` was the first build's bug: "Nothing to explain yet" over a
   full resumed conversation.
-- **Claudes only, a selection required.** A toast otherwise ("Select some text first", "Explain
-  works on claudes only").
+- **Claudes and codexes only.** On a terminal the tab says so; no question box.
 
 ## Follow-ups resume the fork; they do not re-fork
 
@@ -57,9 +64,9 @@ transcript (no `--no-session-persistence`), its uuid is taken from the child's `
 (`init_session`; it equals the `.jsonl` name, measured), and a follow-up runs `--resume <fork>`
 with only the question in its prompt.
 
-**Mulpex deletes that fork itself** (`explain::discard`). Without that, every ⌘⇧E would leave a
-conversation in the project's `claude --resume` list. Deleted on: panel ✕/Esc, a new ⌘⇧E on the same
-instance, instance exit, project close (`dropExplains` → `explain_close`), and app teardown
+**Mulpex deletes that fork itself** (`explain::discard`). Without that, every chat would leave a
+conversation in the project's `claude --resume` list. Deleted on: Clear, a re-fork on the same
+instance (a question asked before any turn finished), instance exit, project close (`dropExplains` → `explain_close`), and app teardown
 (`discard_all`, in `lib.rs::teardown`). The fork slot carries the request id that created it, so a
 replaced request's late `init` line is deleted instead of recorded (`note_fork`). A crash can leave
 one stray fork. That is the known residue.
@@ -68,10 +75,10 @@ one stray fork. That is the known residue.
 
 - **A tab of the side panel** ([frontend.md](frontend.md)), since 2026-10-13. It was an overlay so
   that opening it would never resize a PTY; the side panel is one global column now, so that reason
-  is gone. ⌘⇧E opens the panel on this tab.
-- **Per instance, memory only.** Kept while you switch away or hide the panel; gone on quit,
-  instance or project close. A new ⌘⇧E replaces the thread. **Clear** discards it and deletes the
-  fork (what ✕ used to do) — a tab has no ✕.
+  is gone. ⌘⇧E shows this tab and focuses the question box; a click on the tab does not move focus.
+- **Per instance, memory only.** Kept while you switch tabs or instances (unsent drafts too, per
+  instance); gone on quit, instance or project close. **Clear** discards the thread and deletes the
+  fork.
 - **Esc inside the tab hands focus back to the terminal** and discards nothing. In the terminal,
   Esc belongs to claude.
 - **Markdown via `marked`, sanitized with `dompurify`** (`lib/markdown.ts`). The answer can quote

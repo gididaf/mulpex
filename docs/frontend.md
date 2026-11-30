@@ -367,14 +367,18 @@ already be in `needs` at launch and a burst of stale banners would bury the live
 > **with nothing of its own still running** — see **`needs` must mean "needs YOU"** in
 > [sessions.md](sessions.md).
 
-## The side panel (⌘⇧L): Board · Pins · Explain
+## The side panel: Board ⌘⇧D · Questions ⌘⇧Q · Pins ⌘⇧P · Explain ⌘⇧E
 
-One column right of the terminal with **three fixed tabs** — Board, Pins, Explain (in that order).
-Tabs never close; only the whole panel shows or hides (⌘⇧L, or the ✕ in its header). Each tab shows
-the focused instance's content, except the Board, which is the project's. Shell: `RightPanel.svelte`;
-state: `lib/rightPanel.ts` (`open`, `frac`, `tab`, in localStorage as `mulpex.rightPanel`, migrated
-once from the old `mulpex.pinsPanel`). ⌘⇧P with a selection pins and opens the Pins tab; with none it
-shows Pins, or hides the panel if Pins is already showing. ⌘⇧E explains and opens the Explain tab.
+One column right of the terminal with **four fixed tabs**, in that order. **It is always shown**:
+nothing closes, and each tab has its own key (claimed in `App.svelte::onGlobalKey` as well as the
+menu, menu ids `show_board` / `show_questions` / `pin_selection` / `explain`). Pressing the key of
+the tab already showing does nothing. Until 2026-11-30 ⌘⇧L (and a ✕ in the header) showed and hid
+the whole panel; the user asked for one key per tab instead, to swap between them quickly. Each tab
+shows the focused instance's content, except the Board, which is the project's. Shell:
+`RightPanel.svelte`; state: `lib/rightPanel.ts` (`frac`, `tab`, in localStorage as
+`mulpex.rightPanel`, migrated once from the old `mulpex.pinsPanel`; a saved `open: false` from
+before is ignored). ⌘⇧P with a selection pins and opens the Pins tab; with none it shows Pins.
+⌘⇧E shows the Explain chat with its question box focused ([explain.md](explain.md)).
 
 - **One switch for the whole app, not per instance.** The panel is a real column (the terminal
   narrows instead of being covered), and every PTY shares one geometry (docs/rendering.md) — a

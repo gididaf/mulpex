@@ -31,7 +31,7 @@ import { agentOf, isAgent } from "./agents";
 import { projects } from "./stores";
 import { get } from "svelte/store";
 import type { PromptBox, PromptBoxReport } from "./promptbox";
-import { captureSelection, plainText } from "./pins";
+import { captureSelection } from "./pins";
 import { IS_LINUX, isSuper } from "./platform";
 import type { PinRun } from "./pins";
 
@@ -558,18 +558,6 @@ class TerminalManager {
 
   hasSelection(handle: number, id: number): boolean {
     return this.entries.get(keyOf(handle, id))?.term.hasSelection() ?? false;
-  }
-
-  /** (handle, id)'s selection as plain text, for ⌘⇧E — read the same way a pin
-   *  is (soft wraps joined, blank edges trimmed), then cleared. */
-  selectionText(handle: number, id: number): string | null {
-    const e = this.entries.get(keyOf(handle, id));
-    if (!e) return null;
-    const lines = captureSelection(e.term, THEME);
-    if (!lines) return null;
-    e.term.clearSelection();
-    const text = plainText(lines);
-    return text.trim() ? text : null;
   }
 
   /** The focused terminal's selection as plain text, left selected — Linux

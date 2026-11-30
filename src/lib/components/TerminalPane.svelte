@@ -107,11 +107,9 @@
       <div class="toast" role="status">{$toast}</div>
     {/if}
   </div>
-  {#if $rightPanel.open}
-    <div class="side-col" style="width:{$rightPanel.frac * 100}%">
-      <RightPanel row={rowEl} />
-    </div>
-  {/if}
+  <div class="side-col" style="width:{$rightPanel.frac * 100}%">
+    <RightPanel row={rowEl} />
+  </div>
 </div>
 
 <style>

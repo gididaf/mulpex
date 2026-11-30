@@ -184,8 +184,10 @@
       ["mute", cur?.muted ? "Unmute Session" : "Mute Session", "⌘M", isClaude],
       ["close_session", "Close Session", "⌘W", cur != null],
       ["messages", "Messages", "⌘⇧M", true],
-      ["explain", "Explain Selection", "⌘⇧E", isClaude],
+      ["show_board", "Show Board", "⌘⇧D", true],
+      ["show_questions", "Show Questions", "⌘⇧Q", true],
       ["pin_selection", "Pin Selection", "⌘⇧P", isClaude],
+      ["explain", "Explain…", "⌘⇧E", isClaude],
       ["next", "Next Session", "⌘]", $sessions.length > 1],
       ["prev", "Previous Session", "⌘[", $sessions.length > 1],
       ["move_instance_up", "Move Instance Up", "⌘⇧↑", $sessions.length > 1],
@@ -198,7 +200,6 @@
       ["move_project_right", "Move Project Right", "⌘⇧→", $projects.size > 1],
       // No accelerator by design, so the palette is its only keyboard route.
       ["check_updates", "Check for Updates…", "", true],
-      ["checkpoint_quit", "Checkpoint & Quit…", "⌘⇧Q", true],
     ];
     for (const [menu, title, keys, show] of acts) {
       if (!show) continue;
