@@ -367,11 +367,13 @@ already be in `needs` at launch and a burst of stale banners would bury the live
 > **with nothing of its own still running** — see **`needs` must mean "needs YOU"** in
 > [sessions.md](sessions.md).
 
-## The side panel: Board ⌘⇧B · Questions ⌘⇧A · Pins ⌘⇧P · Explain ⌘⇧E
+## The side panel: Board ⌘⇧B (+ questions, ⌘⇧A) · Pins ⌘⇧P · Explain ⌘⇧E
 
-One column right of the terminal with **four fixed tabs**, in that order. **It is always shown**:
+One column right of the terminal with **three fixed tabs**, in that order. **It is always shown**:
 nothing closes, and each tab has its own key (claimed in `App.svelte::onGlobalKey` as well as the
-menu, menu ids `show_board` / `show_questions` / `pin_selection` / `explain`). Pressing the key of
+menu, menu ids `show_board` / `pin_selection` / `explain`). ⌘⇧A (`show_questions`, "Show First
+Question") shows the Board tab with the first open question expanded in its strip. Questions had a
+tab of their own until 2026-11-30; the user kept switching between it and the Board. Pressing the key of
 the tab already showing does nothing. Each tab's label shows its key, e.g. "Board (⌘⇧B)".
 **Not ⌘⇧Q:** Questions shipped on it in v0.59.1, and on macOS it opened the system's "log out
 now?" dialog. Log Out lives in the Apple menu, which AppKit searches for key equivalents before
@@ -527,10 +529,16 @@ The round lives in `lib/broadcast.ts`, not in the popup:
 **Shortcut:** ⌘⇧D is declared in the menu and claimed in `onGlobalKey`, like ⌘⇧K. The backend is
 in [hub.md](hub.md).
 
-## Questions tab (async AskUserQuestion)
+## The questions strip (async AskUserQuestion), on top of the Board tab
 
-The side panel's second tab (`QuestionsTab.svelte`, `QuestionCard.svelte`, `lib/questions.ts`)
-lists every open async question in the active project, grouped by claude, the focused one first.
+`QuestionsStrip.svelte` (+ `QuestionCard.svelte`, `lib/questions.ts`) sits above the columns of the
+Board tab, only while the project has open async questions — the Board tab's label then also shows
+`?N`. One line per question (qid, claude, header — first line), every claude's, the focused
+claude's first (`ordered`). A click expands that line into the full card in place; **one at a
+time** (`expandedQuestion`). The strip is capped at 45vh and scrolls, so the columns stay visible;
+▾ folds it to its header (remembered per viewer). `showQuestion` (⌘⇧A, a new card from the focused
+claude, a row's `? N` pill) shows the Board tab with that card expanded. The Board's own
+"claude#N / All" filter went at the same time (never used): it always shows every card.
 A card is the real dialog drawn in HTML: radio / checkboxes, an inline "Type something." row (typing selects it; single-answer: it and an option exclude each other; multi: both count), a preview pane beside the
 options when any option has a `preview`, per-question notes, one Submit (enabled once every
 question has an answer) and Dismiss. Each question picks its own direction (Hebrew → RTL). Unsent
@@ -551,8 +559,8 @@ answers too.
 
 Attention: `ProjectState.qopen` (id → open cards) is filled by `loadQuestions`; a row with any
 counts in `needsCount` (red tab badge, dock badge) and in its parent's family dot, and the row shows
-a red `? N` pill that opens the tab. The project tab shows `?N`. A new card from the claude you are
-looking at opens the panel on the Questions tab. Backend: docs/hub.md "Async questions".
+a red `? N` pill that opens its first question in the strip. The project tab shows `?N`. A new
+card from the claude you are looking at opens in the strip. Backend: docs/hub.md "Async questions".
 
 ## Hub panel is Messages only
 

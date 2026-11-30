@@ -1,5 +1,7 @@
 <script lang="ts">
   import { openPanel } from "../rightPanel";
+  import { get } from "svelte/store";
+  import { questions, showQuestion } from "../questions";
   import {
     sessions,
     statuses,
@@ -15,8 +17,16 @@
     hiddenIds,
     descendantsOf,
     activeProject,
+    activeProjectHandle,
     wakeStuck,
   } from "../stores";
+
+  /** The row's "?" badge: the Board tab with this claude's first question open. */
+  function openQuestionsOf(id: number) {
+    const h = get(activeProjectHandle);
+    if (h == null) return;
+    showQuestion(h, (get(questions).get(h) ?? []).find((q) => q.instance === id));
+  }
   import type { SessionInfo, Status, WakeMark } from "../ipc";
   import { rowLabel } from "../agents";
   import { onMount } from "svelte";
@@ -469,7 +479,7 @@
             <span
               class="todos qs"
               title="{qopen(s.id)} async question(s) waiting for your answer"
-              onclick={() => openPanel("questions")}>? {qopen(s.id)}</span
+              onclick={() => openQuestionsOf(s.id)}>? {qopen(s.id)}</span
             >
           {/if}
           {#if !shell && s.outdated && !s.failed}

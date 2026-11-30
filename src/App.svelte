@@ -112,7 +112,7 @@
   import { addPin, dropPins, loadPins, reloadPins } from "./lib/pins";
   import { openPanel } from "./lib/rightPanel";
   import { dropBoard, loadBoard, takeDrop } from "./lib/board";
-  import { dropQuestions, loadQuestions } from "./lib/questions";
+  import { dropQuestions, loadQuestions, showQuestion } from "./lib/questions";
   import { autoCompactTick, dropCompact, toggleCompact } from "./lib/compact";
   import { applyExplainProgress, dropExplains, focusExplain } from "./lib/explain";
   import { initAttention } from "./lib/attention";
@@ -1532,13 +1532,14 @@
         else openPanel("pins");
         break;
       }
-      // ⌘⇧B / ⌘⇧A: the side panel's Board / Questions tab. The panel is
-      // always shown; these only pick the tab.
+      // ⌘⇧B: the side panel's Board tab. ⌘⇧A: the same tab with the first
+      // open question (the focused claude's first) expanded in its strip.
       case "show_board":
         openPanel("board");
         break;
       case "show_questions":
-        openPanel("questions");
+        if (h != null) showQuestion(h);
+        else openPanel("board");
         break;
       case "request_compact": {
         const cur = get(activeId);
@@ -1678,7 +1679,7 @@
         void handleMenu("explain");
         return;
       }
-      // ⌘⇧B / ⌘⇧A — the side panel's Board / Questions tab, claimed here
+      // ⌘⇧B / ⌘⇧A — the Board tab / its first question, claimed here
       // for the same reason.
       if (e.code === "KeyB" || e.code === "KeyA") {
         e.preventDefault();

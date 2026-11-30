@@ -2,7 +2,7 @@
 //! `metadata: {"source": "async"}` does not open Claude Code's blocking dialog.
 //! The `askq` hook saves it here as a **card** and denies the tool with a
 //! reason that says "queued, keep going"; the user answers from the side
-//! panel's Questions tab whenever they like, and the app sends the answer back
+//! panel (a strip on top of the Board tab) whenever they like, and the app sends the answer back
 //! as hub mail from Mulpex. → docs/hub.md "Async questions".
 //!
 //! The helper (hook + `hub_question_edit` / `hub_question_cancel`) and the app

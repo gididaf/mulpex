@@ -91,7 +91,7 @@
         cmd("Ask All Claudes…", "ask_all", "⌘⇧D"),
         SEP,
         cmd("Show Board", "show_board", "⌘⇧B"),
-        cmd("Show Questions", "show_questions", "⌘⇧A"),
+        cmd("Show First Question", "show_questions", "⌘⇧A"),
         cmd("Pin Selection", "pin_selection", "⌘⇧P"),
         cmd("Explain…", "explain", "⌘⇧E"),
         SEP,

@@ -1,7 +1,8 @@
 <script lang="ts">
-  // The side panel: a column right of the terminal with four fixed tabs,
-  // Board ⌘⇧B · Questions ⌘⇧A · Pins ⌘⇧P · Explain ⌘⇧E. The Board is the
-  // project's; Pins and Explain show the focused instance's content. Always
+  // The side panel: a column right of the terminal with three fixed tabs,
+  // Board ⌘⇧B · Pins ⌘⇧P · Explain ⌘⇧E. The Board is the project's, with its
+  // open async questions in a strip on top (⌘⇧A opens one); Pins and Explain
+  // show the focused instance's content. Always
   // shown — neither a tab nor the panel closes.
   //
   // A real column, so the terminal narrows instead of being covered. That
@@ -17,7 +18,6 @@
   import BoardTab from "./BoardTab.svelte";
   import PinsTab from "./PinsTab.svelte";
   import ExplainTab from "./ExplainTab.svelte";
-  import QuestionsTab from "./QuestionsTab.svelte";
   import { questions, countIn } from "../questions";
 
   /** The row the panel shares with the terminal, to turn a drag into a fraction. */
@@ -35,7 +35,6 @@
 
   const TABS: { tab: PanelTab; label: string; keys: string }[] = [
     { tab: "board", label: "Board", keys: "⌘⇧B" },
-    { tab: "questions", label: "Questions", keys: "⌘⇧A" },
     { tab: "pins", label: "Pins", keys: "⌘⇧P" },
     { tab: "explain", label: "Explain", keys: "⌘⇧E" },
   ];
@@ -99,7 +98,7 @@
         >
           {t.label}<span class="keys">({t.keys})</span>
           {#if t.tab === "board" && boardCount}<span class="count" title="Cards a claude updated since you last opened them, and column changes waiting for you">{boardCount}</span>{/if}
-          {#if t.tab === "questions" && qCount}<span class="count q" title="Open async questions in this project">{qCount}</span>{/if}
+          {#if t.tab === "board" && qCount}<span class="count q" title="Open async questions in this project (⌘⇧A opens the first)">?{qCount}</span>{/if}
           {#if t.tab === "pins" && pinCount}<span class="count dim">{pinCount}</span>{/if}
           {#if t.tab === "explain" && ex}<span class="dot" class:live={isStreaming(ex)}></span>{/if}
         </button>
@@ -109,8 +108,6 @@
   <div class="body">
     {#if $rightPanel.tab === "board"}
       <BoardTab />
-    {:else if $rightPanel.tab === "questions"}
-      <QuestionsTab />
     {:else if $rightPanel.tab === "pins"}
       <PinsTab />
     {:else}

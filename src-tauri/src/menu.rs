@@ -214,7 +214,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let show_board = MenuItemBuilder::with_id("show_board", "Show Board")
         .accelerator("Cmd+Shift+B")
         .build(app)?;
-    let show_questions = MenuItemBuilder::with_id("show_questions", "Show Questions")
+    let show_questions = MenuItemBuilder::with_id("show_questions", "Show First Question")
         .accelerator("Cmd+Shift+A")
         .build(app)?;
     // A chat about the focused claude's conversation, in Hebrew (`explain.rs`,

@@ -287,7 +287,7 @@ pub(crate) fn tool_defs() -> Value {
         },
         {
             "name": "hub_question_cancel",
-            "description": "Withdraw an async question you asked (queued as qN) that you no longer need answered. Its card disappears from the user's Questions tab. Refused if it was already answered or dismissed.",
+            "description": "Withdraw an async question you asked (queued as qN) that you no longer need answered. Its card disappears from the user's side panel. Refused if it was already answered or dismissed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

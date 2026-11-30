@@ -37,24 +37,6 @@ function put(handle: number, b: Board | null) {
   });
 }
 
-/** The "All" view (every card) vs the focused claude's cards. Per viewer. */
-const ALL_KEY = "mulpex.boardAll";
-function loadAll(): boolean {
-  try {
-    return localStorage.getItem(ALL_KEY) !== "0";
-  } catch {
-    return true;
-  }
-}
-export const boardAll = writable<boolean>(loadAll());
-boardAll.subscribe((v) => {
-  try {
-    localStorage.setItem(ALL_KEY, v ? "1" : "0");
-  } catch {
-    /* not remembered */
-  }
-});
-
 export async function loadBoard(handle: number) {
   try {
     put(handle, await boardGet(handle));

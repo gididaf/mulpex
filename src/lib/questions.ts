@@ -11,6 +11,30 @@ import { openPanel } from "./rightPanel";
 /** Open cards per project handle, oldest first. */
 export const questions = writable<Map<number, QCard[]>>(new Map());
 
+/** The one question expanded in the Board tab's strip, as `"<instance>:<qid>"`
+ *  (`QuestionsStrip.svelte`). One at a time; null = all collapsed. */
+export const expandedQuestion = writable<string | null>(null);
+export const qKey = (c: QCard) => `${c.instance}:${c.qid}`;
+
+/** The project's open cards, the focused claude's first, then by instance,
+ *  oldest first within one. The strip's order, and what ⌘⇧A picks from. */
+export function ordered(list: QCard[], focused: number | null): QCard[] {
+  return [...list].sort((a, b) => {
+    const fa = a.instance === focused ? 0 : 1;
+    const fb = b.instance === focused ? 0 : 1;
+    return fa - fb || a.instance - b.instance || a.ts - b.ts;
+  });
+}
+
+/** Show the Board tab with a question expanded in its strip: `c`, or (⌘⇧A)
+ *  the first one in strip order. Nothing open: just the Board tab. */
+export function showQuestion(handle: number, c?: QCard) {
+  openPanel("board");
+  const focused = get(projects).get(handle)?.activeSessionId ?? null;
+  const pick = c ?? ordered(get(questions).get(handle) ?? [], focused)[0];
+  if (pick) expandedQuestion.set(qKey(pick));
+}
+
 /** Cards already seen, so only a NEW one auto-opens the panel. */
 const seen = new Set<string>();
 const key = (h: number, c: QCard) => `${h}:${c.instance}:${c.qid}`;
@@ -32,10 +56,12 @@ export async function loadQuestions(handle: number, first = false) {
   for (const c of list) seen.add(key(handle, c));
   questions.update((m) => new Map(m).set(handle, list));
   patchProject(handle, { qopen: counts(list) });
-  // A new question from the claude you are looking at opens the tab.
+  // A new question from the claude you are looking at opens it in the Board
+  // tab's strip.
   if (!first && fresh.length && get(activeProjectHandle) === handle) {
     const focused = get(projects).get(handle)?.activeSessionId;
-    if (fresh.some((c) => c.instance === focused)) openPanel("questions");
+    const mine = fresh.find((c) => c.instance === focused);
+    if (mine) showQuestion(handle, mine);
   }
 }
 

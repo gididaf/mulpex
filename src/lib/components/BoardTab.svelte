@@ -12,7 +12,8 @@
   import { tick, untrack } from "svelte";
   import { activeProjectHandle, activeId, sessions } from "../stores";
   import { addrIn, isAgent } from "../agents";
-  import { boards, boardAll, editBoard, sendBoard, imageCount, unreadCount, pendingCards } from "../board";
+  import QuestionsStrip from "./QuestionsStrip.svelte";
+  import { boards, editBoard, sendBoard, imageCount, unreadCount, pendingCards } from "../board";
   import { boardArchived, type Board, type BoardCard, type BoardColumn, type BoardColChange, type BoardColRef } from "../ipc";
   import { terminals } from "../terminals";
   import CardOverlay from "./CardOverlay.svelte";
@@ -81,7 +82,7 @@
   /** Cards the view shows in column `col`, in board order. */
   function cardsIn(b: Board, col: number): BoardCard[] {
     return b.cards.filter(
-      (c) => c.col === col && !c.archived && ($boardAll || c.assignee == null || c.assignee === focusedClaude),
+      (c) => c.col === col && !c.archived,
     );
   }
 
@@ -330,6 +331,8 @@
 />
 
 <div class="tab">
+  <!-- Open async questions ride on top of the board (QuestionsStrip). -->
+  <QuestionsStrip />
   {#if h == null}
     <div class="empty">No project open.</div>
   {:else if !board}
@@ -354,10 +357,9 @@
     </div>
   {:else}
     <div class="bar">
-      <div class="seg" role="radiogroup" aria-label="Show">
-        <button class:on={!$boardAll} disabled={focusedClaude == null} title="This claude's cards and unassigned ones" onclick={() => boardAll.set(false)}>{focusedClaude != null ? at(focusedClaude) : "This one"}</button>
-        <button class:on={$boardAll} onclick={() => boardAll.set(true)}>All</button>
-      </div>
+      <!-- The "claude#N / All" filter went on 2026-11-30 (never used): the
+           board always shows every card; the focused claude's stand out. -->
+      <span></span>
       <button class="link" class:on={showArchived} onclick={() => (showArchived = !showArchived)}>
         {showArchived ? "← Board" : `Archived${board.archived_count ? ` (${board.archived_count})` : ""}`}
       </button>
@@ -492,7 +494,7 @@
                     role="button"
                     tabindex="0"
                     class:urgent={c.urgent}
-                    class:mine={!$boardAll || c.assignee === focusedClaude}
+                    class:mine={c.assignee === focusedClaude}
                     class:dragging={drag?.live && drag.kind === "card" && drag.n === c.n}
                     onpointerdown={(e) => down(e, "card", c.n, c.title)}
                     onclick={() => open(c)}
@@ -622,26 +624,6 @@
     min-height: 1.9rem;
     padding: 0.25rem 0.6rem;
     border-bottom: 1px solid var(--border);
-  }
-  .seg {
-    display: flex;
-    border: 1px solid var(--border);
-    border-radius: 5px;
-    overflow: hidden;
-  }
-  .seg button {
-    border: none;
-    background: none;
-    color: var(--text-faint);
-    font-size: 0.72rem;
-    padding: 0.15rem 0.55rem;
-  }
-  .seg button.on {
-    background: var(--border);
-    color: var(--text);
-  }
-  .seg button:disabled {
-    opacity: 0.5;
   }
   .link {
     border: none;

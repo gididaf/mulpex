@@ -2745,7 +2745,7 @@ impl Core {
         )
     }
 
-    /// What the poll loop compares to know the Questions tab must reload.
+    /// What the poll loop compares to know the questions strip must reload.
     pub fn questions_signature(&self) -> Vec<(usize, String, u32)> {
         mulpex_core::questions::signature(&self.state_dir)
     }
