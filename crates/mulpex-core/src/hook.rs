@@ -2367,7 +2367,7 @@ pub(crate) fn canonical_target(ctx: &Ctx, raw: &str) -> Option<PathBuf> {
 /// A margin under that, since it counts UTF-16 units and we count chars.
 pub(crate) const CONTEXT_LIMIT: usize = 9_500;
 
-/// The project's Board columns while the user has it on (`board_on`).
+/// The project's Board columns while it is in use — has columns (`board_on`).
 pub(crate) fn board_columns(state_dir: &Path) -> Option<String> {
     std::fs::read_to_string(state_dir.join(crate::BOARD_ON_FILE)).ok()
 }

@@ -238,7 +238,7 @@ pub const WATCHING_DIR: &str = "watching";
 /// (`context_window.used_percentage`). Written by `statusline::run`.
 pub const CTX_DIR: &str = "ctx";
 
-/// `board_on` exists while the project's Board is ON, holding its columns (one
+/// `board_on` exists while the project's Board is in use (has columns), holding its columns (one
 /// per line, with the user's descriptions) — written by the app
 /// (`Core::sync_board_flag`), read by `hook::userpromptsubmit`, which then
 /// carries `rules::BOARD_RULE` and the columns on every turn of every claude.

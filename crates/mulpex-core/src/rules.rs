@@ -72,9 +72,10 @@ ends, so hub_send any report and finish your reply first. You cannot close a row
 Terminals are not instances: hub_terminal_close closes those.\n\
 - mcp__mulpex__hub_board — the project's Board in Mulpex (the user may call it \"the board\", \
 \"todo\", \"TODO\", \"my list\" or \"the list\"): columns the user defines, with cards assigned to \
-claudes. It is OFF unless the user turns it on for the project; while it is on, Mulpex says so on \
-every turn. Never start using it on your own. If the user asks you to put something on it, call \
-the tool — if the board is off, the reply tells you how the user turns it on.\n\
+claudes. It is in use only while it has columns; then Mulpex says so on every turn. While it has \
+none, never use it, offer it or mention it on your own. If the user asks you to set it up, propose \
+columns that fit their work (action columns, add changes): on an empty board they apply at once. \
+If the user asks you to put something on an empty board, offer to set it up first.\n\
 OTHER PROJECTS — Mulpex can have several projects open at once, and the instances in them are \
 reachable by message. hub_instances lists them under other_projects with the exact address of \
 each one; address them <project>#<n> (e.g. \"central-one#3\") in hub_send's `to`, and a message \
@@ -197,11 +198,11 @@ you acted on a hub message rather than on my prompt, and from whom. A message wh
 \"Mulpex\" comes from the Mulpex app itself, not from an instance: do what it asks, and never \
 hub_send a reply to it — there is no instance there to receive one.";
 
-/// Carried on every turn of every claude while the project's Board is ON
-/// (`board_on`, `hook::userpromptsubmit`), followed by the board's columns —
-/// never in `HUB_RULES`, because the board is opt-in per project: a claude in a
-/// quiet one-on-one, or a coworker's, must not start keeping one by itself.
-pub const BOARD_RULE: &str = "[Mulpex] The user turned ON this project's Board \
+/// Carried on every turn of every claude while the project's Board is in use —
+/// it has columns (`board_on`, `hook::userpromptsubmit`), followed by them —
+/// never in `HUB_RULES`, because a board with no columns is not in use: a claude
+/// in a quiet one-on-one, or a coworker's, must not start keeping one by itself.
+pub const BOARD_RULE: &str = "[Mulpex] This project's Board is in use \
 (mcp__mulpex__hub_board), shown in Mulpex's side panel: columns the USER defines, and cards. Each \
 card has an assignee — you see and keep YOUR cards (hub_board returns only yours; scope \"all\" \
 shows the whole board). Use it for the work you do with the user and for anything you need from \
@@ -546,11 +547,12 @@ mod tests {
             .filter(|n| !n.is_empty())
             .collect();
         assert!(named.contains(&"hub_send"), "{named:?}");
-        // The Board is opt-in per project: every claude is told it exists
-        // and is off (MCP tools load lazily, so a name alone doesn't say what
-        // "the board" or "the TO DO list" means), while how to USE it rides the hook.
+        // The Board is in use only with columns: every claude is told it exists
+        // and to leave an empty one alone (MCP tools load lazily, so a name alone
+        // doesn't say what "the board" or "the TO DO list" means), while how to
+        // USE it rides the hook.
         assert!(named.contains(&"hub_board"), "{named:?}");
-        assert!(HUB_RULES.contains("Never start using it on your own"));
+        assert!(HUB_RULES.contains("never use it, offer it or mention it on your own"));
         assert!(BOARD_RULE.contains("mcp__mulpex__hub_board"));
         assert!(BOARD_RULE.contains("NO DUPLICATION"));
         assert!(BOARD_RULE.contains("URGENT"));
@@ -603,7 +605,7 @@ mod tests {
         );
     }
 
-    const CLAUDE_RULES_FNV: &str = "5f6f435915ddc32e";
+    const CLAUDE_RULES_FNV: &str = "cd36cd2d801adfa3";
 
     #[test]
     fn codex_rules_drop_claude_only_tools_and_explain_the_ring() {

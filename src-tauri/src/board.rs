@@ -111,6 +111,9 @@ pub struct Card {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Board {
+    /// The on/off switch, gone since 2026-11-30: a board is in use exactly
+    /// while it has columns ([`Board::active`]). Still read and written so a
+    /// file stays readable by an older Mulpex; nothing decides on it.
     #[serde(default)]
     pub on: bool,
     #[serde(default)]
@@ -165,16 +168,14 @@ pub enum ColRef {
 
 impl Default for Board {
     fn default() -> Self {
-        let col = |id, name: &str, desc: &str| Column { id, name: name.into(), desc: desc.into() };
+        // No columns: a new project's board is not in use until the user adds a
+        // column, or asks a claude to set it up (2026-11-30; it used to start
+        // with To Do / Doing / Done behind an on/off switch).
         Board {
             on: false,
             next: 0,
-            next_col: 3,
-            columns: vec![
-                col(1, "To Do", "Not started yet."),
-                col(2, "Doing", "Being worked on now. Move a card here when you start it."),
-                col(3, "Done", "Finished. Move a card here once it is done."),
-            ],
+            next_col: 0,
+            columns: Vec::new(),
             cards: Vec::new(),
             proposals: Vec::new(),
             next_prop: 0,
@@ -488,7 +489,8 @@ impl Board {
     /// long-lived board carried megabytes of it on every edit.
     pub fn without_archive(&self) -> Board {
         Board {
-            on: self.on,
+            // `on` = in use, for a phone app or panel that still reads the switch.
+            on: self.active(),
             next: self.next,
             next_col: self.next_col,
             columns: self.columns.clone(),
@@ -583,6 +585,9 @@ impl Board {
         import: &mut dyn FnMut(&str) -> Result<String, String>,
     ) -> Result<(String, Vec<Event>), String> {
         let action = v.get("action").and_then(|x| x.as_str()).unwrap_or("");
+        if !self.active() && action != "columns" {
+            return Err(EMPTY_BOARD.into());
+        }
         let by = Some(from);
         let mut ev = Vec::new();
         let snaps = self.snaps();
@@ -773,6 +778,21 @@ impl Board {
                     "there is no `{action}` — move the card to the column that fits (e.g. the last one), or `archive` it; only the user deletes cards"
                 ))
             }
+            // An empty board takes a claude's first columns at once: the user
+            // asked it to set the board up (EMPTY_BOARD and HUB_RULES say only
+            // then). Every later column change is a proposal.
+            "columns" if !self.active() => {
+                // On a copy: a set that leaves no column changes nothing.
+                let mut next = self.clone();
+                let id = next.propose(from, v, now)?;
+                let (_, _, more) = next.decide(id, true, "", now)?;
+                if !next.active() {
+                    return Err("those changes leave the board with no columns — add at least one".into());
+                }
+                *self = next;
+                ev.extend(more);
+                format!("the board was empty, so these columns apply at once:\n{}", self.columns_text())
+            }
             "columns" => {
                 let id = self.propose(from, v, now)?;
                 format!(
@@ -960,6 +980,12 @@ impl Board {
                 gone_images.extend(card.comments.remove(i).images);
             }
             BoardEdit::Archive { n, on } => {
+                // Restoring a card whose column was deleted with the last one.
+                let gone = self.card(n).is_some_and(|c| self.col(c.col).is_none());
+                if !on && gone {
+                    let first = self.columns.first().map(|c| c.id).ok_or("the board has no columns — add one first")?;
+                    self.card_mut(n)?.col = first;
+                }
                 let card = self.card_mut(n)?;
                 if card.archived != on {
                     card.archived = on;
@@ -1035,10 +1061,9 @@ impl Board {
             BoardEdit::Approve { .. } | BoardEdit::Reject { .. } => {
                 return Err("a proposal is decided by `Board::decide`".into());
             }
+            // The last column may go too (2026-11-30): a board with no columns is
+            // simply not in use, and its cards are archived with it.
             BoardEdit::ColDelete { col, to } => {
-                if self.columns.len() <= 1 {
-                    return Err("the board needs at least one column".into());
-                }
                 if self.col(col).is_none() {
                     return Err("that column is gone".into());
                 }
@@ -1059,8 +1084,10 @@ impl Board {
                             self.place(card, t, None, false);
                         }
                         None => {
-                            // Archived cards keep a column to come back to.
-                            let first = self.columns.iter().find(|c| c.id != col).map(|c| c.id).unwrap();
+                            // Archived cards keep a column to come back to — or,
+                            // when the last column goes, its own gone id: a
+                            // restore then lands in the first column there is.
+                            let first = self.columns.iter().find(|c| c.id != col).map_or(col, |c| c.id);
                             if !card.archived {
                                 card.archived = true;
                                 card.archived_at = Some(now);
@@ -1324,6 +1351,28 @@ impl Board {
     }
 
     /// The columns as the per-turn rule shows them.
+    /// What a new board was until 2026-11-30 (now it starts empty): To Do /
+    /// Doing / Done. Used where old data needs columns to land in.
+    pub fn starter() -> Board {
+        let col = |id, name: &str, desc: &str| Column { id, name: name.into(), desc: desc.into() };
+        Board {
+            on: true,
+            next_col: 3,
+            columns: vec![
+                col(1, "To Do", "Not started yet."),
+                col(2, "Doing", "Being worked on now. Move a card here when you start it."),
+                col(3, "Done", "Finished. Move a card here once it is done."),
+            ],
+            ..Board::default()
+        }
+    }
+
+    /// In use: it has at least one column. Claudes get its rules on every turn
+    /// only then (`board_on`), and may touch it only then.
+    pub fn active(&self) -> bool {
+        !self.columns.is_empty()
+    }
+
     pub fn columns_text(&self) -> String {
         let mut out = String::new();
         for (i, c) in self.columns.iter().enumerate() {
@@ -1704,20 +1753,11 @@ fn render(id: usize, cards: &BTreeMap<u32, Folded>, board: &Board, img_dir: &Pat
     Some(out)
 }
 
-/// What every claude is told when the user turns the board on or off.
-pub fn toggle_message(on: bool, columns: &str) -> String {
-    if on {
-        format!(
-            "The user turned ON the project's Board in Mulpex (the side panel). Use \
-             mcp__mulpex__hub_board for what you work on with the user and what you need from them; \
-             Mulpex reminds you of the rules every turn. The columns:\n{columns}Do NOT hub_send a reply."
-        )
-    } else {
-        "The user turned OFF the project's Board in Mulpex. Stop using mcp__mulpex__hub_board and ask \
-         them in your replies as usual. Do NOT hub_send a reply."
-            .to_string()
-    }
-}
+/// A claude's `hub_board` call on a board with no columns.
+pub const EMPTY_BOARD: &str = "This project's Board has no columns, so it is not in use. Don't \
+retry, and don't use, offer or mention the board on your own. Only if the user asked you to set \
+it up: call action \"columns\" with add changes ({op: \"add\", name, desc}) — while the board is \
+empty they apply at once, no approval needed.";
 
 /// The image's type by its first bytes — never by its name.
 pub fn image_ext(bytes: &[u8]) -> Option<&'static str> {
@@ -2068,7 +2108,9 @@ mod legacy {
         if lists.values().all(|l| l.items.is_empty()) && todos_on.is_empty() {
             return None;
         }
-        let mut b = Board { on: !todos_on.is_empty(), ..Board::default() };
+        // The old lists' cards need columns, and a list that was on means the
+        // board is in use: the three a board used to start with.
+        let mut b = Board::starter();
         let first = b.columns[0].id;
         for (id, list) in lists {
             for it in list.items.into_iter().filter(|i| i.status != "done") {
@@ -2128,6 +2170,27 @@ mod legacy {
 mod tests {
     use super::*;
 
+    /// The fixture every card test assumes: the three columns a board had
+    /// before it started empty.
+    fn three() -> Board {
+        Board::starter()
+    }
+
+    #[test]
+    fn a_new_board_has_no_columns_and_refuses_claudes() {
+        let mut b = Board::default();
+        assert!(!b.active());
+        let e = claude(&mut b, 3, serde_json::json!({"action": "add", "items": [{"title": "x"}]})).unwrap_err();
+        assert!(e.contains("no columns"), "{e}");
+        let (note, _) = claude(&mut b, 3, serde_json::json!({
+            "action": "columns", "changes": [{"op": "add", "name": "Inbox", "desc": "new"}],
+        })).unwrap();
+        assert!(note.contains("apply at once"), "{note}");
+        assert!(b.active() && b.proposals.is_empty());
+        assert_eq!(b.columns[0].name, "Inbox");
+        assert!(b.without_archive().on, "`on` reads as in use for an old phone app");
+    }
+
     fn no_import(p: &str) -> Result<String, String> {
         Err(format!("unexpected import {p}"))
     }
@@ -2148,7 +2211,7 @@ mod tests {
 
     #[test]
     fn claude_adds_moves_and_numbers_never_reuse() {
-        let mut b = Board::default();
+        let mut b = three();
         let (note, ev) = claude(&mut b, 3, json!({"action":"add","items":[{"title":"QA\n login"},{"title":"b","column":"doing"}]})).unwrap();
         assert_eq!(note, "added #1, #2");
         assert!(ev.is_empty(), "your own card tells nobody");
@@ -2174,7 +2237,7 @@ mod tests {
 
     #[test]
     fn the_archive_pages_newest_first_and_clears_with_its_images() {
-        let mut b = Board::default();
+        let mut b = three();
         for t in ["a", "b", "c", "d"] {
             b.apply_user(BoardEdit::Add { title: t.into(), detail: None, col: 1, assignee: Some(3), images: vec![format!("{t}.png")] }, 1).unwrap();
         }
@@ -2206,7 +2269,7 @@ mod tests {
 
     #[test]
     fn urgent_cards_are_pinned_on_top_of_their_column() {
-        let mut b = Board::default();
+        let mut b = three();
         b.apply_user(BoardEdit::Add { title: "a".into(), detail: None, col: 1, assignee: Some(3), images: vec![] }, 1).unwrap();
         b.apply_user(BoardEdit::Add { title: "b".into(), detail: None, col: 1, assignee: Some(3), images: vec![] }, 1).unwrap();
         assert_eq!(titles(&b, 1), vec!["a", "b"], "the user's new card goes to the end");
@@ -2221,7 +2284,7 @@ mod tests {
 
     #[test]
     fn user_changes_tell_the_assignee_only() {
-        let mut b = Board::default();
+        let mut b = three();
         claude(&mut b, 3, json!({"action":"add","items":[{"title":"QA it"}]})).unwrap();
         b.apply_user(BoardEdit::Add { title: "nobody's".into(), detail: None, col: 1, assignee: None, images: vec![] }, 1).unwrap();
         let (ev, _) = b.apply_user(BoardEdit::Move { n: 2, col: 2, before: None }, 2).unwrap();
@@ -2252,7 +2315,7 @@ mod tests {
 
     #[test]
     fn the_users_changes_wait_for_update_and_fold() {
-        let mut b = Board::default();
+        let mut b = three();
         claude(&mut b, 3, json!({"action":"add","items":[{"title":"QA it","choices":["A","B"]}]})).unwrap();
         let t0 = Instant::now();
         let mut ob = Outbox::default();
@@ -2325,7 +2388,7 @@ mod tests {
     /// carries the edited text, and a deleted one is no change at all.
     #[test]
     fn an_unsent_comment_can_be_edited_or_deleted() {
-        let mut b = Board::default();
+        let mut b = three();
         claude(&mut b, 3, json!({"action":"add","items":[{"title":"QA it"}]})).unwrap();
         let t0 = Instant::now();
         let mut ob = Outbox::default();
@@ -2356,6 +2419,11 @@ mod tests {
         let home = tempdir();
         let sp = home.join("sessions").join("p.txt");
         let s = BoardStore::beside(&sp, Path::new("/p"), &HashSet::new());
+        s.mutate(|b| {
+            *b = three();
+            Ok(())
+        })
+        .unwrap();
         s.mutate(|b| b.apply_claude(3, &json!({"action":"add","items":[{"title":"x"}]}), 1, &mut no_import)).unwrap();
         let (ev, _) = s.mutate(|b| b.apply_user(BoardEdit::Comment { n: 1, text: "later".into(), images: vec![] }, 2)).unwrap();
         s.outbox(|o, _| o.push(ev, true, Instant::now()));
@@ -2371,7 +2439,7 @@ mod tests {
 
     #[test]
     fn the_claude_view_keeps_context_small() {
-        let mut b = Board::default();
+        let mut b = three();
         let long = "x".repeat(5000);
         claude(&mut b, 3, json!({"action":"add","items":[
             {"title":"mine","detail": long},
@@ -2392,7 +2460,7 @@ mod tests {
 
     #[test]
     fn columns_are_the_users_and_deleting_one_moves_or_archives_its_cards() {
-        let mut b = Board::default();
+        let mut b = three();
         b.apply_user(BoardEdit::ColAdd { name: "Waiting for QA".into(), desc: "move here when I need to test".into() }, 1).unwrap();
         b.apply_user(BoardEdit::ColMove { col: 4, before: Some(3) }, 1).unwrap();
         assert_eq!(b.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["To Do", "Doing", "Waiting for QA", "Done"]);
@@ -2404,12 +2472,20 @@ mod tests {
         b.apply_user(BoardEdit::ColDelete { col: 3, to: None }, 2).unwrap();
         assert!(b.card(1).unwrap().archived && b.col(b.card(1).unwrap().col).is_some());
         b.apply_user(BoardEdit::ColDelete { col: 2, to: None }, 2).unwrap();
-        assert!(b.apply_user(BoardEdit::ColDelete { col: 1, to: None }, 2).is_err(), "the last column stays");
+        // The last column may go: the board is then out of use, and an archived
+        // card restores only once a column exists, into the first one.
+        b.apply_user(BoardEdit::ColDelete { col: 1, to: None }, 2).unwrap();
+        assert!(!b.active());
+        assert!(b.apply_user(BoardEdit::Archive { n: 1, on: false }, 3).is_err());
+        b.apply_user(BoardEdit::ColAdd { name: "Inbox".into(), desc: String::new() }, 3).unwrap();
+        b.apply_user(BoardEdit::Archive { n: 1, on: false }, 3).unwrap();
+        assert_eq!(b.card(1).unwrap().col, b.columns[0].id);
+        assert!(!b.card(1).unwrap().archived);
     }
 
     #[test]
     fn a_claudes_column_change_waits_for_the_user() {
-        let mut b = Board::default();
+        let mut b = three();
         let names = |b: &Board| b.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
         // Names resolve as the changes go: the move names the column the add makes.
         let (note, _) = claude(&mut b, 3, json!({"action":"columns","why":"QA piles up","changes":[
@@ -2465,7 +2541,7 @@ mod tests {
 
     #[test]
     fn unread_is_set_by_claudes_and_cleared_by_opening() {
-        let mut b = Board::default();
+        let mut b = three();
         claude(&mut b, 3, json!({"action":"add","items":[{"title":"a"}]})).unwrap();
         assert_eq!(b.counts(3), Counts { open: 1, unread: 1, urgent: 0 });
         b.apply_user(BoardEdit::Seen { n: 1 }, 2).unwrap();
@@ -2497,7 +2573,7 @@ mod tests {
         assert!(s.import_image("relative.png").is_err());
         // A claude attaches by path.
         let mut imp = |p: &str| s.import_image(p);
-        let mut b = Board::default();
+        let mut b = three();
         b.apply_claude(3, &json!({"action":"comment","id":1,"text":"x"}), 1, &mut imp).unwrap_err();
         b.apply_claude(3, &json!({"action":"add","items":[{"title":"t","images":[f.to_str().unwrap()]}]}), 1, &mut imp).unwrap();
         assert_eq!(b.cards[0].images.len(), 1);
@@ -2549,6 +2625,11 @@ mod tests {
         let home = tempdir();
         let sp = home.join("sessions").join("proj-abc.txt");
         let s = BoardStore::beside(&sp, Path::new("/p"), &HashSet::new());
+        s.mutate(|b| {
+            *b = three();
+            Ok(())
+        })
+        .unwrap();
         s.mutate(|b| b.apply_claude(3, &json!({"action":"add","items":[{"title":"x"}]}), 1, &mut no_import)).unwrap();
         assert!(s.take_dirty());
         assert!(s.mutate(|b| b.apply_claude(3, &json!({"action":"bogus"}), 1, &mut no_import)).is_err());

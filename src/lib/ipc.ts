@@ -493,8 +493,6 @@ export const boardEdit = (projectHandle: ProjectHandle, edit: BoardEdit) =>
 export const boardUpdate = (projectHandle: ProjectHandle, ids: number[] | null = null) =>
   call<{ sent: number[]; refused: string[] }>("board_update", { projectHandle, ids });
 
-export const boardSetOn = (projectHandle: ProjectHandle, on: boolean) =>
-  call<boolean>("board_set_on", { projectHandle, on });
 
 /** One chunk of a pasted image; the reply names the upload, or (with `done`) the id. */
 export const boardImagePut = (projectHandle: ProjectHandle, data: string, upload: string | null, done: boolean) =>

@@ -111,7 +111,7 @@
   import { IS_LINUX } from "./lib/platform";
   import { addPin, dropPins, loadPins, reloadPins } from "./lib/pins";
   import { openPanel } from "./lib/rightPanel";
-  import { boards, dropBoard, loadBoard, setBoardOn, takeDrop } from "./lib/board";
+  import { dropBoard, loadBoard, takeDrop } from "./lib/board";
   import { dropQuestions, loadQuestions } from "./lib/questions";
   import { autoCompactTick, dropCompact, toggleCompact } from "./lib/compact";
   import { applyExplainProgress, dropExplains, focusExplain } from "./lib/explain";
@@ -516,25 +516,13 @@
     }
   }
 
-  /** Right-click on a project tab: the Board's switch, and Close. */
+  /** Right-click on a project tab: Close. (Its Board On/Off went on 2026-11-30:
+   *  a board is in use while it has columns.) */
   function openProjectMenu(e: MouseEvent, h: ProjectHandle) {
-    const on = get(boards).get(h)?.on ?? false;
     ctx = {
       x: e.clientX,
       y: e.clientY,
       items: [
-        {
-          label: "Board",
-          hint: on ? "on" : undefined,
-          sub: [true, false].map((v) => ({
-            label: v ? "On" : "Off",
-            checked: on === v,
-            run: async () => {
-              if ((await setBoardOn(h, v)) && v) openPanel("board");
-            },
-          })),
-        },
-        { sep: true },
         { label: "Close Project", hint: h === get(activeProjectHandle) ? "⌘⇧W" : undefined, danger: true, run: () => closeProjectHandle(h) },
       ],
     };

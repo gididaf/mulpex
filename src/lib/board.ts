@@ -16,7 +16,6 @@ import {
   boardImageGet,
   boardImageImport,
   boardImagePut,
-  boardSetOn,
   boardUpdate,
   type Board,
   type BoardCard,
@@ -71,18 +70,6 @@ export async function editBoard(handle: number, edit: BoardEdit): Promise<boolea
   try {
     put(handle, await boardEdit(handle, edit));
     return true;
-  } catch (err) {
-    flashToast(String(err));
-    return false;
-  }
-}
-
-export async function setBoardOn(handle: number, on: boolean): Promise<boolean> {
-  try {
-    const changed = await boardSetOn(handle, on);
-    await loadBoard(handle);
-    if (changed) flashToast(on ? "Board on — every claude in this project is told" : "Board off");
-    return changed;
   } catch (err) {
     flashToast(String(err));
     return false;

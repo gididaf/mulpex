@@ -1380,10 +1380,10 @@ impl Server {
                         Ok(edit) => with_core(handle, |c| c.board_edit(edit).map(|_| Value::Null)).unwrap_or_else(closed),
                         Err(_) => Err("Bad request".into()),
                     },
-                    "board-on" => {
-                        let on = req.get("on").and_then(Value::as_bool).unwrap_or(false);
-                        with_core(handle, |c| Ok(json!(c.set_board_on(on)))).unwrap_or_else(closed)
-                    }
+                    // The phone app's old "Turn on the Board" button. There is no
+                    // switch any more (a board is in use while it has columns), so
+                    // it answers whether this board is in use.
+                    "board-on" => with_core(handle, |c| Ok(json!(c.board.with(|b| b.active())))).unwrap_or_else(closed),
                     "board-update" => with_core(handle, |c| Ok(c.board_update(None))).unwrap_or_else(closed),
                     "board-image-get" => {
                         let id = req.get("id").and_then(Value::as_str).unwrap_or("").to_string();

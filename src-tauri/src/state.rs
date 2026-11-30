@@ -1849,34 +1849,13 @@ impl Core {
         true
     }
 
-    /// Turn the project's Board on or off (project tab menu, the Board tab).
-    /// Every claude is told at once. False if nothing changed.
-    pub fn set_board_on(&mut self, on: bool) -> bool {
-        let changed = self
-            .board
-            .mutate(|b| {
-                let was = b.on;
-                b.on = on;
-                Ok(was != on)
-            })
-            .unwrap_or(false);
-        if !changed {
-            return false;
-        }
-        self.sync_board_flag();
-        let msg = crate::board::toggle_message(on, &self.board.with(|b| b.columns_text()));
-        for id in self.live_claude_ids() {
-            self.send_app_message(id, &msg);
-        }
-        true
-    }
-
-    /// `board_on` exists while the Board is on, holding its columns — the hook
-    /// carries it with the rule on every turn (`hook::userpromptsubmit`), so a
-    /// renamed column reaches every claude on its next turn.
+    /// `board_on` exists while the Board is in use (has columns), holding them —
+    /// the hook carries it with the rule on every turn (`hook::userpromptsubmit`),
+    /// so a renamed column reaches every claude on its next turn, and a first
+    /// column starts the board for every claude on its next turn (no message).
     pub fn sync_board_flag(&self) {
         let path = self.state_dir.join(mulpex_core::BOARD_ON_FILE);
-        let (on, cols) = self.board.with(|b| (b.on, b.columns_text()));
+        let (on, cols) = self.board.with(|b| (b.active(), b.columns_text()));
         if on {
             if std::fs::read_to_string(&path).ok().as_deref() != Some(cols.as_str()) {
                 let tmp = path.with_extension("tmp");
@@ -2721,15 +2700,10 @@ impl Core {
         let Some(from) = v.get("from").and_then(|x| x.as_u64()).map(|n| n as usize) else {
             return serde_json::json!({ "ok": false, "error": "missing 'from'" });
         };
-        if !self.board.with(|b| b.on) {
-            return serde_json::json!({
-                "ok": false,
-                "error": "The Board is OFF for this project, so it can't be used. Don't retry. If \
-                          the user asked you to use it, tell them to turn it on: right-click the \
-                          project's tab in Mulpex → \"Board\", or open the side panel's Board tab.",
-            });
-        }
         let action = v.get("action").and_then(|x| x.as_str()).unwrap_or("");
+        if !self.board.with(|b| b.active()) && action != "columns" {
+            return serde_json::json!({ "ok": false, "error": crate::board::EMPTY_BOARD });
+        }
         let all = v.get("scope").and_then(|x| x.as_str()) == Some("all");
         let full = v.get("id").and_then(|x| x.as_u64()).map(|n| n as u32);
         let img_dir = self.board.img_dir().to_path_buf();
@@ -2743,6 +2717,8 @@ impl Core {
             let mut import = |p: &str| store.import_image(p);
             b.apply_claude(from, v, now, &mut import)
         });
+        // A claude's first columns on an empty board start it (`board_on`).
+        self.sync_board_flag();
         match r {
             Ok((note, events)) => {
                 if !events.is_empty() {
@@ -4371,7 +4347,9 @@ mod tests {
         std::env::set_var("HOME", root.join("home"));
         std::env::set_var("MULPEX_HOME", root.join("home/.mulpex"));
         let mut core = Core::open(1, project_dir, Path::new("/nonexistent/mulpex-helper"), root.join("state"), TEST_GEOMETRY).unwrap();
-        core.set_board_on(true);
+        for name in ["To Do", "Doing", "Done"] {
+            core.board_edit(crate::board::BoardEdit::ColAdd { name: name.into(), desc: String::new() }).unwrap();
+        }
         let r = core.apply_board_request(&serde_json::json!({
             "op": "board", "from": 3, "action": "columns", "why": "QA",
             "changes": [{"op": "add", "name": "Waiting for QA", "desc": "I test", "before": "Done"}],
@@ -4739,21 +4717,49 @@ mod tests {
     /// on the project's board, and a change for a claude that is not running is
     /// dropped from the outbox without touching the board.
     #[test]
-    fn board_requests_need_the_board_on() {
+    fn board_requests_need_columns() {
         let (_g, root, mut core) = scratch_core("board");
         let req = |core: &mut Core, body: serde_json::Value| core.apply_terminal_request(&body.to_string()).0;
 
-        let r = req(&mut core, serde_json::json!({
-            "op": "board", "from": 3, "action": "add", "items": [{"title": "x"}],
-        }));
-        assert_eq!(r["ok"], false);
-        assert!(r["error"].as_str().unwrap().contains("right-click"), "{r}");
+        // A new board has no columns: not in use, so every action but
+        // `columns` is refused, `list` included, and the hook carries nothing.
+        assert!(core.board.get().columns.is_empty());
+        for body in [
+            serde_json::json!({"op": "board", "from": 3, "action": "add", "items": [{"title": "x"}]}),
+            serde_json::json!({"op": "board", "from": 3, "action": "list"}),
+        ] {
+            let r = req(&mut core, body);
+            assert_eq!(r["ok"], false);
+            assert!(r["error"].as_str().unwrap().contains("no columns"), "{r}");
+        }
         assert!(core.board.get().cards.is_empty());
         assert!(!core.state_dir.join(mulpex_core::BOARD_ON_FILE).exists());
 
-        core.set_board_on(true);
+        // A set that leaves no column changes nothing.
+        let r = req(&mut core, serde_json::json!({
+            "op": "board", "from": 3, "action": "columns",
+            "changes": [{"op": "add", "name": "X"}, {"op": "delete", "column": "X"}],
+        }));
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(core.board.get().columns.is_empty() && core.board.get().proposals.is_empty());
+
+        // The user asked claude#3 to set it up: on an empty board its columns
+        // apply at once (no proposal), and the hook's file appears.
+        let r = req(&mut core, serde_json::json!({
+            "op": "board", "from": 3, "action": "columns", "why": "the user asked",
+            "changes": [{"op": "add", "name": "To Do"}, {"op": "add", "name": "Doing"}, {"op": "add", "name": "Done"}],
+        }));
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(r["note"].as_str().unwrap().contains("apply at once"), "{r}");
+        assert!(core.board.get().proposals.is_empty());
         let flag = std::fs::read_to_string(core.state_dir.join(mulpex_core::BOARD_ON_FILE)).unwrap();
         assert!(flag.contains("\"To Do\""), "{flag}");
+        // From now on a column change is a proposal again.
+        let r = req(&mut core, serde_json::json!({
+            "op": "board", "from": 3, "action": "columns", "changes": [{"op": "add", "name": "QA"}],
+        }));
+        assert!(r["note"].as_str().unwrap().contains("waiting for the user"), "{r}");
+        assert_eq!(core.board.get().columns.len(), 3);
         let r = req(&mut core, serde_json::json!({
             "op": "board", "from": 3, "action": "add", "items": [{"title": "which port?", "assignee": 4}],
         }));
@@ -4782,7 +4788,10 @@ mod tests {
         assert!(!core.state_dir.join("inbox/4").exists(), "nothing was sent");
         assert_eq!(core.board.get().cards[0].comments.len(), 1);
 
-        core.set_board_on(false);
+        // The user deletes every column: the board is out of use again.
+        for col in core.board.get().columns.iter().map(|c| c.id).collect::<Vec<_>>() {
+            core.board_edit(crate::board::BoardEdit::ColDelete { col, to: None }).unwrap();
+        }
         assert!(!core.state_dir.join(mulpex_core::BOARD_ON_FILE).exists());
         let _ = std::fs::remove_dir_all(&root);
     }

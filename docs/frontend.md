@@ -401,12 +401,17 @@ defines, cards with an assignee, detail, choices, comments and images. Backend
 `src-tauri/src/board.rs` (model, outbox, store; [hub.md](hub.md)), mirror `lib/board.ts`, UI
 `BoardTab.svelte` (columns) + `CardOverlay.svelte` (one card) + `ImageStrip.svelte`/`Lightbox.svelte`.
 
-- **Off by default, per project.** Right-click a project tab → Board → On, or the button in the
-  empty Board tab. Every claude of the project is told at once, and while it is on every turn
-  carries `BOARD_RULE` plus the current columns. Per project, not per row, because the board is
-  shared; the coworker's projects stay quiet until they turn it on.
-- **Columns are generic: only the user changes them.** A new board starts To Do / Doing / Done, each
-  with a default description. The **description is the rule claudes follow** — "Waiting for QA:
+- **No switch: a board is in use while it has columns** (since 2026-11-30; it was an On/Off in the
+  tab's right-click menu and a "Turn on" button). A new project's board starts with **no columns**
+  and claudes leave it alone; the empty Board tab says so and offers "+ Add a column". While it
+  has columns, every turn of every claude carries `BOARD_RULE` plus the columns (no message is
+  sent when the first column appears — the next turn carries it). Deleting the last column takes
+  the board out of use again (its cards are archived; a restore needs a column and lands in the
+  first). Per project, not per row, because the board is shared; a coworker's projects stay quiet
+  until someone adds columns there.
+- **Columns are generic: only the user changes them** — except that on an EMPTY board a claude the
+  user asked to set it up creates its first columns directly; every later change is a proposal.
+  Old boards keep the To Do / Doing / Done they started with. The **description is the rule claudes follow** — "Waiting for QA:
   move here when you need me to test, with QA steps" is the user's workflow, not Mulpex's; the
   hook carries name + description every turn (`board_on` file), so a renamed column reaches every
   claude on its next turn. Click a name to rename; `⋯` = description, move left/right, archive all,

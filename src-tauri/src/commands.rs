@@ -415,15 +415,6 @@ pub fn board_update(
     }
 }
 
-/// Turn the project's Board on or off. False if nothing changed.
-#[tauri::command]
-pub fn board_set_on(state: State<AppState>, project_handle: ProjectHandle, on: bool) -> bool {
-    match state.ws.lock().unwrap().project_mut(project_handle) {
-        Some(core) => core.set_board_on(on),
-        None => false,
-    }
-}
-
 /// Store a pasted image for a card or comment, in base64 chunks (a whole 10 MB
 /// image would not fit one relay frame from a remote desktop). The first call
 /// has no `upload`; each reply names it; the call with `done` returns the id.

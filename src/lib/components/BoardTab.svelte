@@ -12,7 +12,7 @@
   import { tick, untrack } from "svelte";
   import { activeProjectHandle, activeId, sessions } from "../stores";
   import { addrIn, isAgent } from "../agents";
-  import { boards, boardAll, editBoard, setBoardOn, sendBoard, imageCount, unreadCount, pendingCards } from "../board";
+  import { boards, boardAll, editBoard, sendBoard, imageCount, unreadCount, pendingCards } from "../board";
   import { boardArchived, type Board, type BoardCard, type BoardColumn, type BoardColChange, type BoardColRef } from "../ipc";
   import { terminals } from "../terminals";
   import CardOverlay from "./CardOverlay.svelte";
@@ -332,11 +332,25 @@
 <div class="tab">
   {#if h == null}
     <div class="empty">No project open.</div>
-  {:else if !board || !board.on}
+  {:else if !board}
+    <div class="empty">Loading…</div>
+  {:else if !board.columns.length && !showArchived}
+    <!-- No on/off switch (2026-11-30): a board is in use while it has columns.
+         Claudes leave an empty one alone unless the user asks them to set it up. -->
     <div class="empty">
-      The Board is off for this project.
-      <p>Turn it on and every claude here can put cards on it, move them through your columns and talk to you on them.</p>
-      <button class="btn" onclick={() => setBoardOn(h, true)}>Turn on the Board</button>
+      This project's Board has no columns, so claudes don't use it.
+      <p>Add your first column, or ask a claude to set the board up for your work.</p>
+      {#if newCol != null}
+        <!-- svelte-ignore a11y_autofocus -->
+        <input class="rename first" dir="auto" placeholder="Column name" bind:value={newCol} autofocus
+          onkeydown={(e) => { if (e.key === "Enter") void addColumn(); else if (e.key === "Escape") newCol = null; }}
+          onblur={() => void addColumn()} />
+      {:else}
+        <button class="btn" onclick={() => (newCol = "")}>+ Add a column</button>
+      {/if}
+      {#if board.archived_count}
+        <p><button class="link" onclick={() => (showArchived = true)}>Archived ({board.archived_count})</button></p>
+      {/if}
     </div>
   {:else}
     <div class="bar">
@@ -446,7 +460,7 @@
                   <button role="menuitem" disabled={ci === 0} onclick={() => { menuFor = null; moveCol(board, col, -1); }}>Move left</button>
                   <button role="menuitem" disabled={ci === board.columns.length - 1} onclick={() => { menuFor = null; moveCol(board, col, 1); }}>Move right</button>
                   <button role="menuitem" disabled={!list.length} onclick={() => { menuFor = null; edit({ op: "archive_column", col: col.id }); }}>Archive all cards</button>
-                  <button role="menuitem" class="danger" disabled={board.columns.length <= 1} onclick={() => askDelete(board, col)}>Delete column…</button>
+                  <button role="menuitem" class="danger" onclick={() => askDelete(board, col)}>Delete column…</button>
                 </div>
               {/if}
             </div>
@@ -563,16 +577,24 @@
         <div class="modal" role="dialog" aria-label="Delete column">
           <div class="mtitle" dir="auto">Delete “{deleting.col.name}”?</div>
           <div class="mtext">It has {deleting.count} card{deleting.count === 1 ? "" : "s"}.</div>
-          <label class="mrow">
-            Move them to
-            <select bind:value={deleting.to}>
-              {#each board.columns.filter((x) => x.id !== deleting?.col.id) as c (c.id)}<option value={String(c.id)}>{c.name}</option>{/each}
-            </select>
-          </label>
+          <!-- The last column has nowhere to move cards to: archive only, and the
+               board is then out of use until a column is added. -->
+          {#if deleting.to}
+            <label class="mrow">
+              Move them to
+              <select bind:value={deleting.to}>
+                {#each board.columns.filter((x) => x.id !== deleting?.col.id) as c (c.id)}<option value={String(c.id)}>{c.name}</option>{/each}
+              </select>
+            </label>
+          {:else}
+            <div class="mtext">It is the last column: its cards are archived, and claudes stop using the board until you add a column.</div>
+          {/if}
           <div class="row-end">
             <button class="link" onclick={() => (deleting = null)}>Cancel</button>
             <button class="btn quiet" onclick={() => { const d = deleting!; deleting = null; edit({ op: "col_delete", col: d.col.id, to: null }); }}>Archive them</button>
-            <button class="btn" onclick={() => { const d = deleting!; deleting = null; edit({ op: "col_delete", col: d.col.id, to: Number(d.to) }); }}>Move & delete</button>
+            {#if deleting.to}
+              <button class="btn" onclick={() => { const d = deleting!; deleting = null; edit({ op: "col_delete", col: d.col.id, to: Number(d.to) }); }}>Move & delete</button>
+            {/if}
           </div>
         </div>
       </div>
@@ -639,6 +661,12 @@
     color: var(--text-faint);
     font-size: 0.85rem;
     line-height: 1.5;
+  }
+  .rename.first {
+    display: block;
+    width: 100%;
+    max-width: 16rem;
+    box-sizing: border-box;
   }
   .empty p {
     margin: 0.4rem 0 0.8rem;

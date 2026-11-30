@@ -177,13 +177,6 @@
     if (editing && !(board?.unsent ?? []).includes(editing.id)) editing = null;
   });
 
-  async function turnOn() {
-    error = null;
-    const r = await req({ t: "board-on", handle, on: true });
-    if (!r.ok) error = r.why ?? "Couldn't turn it on";
-    onrefresh();
-  }
-
   function goPage(i: number) {
     page = i;
     pagesEl?.children[i]?.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
@@ -386,12 +379,11 @@
     </header>
     {#if loading && !board}
       <div class="empty">Loading…</div>
-    {:else if !board || !board.on}
+    {:else if !board || !board.columns?.length}
+      <!-- No on/off switch since 2026-11-30: a board is in use while it has columns. -->
       <div class="empty">
-        The Board is off for this project.
-        <p>Turn it on and every claude here can put cards on it and talk to you on them.</p>
-        <button class="send" onclick={turnOn}>Turn on the Board</button>
-        {#if error}<div class="err" dir="auto">{error}</div>{/if}
+        This project's Board has no columns, so claudes don't use it.
+        <p>Add columns on the desktop, or ask a claude to set the board up for your work.</p>
       </div>
     {:else}
       <nav class="tabs">

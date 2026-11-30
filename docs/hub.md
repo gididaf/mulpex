@@ -851,12 +851,20 @@ is not an address, and `HUB_RULES` forbids trying. So there is a dedicated tool,
 Replaced the per-claude To Do list (`hub_todo`, `todos.rs`) on 2026-10-20. One board per project
 ([frontend.md](frontend.md) for the UI); `src-tauri/src/board.rs` is model, outbox and store.
 
-- **Off by default, per project, user-only.** `Board.on` in the board file; while on, the app
-  keeps `<state_dir>/board_on` holding the columns (`Core::sync_board_flag`, rewritten on every
-  user edit) and `hook::userpromptsubmit` carries `rules::BOARD_RULE` + those columns on every turn
-  of every claude. `HUB_RULES` only says it exists, is off, and must never be started unasked (MCP
-  tools load lazily — without that line "add it to the list" sent a claude searching for a file).
-  A call while off is refused with how to turn it on. Toggling tells every live claude at once.
+- **In use while it has columns (`Board::active`), per project.** The On/Off switch went on
+  2026-11-30 at the user's request: the board is always there, but a claude must not use or offer
+  it before it is prepared. While it has columns the app keeps `<state_dir>/board_on` holding them
+  (`Core::sync_board_flag`, rewritten after every user edit, decision and claude call) and
+  `hook::userpromptsubmit` carries `rules::BOARD_RULE` + those columns on every turn of every
+  claude — no message when the first column appears. `HUB_RULES` says the board exists, that an
+  empty one is never used, offered or mentioned unasked, and that a claude the user asked to set it
+  up proposes columns (MCP tools load lazily — without that line "add it to the list" sent a claude
+  searching for a file). On an empty board every call but `columns` is refused with
+  `board::EMPTY_BOARD`; a `columns` call there applies at once (a proposal decided on the spot, on
+  a copy, refused if it leaves no column). A new board has no columns; `Board::starter()` (To Do /
+  Doing / Done) is only for the To Do migration and tests. `Board.on` is still in the file, unread;
+  the view sends `on = active()` for an old phone app, whose "board-on" request now just answers
+  that.
 - **The app is the only writer.** The tool rides `app_request`'s `termreq/` as `op: "board"` with
   `from` stamped from the env identity. An old helper's `op: "todos"` and an old tool list's
   `hub_todo` both answer "use hub_board".
