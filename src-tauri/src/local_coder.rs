@@ -326,6 +326,11 @@ pub fn spawn_env() -> Result<(Vec<&'static str>, Vec<(String, String)>), String>
         ("CLAUDE_CODE_SUBAGENT_MODEL".to_string(), model),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".to_string(), "1".to_string()),
         ("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(), AUTO_COMPACT_WINDOW.to_string()),
+        // The server rejects ToolSearch's `tool_reference` result blocks with
+        // "500 Unexpected item type in content" (measured 2026-11-30: a local
+        // coder died on its first deferred hub tool). Off, every tool loads
+        // upfront and ToolSearch does not exist.
+        ("ENABLE_TOOL_SEARCH".to_string(), "false".to_string()),
     ];
     Ok((STRIP_ENV.to_vec(), set))
 }

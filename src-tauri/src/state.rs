@@ -7919,7 +7919,11 @@ mod local_live {
 
         // A spawned local coder with a task: delivered, answered by the model.
         let info = core
-            .spawn_instance_with_task_as(42, "Reply with exactly the word READY and nothing else.".into(), Some(Agent::Local))
+            .spawn_instance_with_task_as(
+                42,
+                "Call the mcp__mulpex__hub_instances tool once (load it with ToolSearch first if you must), then reply with exactly the word READY and nothing else.".into(),
+                Some(Agent::Local),
+            )
             .unwrap();
         let id = info.id;
         assert_eq!(info.kind, SessionKind::Local);
@@ -7942,7 +7946,7 @@ mod local_live {
         let transcript = crate::agent_transcript::path(Agent::Local, &project_dir, &sid, &core.state_dir, id).unwrap();
         let answered = poll(&mut core, 60, &|c| {
             !mulpex_core::spawn_delivery_path(&c.state_dir, id).exists()
-                && std::fs::read_to_string(&transcript).is_ok_and(|t| t.contains("READY") && t.contains("\"assistant\""))
+                && std::fs::read_to_string(&transcript).is_ok_and(|t| t.contains("READY") && t.contains("\"assistant\"") && t.contains("hub_instances"))
         });
         let t = std::fs::read_to_string(&transcript).unwrap_or_default();
         if !answered {

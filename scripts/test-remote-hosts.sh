@@ -141,8 +141,20 @@ if [ -n "${LOCALCODER:-}" ]; then
   drive '{"menu":"new_local_coder"}'; sleep 8
   # The project that tab shows is the one ⌘O just opened on the host — any of
   # the host daemon's projects will do.
-  if grep -lx local "${TMPDIR%/}/mulpex-$(cat "$WORK/A/ptyd/ptyd.pid")"/*/agents/* >/dev/null 2>&1; then
+  LC_FILE=$(grep -lx local "${TMPDIR%/}/mulpex-$(cat "$WORK/A/ptyd/ptyd.pid")"/*/agents/* 2>/dev/null | head -1)
+  if [ -n "$LC_FILE" ]; then
     echo "  ✓ ⌘⌥L on the host's tab started a local coder on the host"
+    # Its pane on this Mac must be the host's pane, like any claude's.
+    LC_ROW=$(basename "$LC_FILE"); sleep 12
+    if diff <(tail -n +2 "$WORK"/A/dump/2-"$LC_ROW".txt) <(tail -n +2 "$WORK"/B/dump/4294967298-"$LC_ROW".txt) >/dev/null 2>&1 \
+      && grep -q '[^[:space:]]' "$WORK"/B/dump/4294967298-"$LC_ROW".txt; then
+      echo "  ✓ the local coder's pane is mirrored: local#$LC_ROW IDENTICAL"
+    else
+      echo "  ✗ the local coder's pane differs on this Mac (local#$LC_ROW)"; FAIL=1
+      echo "    host:"; tail -n 8 "$WORK"/A/dump/2-"$LC_ROW".txt 2>&1 | sed 's/^/      /'
+      echo "    mac:";  tail -n 8 "$WORK"/B/dump/4294967298-"$LC_ROW".txt 2>&1 | sed 's/^/      /'
+      ls "$WORK"/A/dump "$WORK"/B/dump | sed 's/^/      /'
+    fi
   else
     echo "  ✗ ⌘⌥L on the host's tab started no local coder there"; FAIL=1
   fi

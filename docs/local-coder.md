@@ -54,6 +54,11 @@ Anthropic. It exists to save Anthropic tokens. File ▸ New Local Coder (**⌘�
   assumes a **1M** window for a model it does not know (it prints "isn't recognized · context
   assumed to be 1m"), hence the compact window. **A real auto-compact on a local coder has not been
   observed yet**, and the sidebar's context % is Claude Code's own (against 1M).
+- **ToolSearch is off** (`ENABLE_TOOL_SEARCH=false`). The server rejects ToolSearch's
+  `tool_reference` result blocks with `500 Unexpected item type in content` (measured 2026-11-30:
+  a hub_spawn'd local coder on a VM died on its first deferred hub tool; a direct `curl` with one
+  `tool_reference` block reproduces it). Off, every tool loads upfront. The Mac test missed it
+  because an isolated config defers no tools — forcing `ENABLE_TOOL_SEARCH=true` reproduces it.
 - **Rules text**: hub_spawn's `agent` description says to spawn `local` *only when the user
   explicitly asks* — never on the model's own judgment.
 
