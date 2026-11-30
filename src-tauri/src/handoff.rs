@@ -37,8 +37,6 @@ struct Source<'a> {
     agent: Agent,
     dir: &'a Path,
     session_id: &'a str,
-    /// Live Token route of the row (claude only).
-    route: &'a str,
     existing: Option<&'a Path>,
 }
 
@@ -81,8 +79,7 @@ pub fn continue_in_other_agent(
         };
         emit("writing", None, None);
         let existing = handoff_doc::existing_save(&uuid);
-        let route = crate::live_token::route(&dir, id);
-        let src = Source { agent: source, dir: &dir, session_id: &uuid, route: &route, existing: existing.as_deref() };
+        let src = Source { agent: source, dir: &dir, session_id: &uuid, existing: existing.as_deref() };
         let render = || {
             crate::agent_transcript::path(source, &dir, &uuid, &state_dir, id)
                 .filter(|p| p.is_file())
@@ -135,7 +132,6 @@ fn write_doc(
     let job = Job {
         dir: src.dir,
         model: "opus",
-        route: Some(src.route),
         fork: Some(src.session_id),
         prompt: &prompt,
         timeout: handoff_doc::STEP_TIMEOUT,
@@ -155,7 +151,6 @@ fn write_doc(
     let job = Job {
         dir: src.dir,
         model: "opus",
-        route: Some(src.route),
         fork: None,
         prompt: &prompt,
         timeout: handoff_doc::STEP_TIMEOUT,
@@ -189,7 +184,7 @@ mod tests {
     const DOC: &str = r###"{"slug":"x","title_he":"כותרת","description_he":"d","body":"## Goal\ng"}"###;
 
     fn src<'a>(agent: Agent) -> Source<'a> {
-        Source { agent, dir: Path::new("/nonexistent"), session_id: "sid", route: "", existing: None }
+        Source { agent, dir: Path::new("/nonexistent"), session_id: "sid", existing: None }
     }
 
     /// Runs recorded as (agent, forked?, prompt starts with the fallback).
@@ -284,7 +279,7 @@ mod tests {
         let rollout = crate::agent_transcript::path(Agent::Codex, &dir, &sid, Path::new("/nonexistent"), 0)
             .expect("no rollout for that thread");
         let before = std::fs::read(&rollout).unwrap();
-        let s = Source { agent: Agent::Codex, dir: &dir, session_id: &sid, route: "", existing: None };
+        let s = Source { agent: Agent::Codex, dir: &dir, session_id: &sid, existing: None };
         let started = std::time::Instant::now();
         let draft = write_doc(&s, headless::run, || None, |r| panic!("fell back: {r}")).unwrap();
         eprintln!("{:?} — {} / {}\n{}", started.elapsed(), draft.title_he, draft.description_he, draft.body);

@@ -153,7 +153,7 @@ fn current_token() -> Option<String> {
 }
 
 /// A short fingerprint for logs — never the token itself.
-fn fingerprint(token: &str) -> String {
+pub fn fingerprint(token: &str) -> String {
     use sha2::{Digest, Sha256};
     let d = Sha256::digest(token.as_bytes());
     d.iter().take(5).map(|b| format!("{b:02x}")).collect()

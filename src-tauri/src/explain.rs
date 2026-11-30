@@ -123,7 +123,7 @@ fn delete_fork(agent: Agent, dir: &Path, fork: &str) {
             let _ = std::fs::remove_dir_all(path.with_extension(""));
         }
         Agent::Codex => {
-            let Ok(mut cmd) = headless::command(Agent::Codex, dir, None) else { return };
+            let Ok(mut cmd) = headless::command(Agent::Codex, dir) else { return };
             cmd.args(["delete", "--force", fork])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -249,7 +249,7 @@ fn run(
     prompt: String,
 ) -> Result<(), String> {
     cancel(handle, id);
-    let mut cmd: Command = headless::command(agent, &dir, Some(&crate::live_token::route(&dir, id)))?;
+    let mut cmd: Command = headless::command(agent, &dir)?;
     match agent {
         Agent::Claude => cmd
             .args([

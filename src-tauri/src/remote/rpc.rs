@@ -73,12 +73,7 @@ pub const ALLOWED: &[&str] = &[
     "system_replace_set",
     "system_replace_test",
     "live_token_get",
-    "live_token_set",
-    "live_token_add_token",
-    "live_token_rename_token",
-    "live_token_delete_token",
-    "live_token_assign",
-    "live_token_claudes",
+    "live_token_switch",
     "browse_dir",
     "checkpoint_stop",
     "checkpoint_progress",
@@ -286,16 +281,7 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
         "system_replace_set" => out(c::system_replace_set(arg(args, "settings")?)?),
         "system_replace_test" => out(c::system_replace_test(arg(args, "settings")?)?),
         "live_token_get" => out(c::live_token_get()),
-        "live_token_set" => {
-            out(c::live_token_set(arg(args, "tokenFile")?, arg(args, "refreshCommand")?)?)
-        }
-        "live_token_add_token" => out(c::live_token_add_token(arg(args, "name")?, arg(args, "token")?)?),
-        "live_token_rename_token" => {
-            out(c::live_token_rename_token(arg(args, "tokenId")?, arg(args, "name")?)?)
-        }
-        "live_token_delete_token" => out(c::live_token_delete_token(arg(args, "tokenId")?)?),
-        "live_token_assign" => out(c::live_token_assign(st(), h()?, id()?, arg(args, "tokenId")?)?),
-        "live_token_claudes" => out(c::live_token_claudes(st())),
+        "live_token_switch" => out(c::live_token_switch(arg(args, "id")?)?),
         "browse_dir" => out(c::browse_dir(arg(args, "path")?)?),
         // ⌘⇧Q on a remote tab: the remote desktop runs the panel, this host
         // stops its own claudes. It always ends in a restart nobody here will

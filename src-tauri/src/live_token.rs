@@ -1,28 +1,33 @@
 //! Live Token: switch the Claude account every Mulpex claude uses **without
 //! restarting any of them** (Mulpex ▸ Live Token…, docs/live-token.md).
 //!
-//! A `claude` reads `CLAUDE_CODE_OAUTH_TOKEN` once, at start. So when the token
-//! in the user's token file changes (an account switch on their token manager),
-//! every running claude keeps the old one until it is restarted. Off by default:
-//! with no token file configured, nothing here runs and no spawn changes.
+//! A `claude` reads `CLAUDE_CODE_OAUTH_TOKEN` once, at start. So Mulpex runs a
+//! small HTTP proxy (in the PTY daemon, `mulpex_ptyd::daemon::live_token`) and
+//! every claude it spawns gets `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>/<secret>`.
+//! The proxy puts the current token on each request's `Authorization` header,
+//! so the next request after a switch already uses the new account.
 //!
-//! When it is on, Mulpex runs a small HTTP proxy on `127.0.0.1` and every claude
-//! it spawns gets `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>/<secret>`. The
-//! proxy re-reads the token file (only when its mtime changes) and puts the
-//! current token on each request's `Authorization` header before forwarding to
-//! the real API. The next request after a switch already uses the new account.
+//! **The token comes from the user's Claude Token Manager** (tokens.dreamvps.com,
+//! since 2026-11-30). A machine its installer provisioned has
+//! `~/.claude-token-manager/curlcfg` (the machine's secret, as a curl header) and
+//! `~/.claude-token-manager/token` (the current token, which shells export). With
+//! `curlcfg` present the feature is on — there is no switch — and:
+//! - the proxy reads `token`, and Mulpex keeps it fresh itself (`REFRESH`, run by
+//!   the daemon every minute and on a 401/429): `GET /machine/token`, written by
+//!   rename. It used to run the installer's `refresh.sh`, which, when killed
+//!   mid-fetch by the 15 s timeout, left a `token.tmp.<pid>` behind — 12,600 of
+//!   them, each a whole token, on one machine. `REFRESH` traps that, and sweeps
+//!   strays of its own.
+//! - the dialog lists the account's Token Manager accounts (`GET
+//!   /machine/accounts`) and switches this machine (`POST /machine/account`).
+//!   Token Manager answers only for machines the user allowed to switch
+//!   (`maySwitchAccounts`, set in its dashboard): a machine secret can otherwise
+//!   fetch only its own token.
 //!
-//! **The proxy runs in the PTY daemon** (`mulpex_ptyd::daemon::live_token`), not
-//! here: a claude outlives an app restart, and so must the port it calls. This
-//! module owns the settings and pushes them, with the bits only the app can
-//! work out from the login environment, to the daemon (`push`).
-//!
-//! **Named tokens.** Beside the token file (the "default"), the user can paste
-//! more tokens with a name (`live-tokens.json`, 0600) and pin any claude to one
-//! (`live-token-claudes.json`). A claude names itself to the proxy through its
-//! base URL — `…/<secret>/c/<route>`, `route` = `<project key>-<id>` — so a pin
-//! changes on its next request, with no restart. Claudes spawned before routes
-//! existed send none and always get the default.
+//! **One account per machine.** Until 2026-11-30 the dialog also held pasted
+//! tokens and per-claude pins; the user dropped them for simplicity. The proxy
+//! still understands `/c/<route>` (a claude spawned back then sends it), but
+//! nothing is pinned, so every claude gets the machine's token.
 //!
 //! What was measured (claude 2.1.301, 2026-10-16; docs/verification-log.md):
 //! - `ANTHROPIC_UNIX_SOCKET` (the `claude ssh` path) does NOT work for this:
@@ -40,337 +45,271 @@
 //! - The base URL's path prefix is kept on every request, which is what lets the
 //!   `<secret>` prefix restrict the proxy to the claudes Mulpex spawned.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::claude_bin;
 
-/// The two settings, saved as `<mulpex home>/live-token.json`. Both paths are
-/// the machine's own (on a remote host's tab, the remote machine's).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Settings {
-    /// The file holding the current token. Empty = the feature is off.
-    #[serde(default)]
-    pub token_file: String,
-    /// Optional shell command that rewrites `token_file` (run every minute, and
-    /// at once on a 401 or 429).
-    #[serde(default)]
-    pub refresh_command: String,
+/// Where Token Manager's installer puts its files, under `$HOME`.
+const CTM_DIR: &str = ".claude-token-manager";
+/// The server when nothing on disk names one.
+const DEFAULT_SERVER: &str = "https://tokens.dreamvps.com";
+
+/// The refresh the daemon runs (`/bin/sh -c`, the login env), every minute and
+/// on a 401/429. `__SERVER__` is replaced by [`server`]. It never leaves a
+/// temp file behind: the trap removes its own on any exit but SIGKILL, and a
+/// stray older than a minute (a SIGKILLed run) is swept first.
+const REFRESH: &str = r#"D="$HOME/.claude-token-manager"
+[ -f "$D/curlcfg" ] || exit 0
+find "$D" -maxdepth 1 -name 'token.mulpex.*' -mmin +1 -exec rm -f {} + 2>/dev/null
+T="$D/token.mulpex.$$"
+trap 'rm -f "$T"' EXIT INT TERM HUP
+curl -fsS --max-time 10 -K "$D/curlcfg" -o "$T" '__SERVER__/machine/token' </dev/null 2>/dev/null \
+  && grep -q '^sk-ant-' "$T" 2>/dev/null \
+  && chmod 600 "$T" \
+  && mv -f "$T" "$D/token""#;
+
+fn ctm_dir() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(CTM_DIR)
 }
 
-impl Settings {
-    pub fn enabled(&self) -> bool {
-        !self.token_file.trim().is_empty()
-    }
+/// This machine has a Token Manager install: the feature is on.
+pub fn enabled() -> bool {
+    ctm_dir().join("curlcfg").is_file()
+}
 
-    fn normalized(self) -> Self {
-        Settings {
-            token_file: self.token_file.trim().to_string(),
-            refresh_command: self.refresh_command.trim().to_string(),
+fn token_file() -> PathBuf {
+    ctm_dir().join("token")
+}
+
+/// Token Manager's origin: its `server` file, else the URL the installer wrote
+/// into `refresh.sh`, else the default.
+fn server() -> String {
+    let dir = ctm_dir();
+    if let Ok(s) = std::fs::read_to_string(dir.join("server")) {
+        let s = s.trim().trim_end_matches('/');
+        if s.starts_with("https://") {
+            return s.to_string();
         }
     }
-}
-
-fn settings_path() -> PathBuf {
-    mulpex_core::mulpex_home().join("live-token.json")
-}
-
-static SETTINGS: RwLock<Option<Settings>> = RwLock::new(None);
-
-/// The current settings (read from disk once, then kept in memory).
-pub fn settings() -> Settings {
-    if let Some(s) = SETTINGS.read().unwrap().as_ref() {
-        return s.clone();
-    }
-    let s = std::fs::read_to_string(settings_path())
+    std::fs::read_to_string(dir.join("refresh.sh"))
         .ok()
-        .and_then(|t| serde_json::from_str::<Settings>(&t).ok())
-        .unwrap_or_default()
-        .normalized();
-    SETTINGS.write().unwrap().get_or_insert(s).clone()
+        .and_then(|t| server_in_script(&t))
+        .unwrap_or_else(|| DEFAULT_SERVER.to_string())
 }
 
-/// Save new settings and hand them to the daemon's proxy.
-pub fn set_settings(s: Settings) -> Result<(), String> {
-    let s = s.normalized();
-    let path = settings_path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    }
-    let text = serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
-    *SETTINGS.write().unwrap() = Some(s);
-    push()
+/// The `https://…` origin in front of `/machine/token` in an installer script.
+fn server_in_script(text: &str) -> Option<String> {
+    let end = text.find("/machine/token")?;
+    let start = text[..end].rfind("https://")?;
+    let s = &text[start..end];
+    (!s.contains(['\'', '"', ' ', '\n'])).then(|| s.to_string())
 }
 
-/// What the dialog shows: the settings plus whether the token file reads.
+/// The machine secret, from `curlcfg`'s `header = "Authorization: Bearer …"`.
+fn machine_secret() -> Option<String> {
+    let text = std::fs::read_to_string(ctm_dir().join("curlcfg")).ok()?;
+    secret_in_curlcfg(&text)
+}
+
+fn secret_in_curlcfg(text: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let rest = &l[l.find("Bearer ")? + "Bearer ".len()..];
+        let s = rest.trim().trim_end_matches('"').trim();
+        (!s.is_empty()).then(|| s.to_string())
+    })
+}
+
+/// One Token Manager account, as `/machine/accounts` lists it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Account {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default, rename = "expiresAt")]
+    pub expires_at: Option<u64>,
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+/// The account in use's limits, from the replies the proxy saw.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Usage {
+    /// 0–1 fractions, and when each window resets (unix seconds).
+    pub five_hour: Option<f64>,
+    pub seven_day: Option<f64>,
+    pub five_hour_reset: Option<u64>,
+    pub seven_day_reset: Option<u64>,
+}
+
+/// What the dialog shows.
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
-    #[serde(flatten)]
-    pub settings: Settings,
-    /// The proxy is listening (it stays up once started, even if turned off,
-    /// so claudes already pointed at it keep working).
+    /// `not-installed` (no Token Manager on this machine), `not-allowed` (it is
+    /// not allowed to switch accounts), `suspended`, `error`, or `ready`.
+    pub state: String,
+    /// The reason, for `error` (and a hint for the others).
+    pub message: Option<String>,
+    pub server: String,
+    pub accounts: Vec<Account>,
+    /// The account this machine is on.
+    pub current: Option<String>,
+    pub usage: Option<Usage>,
+    /// The proxy is listening.
     pub running: bool,
-    /// Why the token file cannot be used right now, if it can't.
-    pub token_problem: Option<String>,
-    /// The pasted tokens, without the token itself.
-    pub tokens: Vec<TokenInfo>,
-    /// The daemon's proxy knows which claude is calling. False for a daemon
-    /// from before routes (it keeps running until the next real quit).
-    pub routes: bool,
 }
 
-/// A pasted token, stored in `live-tokens.json` (0600).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredToken {
-    id: String,
-    name: String,
-    token: String,
-    #[serde(default)]
-    org: Option<String>,
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(8)))
+        .build()
+        .into()
 }
 
-/// What the frontend sees of a stored token: never the token, only its end.
-#[derive(Debug, Clone, Serialize)]
-pub struct TokenInfo {
-    pub id: String,
-    pub name: String,
-    pub tail: String,
-    pub org: Option<String>,
-}
-
-fn tokens_path() -> PathBuf {
-    mulpex_core::mulpex_home().join("live-tokens.json")
-}
-
-static TOKENS: RwLock<Option<Vec<StoredToken>>> = RwLock::new(None);
-
-fn tokens() -> Vec<StoredToken> {
-    if let Some(t) = TOKENS.read().unwrap().as_ref() {
-        return t.clone();
-    }
-    let t = std::fs::read_to_string(tokens_path())
+/// Why Token Manager refused, as the dialog's state.
+fn refusal(code: u16, body: &str) -> (String, String) {
+    let tag = serde_json::from_str::<Value>(body)
         .ok()
-        .and_then(|t| serde_json::from_str::<Vec<StoredToken>>(&t).ok())
+        .and_then(|v| v["error"].as_str().map(str::to_string))
         .unwrap_or_default();
-    TOKENS.write().unwrap().get_or_insert(t).clone()
+    match (code, tag.as_str()) {
+        (403, "not-allowed") => (
+            "not-allowed".into(),
+            "This machine isn't allowed to switch accounts. Turn it on for this machine in Token Manager.".into(),
+        ),
+        (403, "suspended") => ("suspended".into(), "This machine is suspended in Token Manager.".into()),
+        (401, _) => ("error".into(), "Token Manager doesn't recognise this machine (401). Re-install it from the dashboard.".into()),
+        (404, _) => ("error".into(), "Token Manager has no such endpoint or account (404) — is it updated?".into()),
+        _ => ("error".into(), format!("Token Manager answered {code}: {}", body.trim().chars().take(160).collect::<String>())),
+    }
 }
 
-fn save_tokens(t: Vec<StoredToken>) -> Result<(), String> {
-    let path = tokens_path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+fn not_ready(state: &str, message: String) -> Status {
+    Status {
+        state: state.into(),
+        message: Some(message),
+        server: server(),
+        accounts: Vec::new(),
+        current: None,
+        usage: None,
+        running: PROXY.lock().unwrap().is_some(),
     }
-    let text = serde_json::to_string_pretty(&t).map_err(|e| e.to_string())?;
-    crate::secrets::write_private(&path, &text)?;
-    *TOKENS.write().unwrap() = Some(t);
+}
+
+/// The dialog's state: the accounts, and the one in use with its limits.
+pub fn status() -> Status {
+    if !enabled() {
+        return not_ready(
+            "not-installed",
+            "This machine isn't connected to Token Manager. Provision it at tokens.dreamvps.com → Provision a machine.".into(),
+        );
+    }
+    let Some(secret) = machine_secret() else {
+        return not_ready("error", "~/.claude-token-manager/curlcfg has no machine secret.".into());
+    };
+    let url = format!("{}/machine/accounts", server());
+    let resp = agent().get(&url).header("Authorization", &format!("Bearer {secret}")).call();
+    let mut resp = match resp {
+        Ok(r) => r,
+        Err(e) => return not_ready("error", format!("Could not reach Token Manager: {e}")),
+    };
+    let code = resp.status().as_u16();
+    let body = resp.body_mut().read_to_string().unwrap_or_default();
+    if code != 200 {
+        let (state, msg) = refusal(code, &body);
+        return not_ready(&state, msg);
+    }
+    let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let accounts: Vec<Account> = serde_json::from_value(v["accounts"].clone()).unwrap_or_default();
+    Status {
+        state: "ready".into(),
+        message: None,
+        server: server(),
+        accounts,
+        current: v["current"].as_str().map(str::to_string),
+        usage: usage(),
+        running: PROXY.lock().unwrap().is_some(),
+    }
+}
+
+/// Move this machine to account `id`, then fetch its token at once, so the
+/// very next request of every claude uses it.
+pub fn switch(id: &str) -> Result<Status, String> {
+    let secret = machine_secret().ok_or("This machine isn't connected to Token Manager")?;
+    let url = format!("{}/machine/account", server());
+    let mut resp = agent()
+        .post(&url)
+        .header("Authorization", &format!("Bearer {secret}"))
+        .header("content-type", "application/json")
+        .send(json!({ "id": id }).to_string())
+        .map_err(|e| format!("Could not reach Token Manager: {e}"))?;
+    let code = resp.status().as_u16();
+    let body = resp.body_mut().read_to_string().unwrap_or_default();
+    if code != 200 {
+        return Err(refusal(code, &body).1);
+    }
+    refresh_now()?;
+    Ok(status())
+}
+
+/// Run [`REFRESH`] here and now, and check it produced a token.
+fn refresh_now() -> Result<(), String> {
+    let mut env = claude_bin::forwarded_env();
+    env.retain(|(k, _)| k != "PATH");
+    let out = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(refresh_command())
+        .env_clear()
+        .envs(env)
+        .env("PATH", claude_bin::merged_path())
+        .env("HOME", std::env::var_os("HOME").unwrap_or_default())
+        .output()
+        .map_err(|e| format!("refresh: {e}"))?;
+    let after = std::fs::read_to_string(token_file()).ok();
+    if after.as_deref().is_none_or(|t| !t.starts_with("sk-ant-")) {
+        return Err(format!(
+            "Switched, but fetching the new token failed{}",
+            if out.status.success() { "" } else { " (curl)" }
+        ));
+    }
     Ok(())
 }
 
-fn info(t: &StoredToken) -> TokenInfo {
-    let tail: String = t.token.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
-    TokenInfo { id: t.id.clone(), name: t.name.clone(), tail, org: t.org.clone() }
+fn refresh_command() -> String {
+    REFRESH.replace("__SERVER__", &server())
 }
 
-/// Which claude is pinned to which token, and which claudes were spawned with
-/// a route at all (`live-token-claudes.json`). Keyed by route, which outlives
-/// an app restart and a ⌘⇧R; ⌘W forgets it (`forget`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-struct Claudes {
-    #[serde(default)]
-    assign: BTreeMap<String, String>,
-    #[serde(default)]
-    routed: BTreeSet<String>,
-}
-
-fn claudes_path() -> PathBuf {
-    mulpex_core::mulpex_home().join("live-token-claudes.json")
-}
-
-static CLAUDES: Mutex<Option<Claudes>> = Mutex::new(None);
-
-/// Read-modify-write the claudes file. Writes only when `f` changed something.
-fn with_claudes<R>(f: impl FnOnce(&mut Claudes) -> R) -> R {
-    let mut g = CLAUDES.lock().unwrap();
-    let c = g.get_or_insert_with(|| {
-        std::fs::read_to_string(claudes_path())
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
-    });
-    let before = c.clone();
-    let r = f(c);
-    if *c != before {
-        let path = claudes_path();
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(text) = serde_json::to_string_pretty(c) {
-            if let Err(e) = std::fs::write(&path, text) {
-                eprintln!("[mulpex] live token: write {}: {e}", path.display());
-            }
-        }
+/// The machine token's limits, if the proxy has seen a reply with them FOR
+/// THE TOKEN IN THE FILE NOW (right after a switch it hasn't, until the first
+/// request).
+fn usage() -> Option<Usage> {
+    let token = mulpex_ptyd::daemon::live_token::read_token_file(&token_file()).ok()?;
+    let stats = daemon_stats();
+    let d = &stats["tokens"]["default"];
+    if d["fp"].as_str()? != mulpex_ptyd::daemon::live_token::fingerprint(&token) {
+        return None;
     }
-    r
-}
-
-/// The route `claude#id` of the project in `dir` names itself by.
-pub fn route(dir: &Path, id: usize) -> String {
-    let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    format!("{}-{id}", crate::ptyd::project_key(&canon))
-}
-
-/// Add a pasted token. Checked against the API first (a free `count_tokens`):
-/// a token the API refuses is not stored.
-pub fn add_token(name: &str, token: &str) -> Result<(), String> {
-    let name = name.trim();
-    let token = token.trim();
-    if name.is_empty() {
-        return Err("Give the token a name".into());
-    }
-    if !token.starts_with("sk-ant-") {
-        return Err("A Claude token starts with sk-ant-".into());
-    }
-    let mut all = tokens();
-    if all.iter().any(|t| t.token == token) {
-        return Err("This token is already in the list".into());
-    }
-    let org = probe(token)?;
-    let mut raw = [0u8; 6];
-    {
-        use std::io::Read;
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut raw))
-            .map_err(|e| format!("/dev/urandom: {e}"))?;
-    }
-    let id: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    all.push(StoredToken { id, name: name.to_string(), token: token.to_string(), org });
-    save_tokens(all)?;
-    push()
-}
-
-pub fn rename_token(id: &str, name: &str) -> Result<(), String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("Give the token a name".into());
-    }
-    let mut all = tokens();
-    let t = all.iter_mut().find(|t| t.id == id).ok_or("No such token")?;
-    t.name = name.to_string();
-    save_tokens(all)
-}
-
-/// Delete a pasted token. Claudes pinned to it go back to the default.
-pub fn delete_token(id: &str) -> Result<(), String> {
-    let mut all = tokens();
-    all.retain(|t| t.id != id);
-    save_tokens(all)?;
-    with_claudes(|c| c.assign.retain(|_, t| t != id));
-    push()
-}
-
-/// Pin `route`'s claude to token `id`, or (None) back to the default.
-pub fn assign(route: &str, id: Option<&str>) -> Result<(), String> {
-    if let Some(id) = id {
-        if !tokens().iter().any(|t| t.id == id) {
-            return Err("No such token".into());
-        }
-    }
-    with_claudes(|c| match id {
-        Some(id) => c.assign.insert(route.to_string(), id.to_string()),
-        None => c.assign.remove(route),
-    });
-    push()
-}
-
-/// The token `route`'s claude is pinned to, if any.
-pub fn assigned(route: &str) -> Option<String> {
-    with_claudes(|c| c.assign.get(route).cloned())
-}
-
-/// Whether `route`'s claude was spawned with a route (else it is a claude
-/// from before, which always gets the default until a ⌘⇧R).
-pub fn routed(route: &str) -> bool {
-    with_claudes(|c| c.routed.contains(route))
-}
-
-/// ⌘W / `hub_close`: the instance is gone for good, so a later claude with the
-/// same number starts on the default. Writes nothing when there was nothing.
-pub fn forget(route: &str) {
-    let changed = with_claudes(|c| c.assign.remove(route).is_some() | c.routed.remove(route));
-    if changed {
-        let _ = push();
-    }
-}
-
-/// Check a token with a free `count_tokens` call. Returns the account's
-/// organization id (a reply header), which tells two tokens of one account
-/// apart from two accounts. The profile endpoint would give a name, but a
-/// `claude setup-token` token lacks its `user:profile` scope (measured).
-fn probe(token: &str) -> Result<Option<String>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(20)))
-        .build()
-        .into();
-    let body = r#"{"model":"claude-haiku-5-5","messages":[{"role":"user","content":"hi"}]}"#;
-    let resp = agent
-        .post(&format!("{}/v1/messages/count_tokens", upstream_base()))
-        .header("Authorization", &format!("Bearer {token}"))
-        .header("anthropic-beta", "oauth-2025-04-20")
-        .header("anthropic-version", "2023-06-01")
-        .header("content-type", "application/json")
-        .send(body)
-        .map_err(|e| format!("Could not reach the API: {e}"))?;
-    let org = resp
-        .headers()
-        .get("anthropic-organization-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    match resp.status().as_u16() {
-        401 | 403 => Err(format!("The API refused this token ({})", resp.status().as_u16())),
-        _ => Ok(org),
-    }
-}
-
-pub fn status() -> Status {
-    let settings = settings();
-    let token_problem = if settings.enabled() {
-        match mulpex_ptyd::daemon::live_token::read_token_file(&expand(&settings.token_file)) {
-            Ok(_) => None,
-            Err(e) => Some(e),
-        }
-    } else {
-        None
+    let l = &d["limits"];
+    let f = |k: &str| l[k].as_str().and_then(|v| v.parse::<f64>().ok());
+    let n = |k: &str| l[k].as_str().and_then(|v| v.parse::<u64>().ok());
+    let u = Usage {
+        five_hour: f("5h-utilization"),
+        seven_day: f("7d-utilization"),
+        five_hour_reset: n("5h-reset"),
+        seven_day_reset: n("7d-reset"),
     };
-    Status {
-        settings,
-        running: PROXY.lock().unwrap().is_some(),
-        token_problem,
-        tokens: tokens().iter().map(info).collect(),
-        routes: ROUTES.load(Ordering::Relaxed),
-    }
-}
-
-/// `~/x` → `$HOME/x`. Anything else is used as written.
-fn expand(path: &str) -> PathBuf {
-    match path.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join(rest))
-            .unwrap_or_else(|| PathBuf::from(path)),
-        None => PathBuf::from(path),
-    }
+    (u.five_hour.is_some() || u.seven_day.is_some()).then_some(u)
 }
 
 /// Where the daemon's proxy listens, once it has started.
 static PROXY: Mutex<Option<(u16, String)>> = Mutex::new(None);
-/// The daemon's proxy understands `/c/<route>` (said in its `configure` reply).
-static ROUTES: AtomicBool = AtomicBool::new(false);
 
 /// The API the claude would have used without us: the user's own
 /// `ANTHROPIC_BASE_URL` if their environment sets one, else the real API.
@@ -387,75 +326,46 @@ fn upstream_base() -> String {
 
 /// Hand the daemon the effective config, and learn where its proxy listens.
 /// Called at startup (before any project restores, so restored claudes are
-/// spawned pointing at it) and on every settings change.
+/// spawned pointing at it). No pasted tokens, no pins: one account per machine.
 pub fn push() -> Result<(), String> {
-    let s = settings();
+    let on = enabled();
     let mut refresh_env = claude_bin::forwarded_env();
     refresh_env.retain(|(k, _)| k != "PATH");
     refresh_env.push(("PATH".to_string(), claude_bin::merged_path().to_string()));
     let config = json!({
-        "token_file": s.token_file,
-        "refresh_command": s.refresh_command,
+        "token_file": if on { token_file().display().to_string() } else { String::new() },
+        "refresh_command": if on { refresh_command() } else { String::new() },
         "upstream": upstream_base(),
         "refresh_env": refresh_env,
-        "tokens": tokens().iter().map(|t| json!({"id": t.id, "token": t.token})).collect::<Vec<_>>(),
-        "assign": with_claudes(|c| c.assign.clone()),
+        "tokens": [],
+        "assign": {},
     });
     let r: Value = crate::ptyd::configure_live_token(config)?;
     if let (Some(port), Some(secret)) = (r["port"].as_u64(), r["secret"].as_str()) {
         *PROXY.lock().unwrap() = Some((port as u16, secret.to_string()));
     }
-    ROUTES.store(r["routes"].as_bool() == Some(true), Ordering::Relaxed);
     Ok(())
 }
 
-/// What the daemon's proxy has seen (`routes`, `tokens`), or an empty object
-/// from a daemon that predates it.
-pub fn daemon_stats() -> Value {
+/// What the daemon's proxy has seen, or an empty object from a daemon that
+/// predates it.
+fn daemon_stats() -> Value {
     crate::ptyd::live_token_stats().unwrap_or_else(|_| json!({}))
 }
 
-/// The env a spawned claude gets on top of its usual one, or `None` when the
-/// feature is off (then nothing about the spawn changes). `route` names the
-/// claude to the proxy (see `route`); `None` gets the default token. A daemon
-/// from before routes would forward `/c/…` upstream, so then it is left off.
-pub fn spawn_env(route: Option<&str>) -> Option<Vec<(String, String)>> {
-    if !settings().enabled() {
+/// The env a spawned claude gets on top of its usual one, or `None` when this
+/// machine has no Token Manager (then nothing about the spawn changes).
+pub fn spawn_env() -> Option<Vec<(String, String)>> {
+    if !enabled() {
         return None;
     }
     let (port, secret) = PROXY.lock().unwrap().clone()?;
-    let path = match route {
-        Some(r) if ROUTES.load(Ordering::Relaxed) => format!("{secret}/c/{r}"),
-        _ => secret,
-    };
-    let mut env = vec![(
-        "ANTHROPIC_BASE_URL".to_string(),
-        format!("http://127.0.0.1:{port}/{path}"),
-    )];
+    let mut env = vec![("ANTHROPIC_BASE_URL".to_string(), format!("http://127.0.0.1:{port}/{secret}"))];
     // Keep ToolSearch as it is against the real API, unless the user chose.
     if !claude_bin::forwarded_env().iter().any(|(k, _)| k == "ENABLE_TOOL_SEARCH") {
         env.push(("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()));
     }
     Some(env)
-}
-
-/// `spawn_env` for an interactive claude, which also records whether it got a
-/// route — the dialog marks the ones that did not as "restart to control".
-pub fn claude_spawn_env(route: &str) -> Option<Vec<(String, String)>> {
-    let env = spawn_env(Some(route));
-    let with_route = env
-        .as_ref()
-        .is_some_and(|e| e.iter().any(|(k, v)| k == "ANTHROPIC_BASE_URL" && v.contains("/c/")));
-    // Only a change is written, and a claude spawned with the feature off is
-    // left alone when it was never recorded (tests spawn plenty of those).
-    with_claudes(|c| {
-        if with_route {
-            c.routed.insert(route.to_string());
-        } else {
-            c.routed.remove(route);
-        }
-    });
-    env
 }
 
 /// Push the config to the daemon. Called from `setup()` before any project
@@ -472,7 +382,6 @@ pub fn init() {
 /// nothing listens on — which is what every request got before: ECONNREFUSED.
 pub fn reconnect() {
     *PROXY.lock().unwrap() = None;
-    ROUTES.store(false, Ordering::Relaxed);
     init();
 }
 
@@ -481,29 +390,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn off_unless_a_token_file_is_set() {
-        assert!(!Settings::default().enabled());
-        assert!(!Settings { token_file: "  ".into(), refresh_command: "x".into() }.enabled());
-        assert!(Settings { token_file: "~/t".into(), ..Default::default() }.enabled());
+    fn the_server_comes_from_the_installer_script() {
+        let script = "if curl -fsS --max-time 10 -K \"$D/curlcfg\" \\\n -o \"$TMP\" 'https://tokens.example.com/machine/token' </dev/null";
+        assert_eq!(server_in_script(script).as_deref(), Some("https://tokens.example.com"));
+        assert_eq!(server_in_script("no url here"), None);
+        assert_eq!(server_in_script("'https://a b/machine/token'"), None);
     }
 
     #[test]
-    fn a_route_is_project_key_and_id() {
-        let r = route(Path::new("/nonexistent/proj"), 7);
-        assert_eq!(r, format!("{}-7", crate::ptyd::project_key(Path::new("/nonexistent/proj"))));
+    fn the_secret_comes_from_curlcfg_and_is_never_guessed() {
+        assert_eq!(secret_in_curlcfg("header = \"Authorization: Bearer abc123\"\n").as_deref(), Some("abc123"));
+        assert_eq!(secret_in_curlcfg("header = \"X: y\"\n"), None);
+        assert_eq!(secret_in_curlcfg("header = \"Authorization: Bearer \"\n"), None);
     }
 
     #[test]
-    fn claudes_file_parses_missing_fields_as_empty() {
-        let c: Claudes = serde_json::from_str("{}").unwrap();
-        assert_eq!(c, Claudes::default());
+    fn the_refresh_names_the_server_and_cleans_up_after_itself() {
+        let c = REFRESH.replace("__SERVER__", "https://t.example");
+        assert!(c.contains("'https://t.example/machine/token'"));
+        assert!(c.contains("trap 'rm -f \"$T\"' EXIT"));
+        assert!(c.contains("-name 'token.mulpex.*' -mmin +1"));
+        assert!(c.contains("mv -f \"$T\" \"$D/token\""));
     }
 
     #[test]
-    fn settings_parse_missing_fields_as_empty() {
-        let s: Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(s, Settings::default());
-        let s: Settings = serde_json::from_str(r#"{"token_file":" ~/t "}"#).unwrap();
-        assert_eq!(s.normalized().token_file, "~/t");
+    fn refusals_read_as_states() {
+        assert_eq!(refusal(403, r#"{"error":"not-allowed"}"#).0, "not-allowed");
+        assert_eq!(refusal(403, r#"{"error":"suspended"}"#).0, "suspended");
+        assert_eq!(refusal(401, "unauthorized\n").0, "error");
+        assert_eq!(refusal(500, "boom").0, "error");
     }
 }

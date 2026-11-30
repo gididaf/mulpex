@@ -96,19 +96,16 @@ pub(crate) fn existing_save(uuid: &str) -> Option<PathBuf> {
     save_for_uuid(&read_links(&links_file()), uuid)
 }
 
-/// One read-only headless `claude -p`; `model` and
-/// `timeout` are the caller's — the runbook sorter uses Sonnet. `route` is the
-/// Live Token route of the claude it works for (`None`: the default token).
+/// One read-only headless `claude -p`; `model` and `timeout` are the caller's.
 #[allow(dead_code)] // the Claude-only entry point; callers now pick an agent
 pub(crate) fn run_claude(
     dir: &Path,
     model: &str,
-    route: Option<&str>,
     fork: Option<&str>,
     prompt: &str,
     timeout: Duration,
 ) -> Result<String, String> {
-    headless::run(Agent::Claude, &Job { dir, model, route, fork, prompt, timeout })
+    headless::run(Agent::Claude, &Job { dir, model, fork, prompt, timeout })
 }
 
 /// Why a headless `claude -p` step died, for the error the user sees.

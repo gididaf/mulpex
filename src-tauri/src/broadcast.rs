@@ -405,7 +405,7 @@ fn take_if_ours(req_id: &str) -> bool {
 pub fn summarize(app: AppHandle, req_id: String, prompt: String) -> Result<(), String> {
     cancel_summary();
     let agent = headless::preferred_agent();
-    let mut cmd = headless::command(agent, &std::env::temp_dir(), None)?;
+    let mut cmd = headless::command(agent, &std::env::temp_dir())?;
     match agent {
         Agent::Claude => cmd.args([
             "-p",

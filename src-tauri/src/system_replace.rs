@@ -133,7 +133,7 @@ pub fn test(s: &Settings) -> Result<TestResult, String> {
     }
     let bin = crate::headless::binary(Agent::Claude)?;
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let mut cmd = crate::headless::command(Agent::Claude, &home, None)?;
+    let mut cmd = crate::headless::command(Agent::Claude, &home)?;
     cmd.args(&args).args(TEST_SUBCOMMAND);
     let command = format!(
         "{} --replace … ×{} {}",

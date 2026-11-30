@@ -1,91 +1,76 @@
 # Live Token — switch accounts without restarting claudes
 
-Mulpex ▸ Live Token… (`src-tauri/src/live_token.rs`, `LiveTokenDialog.svelte`).
+Mulpex ▸ Live Token… (`src-tauri/src/live_token.rs`, `LiveTokenDialog.svelte`) — the account every claude on this machine uses, from the user's Claude Token Manager.
 
 ## The problem
 
-A `claude` reads `CLAUDE_CODE_OAUTH_TOKEN` once, when it starts. Someone who switches Claude accounts
-by rewriting a token file (the user's token manager at tokens.dreamvps.com writes
-`~/.claude-token-manager/token`, and `.zshrc` exports it) had to ⌘⇧R every claude afterwards. The fix
-must not depend on Claude Code internals, because Claude Code updates constantly.
+A `claude` reads `CLAUDE_CODE_OAUTH_TOKEN` once, when it starts. The user switches Claude accounts
+with their Claude Token Manager (tokens.dreamvps.com), which rewrites
+`~/.claude-token-manager/token`; `.zshrc`/`.bashrc` export it. Without Live Token every claude
+had to be ⌘⇧R'd afterwards. The fix must not depend on Claude Code internals, because Claude Code
+updates constantly.
 
-## How it works
+## How it works (since 2026-11-30: Token Manager, one account per machine)
 
-- **Off by default.** `<mulpex home>/live-token.json` holds `token_file` and `refresh_command`. An
-  empty `token_file` means off. When it is off, no proxy starts and no spawn changes at all.
-- **The proxy runs in the PTY daemon** (`crates/mulpex-ptyd/src/daemon/live_token.rs`), not in
-  the app, since 2026-10-19: claudes now outlive an app restart (docs/ptyd.md), and the port they
-  call has to be served while the app is down. The app keeps the settings and the dialog and pushes
-  the effective config (`live_token::push`: token file, refresh command, the upstream base URL and
-  the refresh command's environment — the two things only the app can read from the login
-  environment) on every connect and every change; the reply says where the proxy listens.
-- **When it is on**, Mulpex runs an HTTP proxy on `127.0.0.1:<random port>`. Every claude it spawns
-  gets two env vars:
-  - `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>/<secret>` (plus `/c/<route>` when the daemon
-    supports per-claude pins — see below);
+- **On wherever Token Manager is installed.** A machine its installer provisioned has
+  `~/.claude-token-manager/curlcfg` (the machine's secret as a curl `header = "Authorization:
+  Bearer …"` line) and `~/.claude-token-manager/token`. With `curlcfg` there the feature is on —
+  there is no switch; without it nothing about a spawn changes and the dialog says how to
+  provision the machine.
+- **The dialog (Mulpex ▸ Live Token…) lists this machine's Token Manager accounts** (`GET
+  /machine/accounts`, Bearer = the machine secret) and marks the one in use. A click runs `POST
+  /machine/account {id}`: Token Manager moves this machine to that account (as its dashboard
+  does), Mulpex fetches the token at once, and every claude uses it from its next request. New
+  terminals get it too, since the token file is what shells export. The row in use shows the
+  5h / 7d limits from the proxy's last reply for **that** token (the daemon's `fp` must match the
+  file's token, so stale bars never show after a switch).
+- **Token Manager answers those two only for machines the user allowed** (`maySwitchAccounts`, a
+  checkbox in its dashboard, off by default): a machine secret could otherwise reach every
+  account's token. The dialog shows `not-allowed` / `suspended` / errors as Token Manager returns
+  them. The server origin comes from `~/.claude-token-manager/server`, else the URL in the
+  installer's `refresh.sh`, else `https://tokens.dreamvps.com`.
+- **The proxy runs in the PTY daemon** (`crates/mulpex-ptyd/src/daemon/live_token.rs`), since
+  2026-10-19: claudes outlive an app restart (docs/ptyd.md), and the port they call has to be
+  served while the app is down. The app pushes the config (`live_token::push`: the token file, the
+  refresh command, the upstream base URL and the login environment) on every connect; the reply
+  says where the proxy listens. The daemon's own behaviour did not change for Token Manager.
+- **Every claude Mulpex spawns** (interactive, and the hidden `-p` runs: ⌘⌥S, ⌘⇧E, Ask All) gets
+  - `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>/<secret>`;
   - `ENABLE_TOOL_SEARCH=true`, unless the user's own env already sets it.
-
-  Both are documented Claude Code env vars. This covers interactive claudes (`pty.rs`) and the
-  hidden `claude -p` runs (`headless.rs` — the ⌘⌥S handoff — `explain.rs` and `broadcast.rs`).
 - **On each request**, the proxy reads the token file again, but only when its mtime or size has
   changed. It replaces `Authorization: Bearer …` with that token and forwards the request to the real
   API: the user's own `ANTHROPIC_BASE_URL` if they set one, else `api.anthropic.com`. The response
   streams back unchanged. The proxy never decompresses, so `content-length` and `content-encoding`
   stay correct.
   - A request with no `Authorization` header (an API-key user) passes through untouched.
-  - A file that is missing, empty or not `sk-ant-…` keeps the last good token. A refresher's `mv`
-    can briefly leave no file.
-- **Refresh.** `refresh_command` runs via `/bin/sh -c` with the login env:
-  - every 60 s;
-  - at once when the upstream returns 401 or 429. If the token then differs, the request is retried
-    **once** with the new one, so the claude never sees the error.
-
-  Concurrent failures share one run (5 s debounce, a mutex held while it runs). Each run has a 15 s
-  timeout.
+  - A file that is missing, empty or not `sk-ant-…` keeps the last good token.
+- **Refresh: Mulpex's own command, not the installer's `refresh.sh`** (`live_token::REFRESH`, run by
+  the daemon via `/bin/sh -c` with the login env every 60 s and at once on a 401/429, 15 s timeout;
+  a 401/429 is retried **once** with a token that changed). It curls `GET /machine/token` with
+  `curlcfg` into `token.mulpex.<pid>` and renames it over `token`.
+  **Why not `refresh.sh`:** killed mid-fetch by the timeout, it skips its final `rm -f "$TMP"`. Over
+  three weeks of running every minute that left **12,619 `token.tmp.<pid>` files, each a whole
+  token**, in one machine's `~/.claude-token-manager/` (2026-11-30). `REFRESH` traps its own temp
+  file and sweeps `token.mulpex.*` strays older than a minute (a SIGKILL skips the trap).
 - **The `<secret>` path prefix.** Requests without it get a 403. This keeps any other local process
   from using the proxy to borrow the account. Claude Code keeps a base URL's path on every request
   (measured).
 - **The proxy binds before any project restores** (`lib.rs` `setup` → `live_token::init`), so
-  restored claudes already point at it. Once started it stays up for the life of the PTY daemon (which outlives an app restart), even if
-  the feature is turned off, so claudes already pointed at it keep working.
-- **Remote Hosts.** `live_token_get` and `live_token_set` are host-scoped. They are in
-  `remote/rpc.rs` `ALLOWED`, and `ipc.ts` passes `host`. The dialog opened on a remote host's tab
-  edits **that** machine's settings, and the paths in it are that machine's paths. Each Mulpex runs
-  its own proxy for its own claudes.
+  restored claudes already point at it. Once started it stays up for the life of the PTY daemon.
+- **Remote Hosts.** `live_token_get` and `live_token_switch` are host-scoped (`remote/rpc.rs`
+  `ALLOWED`, `ipc.ts` passes `host`): the dialog on a remote host's tab shows and switches **that**
+  machine's account. Each Mulpex runs its own proxy for its own claudes.
 
-## Named tokens and per-claude pins (2026-10-19)
+## Removed on 2026-11-30: settings, pasted tokens, per-claude pins
 
-- **The default** is the token file + refresh command, exactly as above. **Named tokens** are pasted
-  `sk-ant-…` tokens with a name the user types, kept in `<mulpex home>/live-tokens.json` (0600,
-  `secrets::write_private`). The frontend only ever sees the name, the last 4 characters and the org id.
-- **Adding one** runs a free `POST /v1/messages/count_tokens` with it: a 401/403 refuses it, and the
-  reply's `anthropic-organization-id` is stored (so two tokens of one account look alike). No
-  account name is available: these tokens lack the `user:profile` scope (measured).
-- **Which claude is calling.** A claude's base URL is `…/<secret>/c/<route>`, with
-  `route = <project_key>-<instance id>` (`live_token::route`) — stable across app restarts,
-  adoption and `--resume`. The daemon strips it (`split_route`) before forwarding.
-- **Pins** live in `<mulpex home>/live-token-claudes.json` (`assign`: route → token id) and are
-  pushed to the daemon with the config. The daemon reads them on every request, so a pin changes the
-  claude's **next request**, no restart. A pin to a deleted token falls back to the default.
-  `Core::close` (⌘W, `hub_close`) forgets the route, so a reused number starts on the default.
-- **A pinned token's 401/429 goes back to the claude unchanged.** Only the default is refreshed
-  and retried.
-- **Hidden runs** carry their claude's route (⌘⌥S forks, ⌘⇧E); Ask All uses the default.
-- **Stats.** The proxy records, per route, the last request's token and status, and per token the
-  org id, its last status and every `anthropic-ratelimit-unified-*` header (`5h-utilization`,
-  `7d-utilization` are 0–1 fractions; `*-reset` unix seconds). The `live_token_stats` daemon op
-  returns them; `live_token_claudes` joins them with each project's live claudes for the dialog,
-  which polls every 2 s.
-- **`routed`.** `live-token-claudes.json` also lists the routes a claude was spawned with. A claude
-  started before (or against an old daemon) is shown as "restart once (⌘⇧R) to control".
-- **Old daemon.** The `configure` reply carries `routes: true`. A daemon from before has none, and
-  then claudes get the plain `/<secret>` URL (it would forward `/c/…` upstream as a path). The
-  wire change is additive, so `PROTO` was not bumped: per-claude pins start on a user's machine after
-  their next real quit, when the new daemon starts. The dialog says so.
-- **UI.** The dialog: Default (file + refresh), Tokens (rename by clicking the name, ✕ asks and
-  lists who moves to Default, Add), Claudes (a picker per claude). The sidebar row's right-click has
-  a **Token ›** submenu while Live Token is on (`App.svelte::tokenMenu`, which gives up after 400 ms
-  so a slow remote host never delays the menu).
+The dialog used to take a token-file path and a refresh command (`live-token.json`, empty = off),
+named pasted tokens (`live-tokens.json`, checked with a free `count_tokens`), and pins of single
+claudes to a pasted token (`live-token-claudes.json`, a claude naming itself through
+`…/<secret>/c/<route>`, a row's **Token ›** submenu). The user dropped all of it for one account per
+machine, chosen in the popup. Those files are no longer read. The daemon still accepts
+`/c/<route>` (a claude spawned back then sends it) and `tokens` / `assign` in its config (now
+always empty), so an older daemon and an older claude keep working; per-route stats remain in the
+daemon, unread.
 
 ## Why it's built this way (measured on claude 2.1.301, 2026-10-16)
 
@@ -127,8 +112,8 @@ longer start at all (docs/sessions.md, "One Mulpex per home").
 
 ## Limits
 
-- A claude started while the feature was off has no proxy env. Restart it once with ⌘⇧R. The dialog
-  says so.
+- A claude started on a machine without Token Manager (or before this feature) has no proxy env.
+  Restart it once with ⌘⇧R. The dialog says so.
 - 401 and 429 trigger the retry; any other status is passed through untouched.
-- Only one account was available to test with. Swaps were measured as good → invalid → good, not
-  account A → account B; pins were measured with the same token pasted as a second one.
+- Only one account was available to test the proxy with in 2026-10: swaps were measured as good →
+  invalid → good, not account A → account B.

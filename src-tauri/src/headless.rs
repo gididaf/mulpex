@@ -30,13 +30,12 @@ use mulpex_core::agent::Agent;
 use crate::claude_bin;
 use crate::handoff_doc::{failure_reason, first_chars, result_text};
 
-/// What one headless run is asked to do. `model` and `route` are Claude's
-/// (a model alias, and the Live Token route of the claude it works for);
-/// codex takes its model from its own config and has no Live Token.
+/// What one headless run is asked to do. `model` is Claude's (an alias); codex
+/// takes its model from its own config. A claude run gets the machine's Live
+/// Token, like every claude.
 pub struct Job<'a> {
     pub dir: &'a Path,
     pub model: &'a str,
-    pub route: Option<&'a str>,
     /// Fork this conversation (claude uuid / codex thread id) as a throwaway.
     pub fork: Option<&'a str>,
     pub prompt: &'a str,
@@ -64,9 +63,9 @@ pub fn binary(agent: Agent) -> Result<&'static PathBuf, String> {
 
 /// A child of `agent` in `dir` with the scrubbed login env: no `MULPEX_*`, no
 /// `CLAUDE_CODE_CHILD_SESSION` (`forwarded_env`), none of the markers codex
-/// sets in commands it runs, and — for claude — the Live Token of `route`.
+/// sets in commands it runs, and — for claude — the machine's Live Token.
 /// Args, stdio and the spawn are the caller's.
-pub fn command(agent: Agent, dir: &Path, route: Option<&str>) -> Result<Command, String> {
+pub fn command(agent: Agent, dir: &Path) -> Result<Command, String> {
     let mut cmd = Command::new(binary(agent)?);
     cmd.env_clear()
         .envs(claude_bin::forwarded_env().into_iter().filter(|(k, _)| match agent {
@@ -75,7 +74,7 @@ pub fn command(agent: Agent, dir: &Path, route: Option<&str>) -> Result<Command,
         }))
         .env("PATH", claude_bin::merged_path());
     if agent == Agent::Claude {
-        cmd.envs(crate::live_token::spawn_env(route).unwrap_or_default());
+        cmd.envs(crate::live_token::spawn_env().unwrap_or_default());
     }
     cmd.current_dir(dir);
     Ok(cmd)
@@ -128,7 +127,7 @@ fn claude_args<'a>(model: &'a str, fork: Option<&'a str>) -> Vec<&'a str> {
 
 fn run_claude(job: &Job) -> Result<String, String> {
     let args = claude_args(job.model, job.fork);
-    let mut cmd = command(Agent::Claude, job.dir, job.route)?;
+    let mut cmd = command(Agent::Claude, job.dir)?;
     cmd.args(&args);
     let (status, out, err) = run_child(cmd, job.prompt, job.timeout)?;
     if !status.success() {
@@ -151,7 +150,7 @@ fn run_codex(job: &Job) -> Result<String, String> {
     }
     args.extend(codex_exec_opts(true));
     args.extend(["-o", &out_arg, "-"]);
-    let mut cmd = command(Agent::Codex, job.dir, None)?;
+    let mut cmd = command(Agent::Codex, job.dir)?;
     cmd.args(&args);
     let ran = run_child(cmd, job.prompt, job.timeout);
     let answer = std::fs::read_to_string(&out_file).unwrap_or_default();
