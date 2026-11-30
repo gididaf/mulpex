@@ -92,7 +92,9 @@ fn server() -> String {
     let dir = ctm_dir();
     if let Ok(s) = std::fs::read_to_string(dir.join("server")) {
         let s = s.trim().trim_end_matches('/');
-        if s.starts_with("https://") {
+        // HTTPS, or plain HTTP on loopback only (a local test instance): the
+        // machine secret travels in the header.
+        if s.starts_with("https://") || s.starts_with("http://127.0.0.1:") || s.starts_with("http://localhost:") {
             return s.to_string();
         }
     }
@@ -186,7 +188,13 @@ fn refusal(code: u16, body: &str) -> (String, String) {
         ),
         (403, "suspended") => ("suspended".into(), "This machine is suspended in Token Manager.".into()),
         (401, _) => ("error".into(), "Token Manager doesn't recognise this machine (401). Re-install it from the dashboard.".into()),
-        (404, _) => ("error".into(), "Token Manager has no such endpoint or account (404) — is it updated?".into()),
+        (404, "unknown-account") => ("error".into(), "That account is gone or no longer works — pick another.".into()),
+        (404, _) => ("error".into(), "Token Manager has no such endpoint (404) — it may not be updated yet.".into()),
+        (400, "no-claude-binding") => (
+            "error".into(),
+            "This machine has no Claude account in Token Manager (Codex only). Re-install it with Claude.".into(),
+        ),
+        (400, "codex-account") => ("error".into(), "That is a Codex login, not a Claude account.".into()),
         _ => ("error".into(), format!("Token Manager answered {code}: {}", body.trim().chars().take(160).collect::<String>())),
     }
 }
@@ -418,6 +426,9 @@ mod tests {
         assert_eq!(refusal(403, r#"{"error":"not-allowed"}"#).0, "not-allowed");
         assert_eq!(refusal(403, r#"{"error":"suspended"}"#).0, "suspended");
         assert_eq!(refusal(401, "unauthorized\n").0, "error");
+        assert!(refusal(404, r#"{"error":"unknown-account"}"#).1.contains("gone"));
+        assert!(refusal(404, "Not Found").1.contains("endpoint"));
+        assert!(refusal(400, r#"{"error":"no-claude-binding"}"#).1.contains("Codex only"));
         assert_eq!(refusal(500, "boom").0, "error");
     }
 }

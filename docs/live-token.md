@@ -27,8 +27,13 @@ updates constantly.
 - **Token Manager answers those two only for machines the user allowed** (`maySwitchAccounts`, a
   checkbox in its dashboard, off by default): a machine secret could otherwise reach every
   account's token. The dialog shows `not-allowed` / `suspended` / errors as Token Manager returns
-  them. The server origin comes from `~/.claude-token-manager/server`, else the URL in the
+  them. The server origin comes from `~/.claude-token-manager/server` (written by installers since
+  2026-11-30; `https://`, or `http://` on loopback for a local test instance), else the URL in the
   installer's `refresh.sh`, else `https://tokens.dreamvps.com`.
+- **Measured 2026-11-30** against Token Manager's branch on a fixture instance (fake accounts and
+  secrets, a throwaway HOME): the list, a switch (the token file became the new account's token,
+  and the daemon's refresh then kept fetching it), `not-allowed`, `suspended` and no-`curlcfg` all
+  render as intended. A switch through the real server was not yet measured.
 - **The proxy runs in the PTY daemon** (`crates/mulpex-ptyd/src/daemon/live_token.rs`), since
   2026-10-19: claudes outlive an app restart (docs/ptyd.md), and the port they call has to be
   served while the app is down. The app pushes the config (`live_token::push`: the token file, the

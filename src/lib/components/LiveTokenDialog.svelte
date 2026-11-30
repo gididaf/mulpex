@@ -73,6 +73,8 @@
   }
 </script>
 
+<!-- Esc closes from anywhere: focus is often still on the menu that opened it. -->
+<svelte:window onkeydown={onkey} />
 <div class="backdrop" role="button" tabindex="-1" onclick={onclose} onkeydown={() => {}}>
   <div
     class="sheet"
@@ -81,7 +83,7 @@
     tabindex="-1"
     aria-label="Live Token"
     onclick={(e) => e.stopPropagation()}
-    onkeydown={onkey}
+    onkeydown={() => {}}
   >
     <div class="label">Live Token{hostLabel ? ` · ${hostLabel}` : ""}</div>
     <p class="about">
