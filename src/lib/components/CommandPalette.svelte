@@ -164,7 +164,7 @@
       // Confirmed even from here, unlike ⌘W/⌘⇧W: it kills a process that may be
       // mid-turn, so the dialog is part of the command rather than of the menu.
       ["restart", "Restart Session…", "⌘⇧R", isClaude],
-      ["save_session", "Save Session…", "⌘S", isClaude],
+      ["save_session", "Save Session", "⌘S", isClaude],
       [
         "continue_other_agent",
         `Continue in ${cur?.kind === "codex" ? "Claude" : "Codex"}…`,
@@ -174,7 +174,6 @@
       ["request_compact", "Request Compact", "⌘⇧K", isClaude],
       ["ask_all", "Ask All Claudes…", "⌘⇧D", true],
       ["load_session", "Load Session…", "⌘L", true],
-      ["import_docs", "Import Docs…", "", true],
       ["remote_control", "Remote Control…", "⌘⇧O", true],
       ["connect_host", "Connect to Remote Mulpex…", "", true],
       ["next_host", "Next Host", "⌘⌥]", $hosts.size > 0],

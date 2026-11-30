@@ -5,7 +5,7 @@
 //! Only the save's WRITE step runs (no check, no fix — this is the fast path):
 //!
 //! 1. the **source** agent forks its own conversation and writes the handoff
-//!    doc, exactly like ⌘S's first step (`saves.rs`);
+//!    doc, as ⌘S did until 2026-11-30 (`handoff_doc.rs`);
 //! 2. if the source can't serve — out of quota, logged out, not installed
 //!    (`headless::is_unavailable`) — the **target** agent writes the doc fresh
 //!    from the rendered transcript (`agent_transcript::render`, the last
@@ -23,7 +23,7 @@ use mulpex_core::agent::Agent;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::headless::{self, Job};
-use crate::saves::{self, Draft};
+use crate::handoff_doc::{self, Draft};
 use crate::snapshot::{ProjectHandle, SaveProgress};
 use crate::state::AppState;
 
@@ -65,14 +65,14 @@ pub fn continue_in_other_agent(
             return Err(why);
         }
         headless::binary(target).map_err(|_| format!("{} is not installed", target.title()))?;
-        if saves::is_running(handle, id) {
-            return Err(format!("{}#{id} is already being saved", source.word()));
+        if handoff_doc::is_running(handle, id) {
+            return Err(format!("{}#{id} is already being handed off", source.word()));
         }
         let (dir, uuid) = core.begin_save(id)?;
         (source, dir, core.state_dir.clone(), uuid)
     };
-    if !saves::claim(handle, id) {
-        return Err(format!("{}#{id} is already being saved", source.word()));
+    if !handoff_doc::claim(handle, id) {
+        return Err(format!("{}#{id} is already being handed off", source.word()));
     }
     let target = source.other();
     std::thread::spawn(move || {
@@ -80,7 +80,7 @@ pub fn continue_in_other_agent(
             let _ = app.emit("save-progress", SaveProgress { handle, id, state: st.into(), detail, title });
         };
         emit("writing", None, None);
-        let existing = saves::existing_save(&uuid);
+        let existing = handoff_doc::existing_save(&uuid);
         let route = crate::live_token::route(&dir, id);
         let src = Source { agent: source, dir: &dir, session_id: &uuid, route: &route, existing: existing.as_deref() };
         let render = || {
@@ -94,23 +94,23 @@ pub fn continue_in_other_agent(
             emit("writing", Some(format!("{} is unavailable — {} is writing the doc", source.title(), target.title())), None);
         };
         let result = write_doc(&src, headless::run, render, note)
-            .and_then(|draft| saves::store(&dir, &draft, existing.as_deref()));
+            .and_then(|draft| handoff_doc::store(&dir, &draft, existing.as_deref()));
         let result = result.and_then(|path| {
-            saves::link_agent("saved", source, &uuid, &dir, &path);
+            handoff_doc::link_agent("saved", source, &uuid, &dir, &path);
             let app_state = app.state::<AppState>();
             let mut ws = app_state.ws.lock().unwrap();
             let core = ws.project_mut(handle).ok_or("the project was closed")?;
-            core.replace_with_agent(id, target, saves::load_prompt(&path))
+            core.replace_with_agent(id, target, handoff_doc::load_prompt(&path))
                 .map_err(|e| format!("the doc is saved, but {} did not start: {e}", target.title()))?;
             if let Some(sid) = core.session_id_of(id) {
-                saves::link_agent("loaded", target, &sid, &dir, &path);
+                handoff_doc::link_agent("loaded", target, &sid, &dir, &path);
             }
             Ok(path)
         });
-        saves::release(handle, id);
+        handoff_doc::release(handle, id);
         match result {
             Ok(path) => {
-                emit("handed-off", Some(path.display().to_string()), saves::title_of(&path));
+                emit("handed-off", Some(path.display().to_string()), handoff_doc::title_of(&path));
                 let _ = app.emit("session-restarted", crate::snapshot::SessionExited { handle, id });
             }
             Err(reason) => {
@@ -131,17 +131,17 @@ fn write_doc(
     render: impl FnOnce() -> Option<String>,
     fell_back: impl FnOnce(&str),
 ) -> Result<Draft, String> {
-    let prompt = saves::write_prompt(src.existing);
+    let prompt = handoff_doc::write_prompt(src.existing);
     let job = Job {
         dir: src.dir,
         model: "opus",
         route: Some(src.route),
         fork: Some(src.session_id),
         prompt: &prompt,
-        timeout: saves::STEP_TIMEOUT,
+        timeout: handoff_doc::STEP_TIMEOUT,
     };
     let first = run(src.agent, &job);
-    let reason = match first.and_then(|text| saves::parse_draft(&text)) {
+    let reason = match first.and_then(|text| handoff_doc::parse_draft(&text)) {
         Ok(draft) => return Ok(draft),
         Err(reason) if headless::is_unavailable(&reason) => reason,
         Err(reason) => return Err(format!("{} could not write the doc: {reason}", src.agent.title())),
@@ -158,9 +158,9 @@ fn write_doc(
         route: Some(src.route),
         fork: None,
         prompt: &prompt,
-        timeout: saves::STEP_TIMEOUT,
+        timeout: handoff_doc::STEP_TIMEOUT,
     };
-    run(target, &job).and_then(|text| saves::parse_draft(&text)).map_err(|e| {
+    run(target, &job).and_then(|text| handoff_doc::parse_draft(&text)).map_err(|e| {
         format!("{} is unavailable ({reason}), and {} could not write the doc either: {e}", src.agent.title(), target.title())
     })
 }

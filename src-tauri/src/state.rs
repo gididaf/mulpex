@@ -945,24 +945,8 @@ impl Core {
         self.sessions.iter().find(|s| s.id == id).map(|s| s.session_id.clone())
     }
 
-    /// Spawn a fresh Claude that starts on `prompt` exactly as written, as if the
-    /// user had typed it (⌘L Load), and focus it. `name` labels the row. With
-    /// `user_owned` it is kept like a ⌘R name — a save's title is what identifies
-    /// that work, so the instance's own `hub_set_name` must not replace it; a
-    /// guide's title is only a starting label, and the instance may rename the
-    /// row after the specific incident.
-    pub fn spawn_instance_with_prompt(
-        &mut self,
-        prompt: String,
-        name: Option<String>,
-        user_owned: bool,
-    ) -> anyhow::Result<SessionInfo> {
-        let info = self.spawn_with(Agent::Claude, None, Some(prompt), None, true)?;
-        Ok(self.name_row(info, name, user_owned))
-    }
-
-    /// Spawn a new row that resumes conversation `uuid` (⌘L ▸ Continue
-    /// conversation), focused and named like a load. The caller must have checked
+    /// Spawn a new row that resumes conversation `uuid` (⌘L ▸ Enter on a saved
+    /// session), focused and named after the save (user-owned, like a ⌘R name). The caller must have checked
     /// that no open row already holds `uuid`: two claudes on one transcript
     /// corrupt it. Marked `worked` + `restored` exactly like a startup restore, so
     /// a resume that dies at once is kept as a failed row with its reason rather
@@ -979,13 +963,12 @@ impl Core {
         Ok(self.name_row(info, name, true))
     }
 
-    /// Name a just-spawned row (see `spawn_instance_with_prompt` for `user_owned`).
+    /// Name a just-spawned row. `user_owned`: kept like a ⌘R name, so the
+    /// instance's own `hub_set_name` can't replace it.
     fn name_row(&mut self, info: SessionInfo, name: Option<String>, user_owned: bool) -> SessionInfo {
         match name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
             Some(name) => {
                 self.names.insert(info.id, name.clone());
-                // A save's title is the user's; a guide's is only Mulpex's
-                // starting label (see `spawn_instance_with_prompt`).
                 let by = if user_owned { NameSource::User } else { NameSource::Auto };
                 self.name_by.insert(info.id, by);
                 if user_owned {
@@ -1538,7 +1521,7 @@ impl Core {
                         Some(false) if self.saving.contains(&id) => refused.push(serde_json::json!({
                             "id": id,
                             "reason": format!(
-                                "claude#{id} is being saved by the user — they close it themselves."
+                                "claude#{id} is being handed off by the user — they close it themselves."
                             ),
                         })),
                         Some(false) => match mulpex_core::close_busy_reason(&self.state_dir, id)
@@ -2072,16 +2055,6 @@ impl Core {
         }
     }
 
-    /// The save of a held row succeeded: drop it from the restore store, so a
-    /// quit before the user clicks Close does not bring the claude back next
-    /// launch. Saved is done; the conversation stays reachable through ⌘L.
-    /// Not done on failure — then the store is the only way back to it.
-    pub fn save_succeeded(&mut self, id: usize) {
-        if self.saving.contains(&id) {
-            self.worked.remove(&id);
-            self.persist_sessions();
-        }
-    }
 
     /// Relaunch one claude **in place** (⌘⇧R): kill the child, then spawn a new
     /// one on the same row with `--resume`, so the conversation carries on inside
@@ -2115,7 +2088,7 @@ impl Core {
         };
         let me = format!("{}#{id}", agent.word());
         if self.saving.contains(&id) {
-            anyhow::bail!("{me} was saved — continue it from ⌘L instead");
+            anyhow::bail!("{me} was handed off — close its row");
         }
         let old_session_id = self.sessions[pos].session_id.clone();
         let resume = !old_session_id.is_empty() && self.worked.contains(&id);
@@ -3213,7 +3186,7 @@ impl Core {
             else {
                 continue;
             };
-            let path = crate::saves::transcript_path(&self.project_dir, &s.session_id);
+            let path = crate::handoff_doc::transcript_path(&self.project_dir, &s.session_id);
             let Some(tail) = read_tail(&path, DIALOG_TAIL_BYTES) else { continue };
             if let Some(word) = escaped_dialog(&tail, opened) {
                 eprintln!("[dialog] claude#{}: its dialog was dismissed (no hook fires for that) — {word}", s.id);
@@ -4284,7 +4257,7 @@ mod tests {
     #[test]
     #[ignore]
     fn escaped_dialogs_in_real_transcripts() {
-        let root = crate::saves::transcript_path(Path::new("/"), "x");
+        let root = crate::handoff_doc::transcript_path(Path::new("/"), "x");
         let root = root.parent().and_then(Path::parent).unwrap().to_path_buf();
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for d in std::fs::read_dir(&root).into_iter().flatten().flatten() {
@@ -5227,10 +5200,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// ⌘S stops the claude but keeps its row until the user closes it; mid-turn
-    /// and over an open question it refuses without killing anything.
+    /// ⌘⌥S (the handoff) stops the claude but keeps its row until the user
+    /// closes it; mid-turn and over an open question it refuses without killing
+    /// anything.
     #[test]
-    fn saving_stops_the_claude_and_holds_its_row_until_closed() {
+    fn a_handoff_stops_the_claude_and_holds_its_row_until_closed() {
         let saved = [record("one", Some(1)), record("two", Some(2))];
         let (_env, root, mut core) = core_from_store("saveholds", &saved);
         let id = core.sessions[1].id;
@@ -5253,12 +5227,7 @@ mod tests {
         // A retry on the held row needs no live process.
         assert!(core.begin_save(id).is_ok(), "a retry was refused");
 
-        core.save_succeeded(id);
-        assert!(
-            !core.store.load().iter().any(|s| s.session_id == uuid),
-            "a saved claude would come back at the next launch"
-        );
-
+        let _ = uuid;
         core.close(id);
         assert_eq!(core.reap_dead(), vec![id], "Close did not remove the held row");
 

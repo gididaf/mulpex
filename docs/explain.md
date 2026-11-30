@@ -34,7 +34,7 @@ fork's uuid is only known once its child reports it.
 
 - **A hidden fork, not a typed command.** `claude -p --model sonnet --resume <uuid> --fork-session
   --tools "" --setting-sources "" --strict-mcp-config`, in the project dir, with the env scrubbed the
-  way ⌘S does it ([saves.md](saves.md)). The question goes in the prompt (`explain_prompt.md`).
+  way ⌘⌥S does it ([codex.md](codex.md)). The question goes in the prompt (`explain_prompt.md`).
   Nothing is typed into the claude, so it works mid-turn and over an open question, and the
   conversation stays clean.
 - **Streams.** `--output-format stream-json --verbose --include-partial-messages`; each `text_delta`

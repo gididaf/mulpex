@@ -26,7 +26,7 @@ must not depend on Claude Code internals, because Claude Code updates constantly
   - `ENABLE_TOOL_SEARCH=true`, unless the user's own env already sets it.
 
   Both are documented Claude Code env vars. This covers interactive claudes (`pty.rs`) and the
-  hidden `claude -p` runs (`saves.rs` — also used by Import Docs — `explain.rs` and `broadcast.rs`).
+  hidden `claude -p` runs (`headless.rs` — the ⌘⌥S handoff — `explain.rs` and `broadcast.rs`).
 - **On each request**, the proxy reads the token file again, but only when its mtime or size has
   changed. It replaces `Authorization: Bearer …` with that token and forwards the request to the real
   API: the user's own `ANTHROPIC_BASE_URL` if they set one, else `api.anthropic.com`. The response
@@ -70,7 +70,7 @@ must not depend on Claude Code internals, because Claude Code updates constantly
   `Core::close` (⌘W, `hub_close`) forgets the route, so a reused number starts on the default.
 - **A pinned token's 401/429 goes back to the claude unchanged.** Only the default is refreshed
   and retried.
-- **Hidden runs** carry their claude's route (⌘S forks, ⌘⇧E); Ask All and Import Docs use the default.
+- **Hidden runs** carry their claude's route (⌘⌥S forks, ⌘⇧E); Ask All uses the default.
 - **Stats.** The proxy records, per route, the last request's token and status, and per token the
   org id, its last status and every `anthropic-ratelimit-unified-*` header (`5h-utilization`,
   `7d-utilization` are 0–1 fractions; `*-reset` unix seconds). The `live_token_stats` daemon op

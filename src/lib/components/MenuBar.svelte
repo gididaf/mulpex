@@ -59,7 +59,6 @@
         cmd("New Terminal", "new_terminal", "⌘⇧T"),
         cmd("Close Session", "close_session", "⌘W"),
         SEP,
-        cmd("Import Docs…", "import_docs"),
         cmd("Remote Control…", "remote_control", "⌘⇧O"),
         cmd("Connect to Remote Mulpex…", "connect_host"),
         SEP,
@@ -81,7 +80,7 @@
       items: [
         cmd("Rename Session…", "rename", "⌘R"),
         cmd("Restart Session…", "restart", "⌘⇧R"),
-        cmd("Save Session…", "save_session", "⌘S"),
+        cmd("Save Session", "save_session", "⌘S"),
         cmd("Continue in Other Agent…", "continue_other_agent", "⌘⌥S"),
         cmd("Load Session…", "load_session", "⌘L"),
         { label: "Mute Session", keys: "⌘M", run: () => onmenu("mute"), checked: muted },

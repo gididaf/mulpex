@@ -106,10 +106,6 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let close_session = MenuItemBuilder::with_id("close_session", "Close Session")
         .accelerator("Cmd+W")
         .build(app)?;
-    // Turn the repo's old markdown runbooks into ⌘L saves / guides
-    // (`docs_import.rs`). Rare, so no accelerator; the palette reaches it too.
-    let import_docs =
-        MenuItemBuilder::with_id("import_docs", "Import Docs…").build(app)?;
     // ⌘⇧O: the Remote Control dialog — turn it on/off and pair a phone
     // (`remote.rs`). O for "outside".
     let remote_control = MenuItemBuilder::with_id("remote_control", "Remote Control…")
@@ -149,7 +145,6 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&new_terminal)
         .item(&close_session)
         .separator()
-        .item(&import_docs)
         .item(&remote_control)
         .item(&connect_host)
         .separator()
@@ -179,9 +174,9 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let restart = MenuItemBuilder::with_id("restart", "Restart Session…")
         .accelerator("Cmd+Shift+R")
         .build(app)?;
-    // ⌘S: write the focused claude's work to a handoff doc in the repo
-    // (`saves.rs`). Confirmed in the frontend, like Restart.
-    let save = MenuItemBuilder::with_id("save_session", "Save Session…")
+    // ⌘S: copy the focused claude's conversation into the repo's
+    // mulpex/sessions/ (`saves.rs`). Instant; the claude keeps running.
+    let save = MenuItemBuilder::with_id("save_session", "Save Session")
         .accelerator("Cmd+S")
         .build(app)?;
     // ⌘⌥S: hand the focused row's work to the other agent — "Continue in Codex"
@@ -190,7 +185,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let continue_other = MenuItemBuilder::with_id("continue_other_agent", "Continue in Other Agent…")
         .accelerator("Cmd+Alt+S")
         .build(app)?;
-    // ⌘L: the list of saves in this project's repo; Enter starts a claude on one.
+    // ⌘L: the repo's saved sessions; Enter continues one.
     let load = MenuItemBuilder::with_id("load_session", "Load Session…")
         .accelerator("Cmd+L")
         .build(app)?;

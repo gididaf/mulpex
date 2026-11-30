@@ -3,8 +3,10 @@
   import type { SessionKind } from "../ipc";
   import { rowLabel } from "../agents";
 
-  // ⌘S stopped this claude (`Core::begin_save`); its pane stays locked under
-  // this card until the save ends and the user closes the row. Covering the
+  // ⌘⌥S stopped this claude to hand it to the other agent (`Core::begin_save`,
+  // `handoff.rs`); its pane stays locked under this card until the handoff
+  // ends (the row is then replaced) or fails. (⌘S used this card too until
+  // 2026-11-30; it now copies the conversation and stops nothing.) Covering the
   // whole pane is also what keeps clicks off the dead xterm.
   let {
     id,
@@ -24,19 +26,19 @@
   const running = $derived(status.state in STEP);
 </script>
 
-<div class="lock" role="dialog" aria-label="Saving {rowLabel(kind, id)}">
+<div class="lock" role="dialog" aria-label="Handing off {rowLabel(kind, id)}">
   <div class="card">
     {#if running}
-      <div class="head">Saving {rowLabel(kind, id)}…</div>
+      <div class="head">Handing off {rowLabel(kind, id)}…</div>
       <div class="step">{status.state}</div>
-      <div class="note">It is stopped. You can close it once the save is done.</div>
+      <div class="note">It is stopped. The other agent takes this row once the handoff doc is written.</div>
     {:else if status.state === "done"}
       <div class="head ok">Saved ✓</div>
       {#if status.title}<div class="title" dir="rtl">{status.title}</div>{/if}
       <div class="note">Continue it any time from ⌘L.</div>
       <button class="btn primary" onclick={onclose}>Close</button>
     {:else}
-      <div class="head err">Save failed</div>
+      <div class="head err">Handoff failed</div>
       {#if status.detail}<div class="note">{status.detail}</div>{/if}
       <button class="btn primary" onclick={onretry}>Retry</button>
     {/if}

@@ -61,18 +61,18 @@
     oncontext: (e: MouseEvent, s: SessionInfo) => void;
     /** Right-click on the empty space below the rows. */
     oncontextempty: (e: MouseEvent) => void;
-    /** Re-run a failed ⌘S save for this row. */
+    /** Re-run a failed ⌘⌥S handoff for this row. */
     onsaveretry: (id: number) => void;
     /** ⌘⇧R this row (the ↻ badge) — the same confirm as the menu. */
     onrestart: (id: number) => void;
   } = $props();
 
   const SAVE_LABEL = {
-    writing: "saving… writing",
-    checking: "saving… checking",
-    fixing: "saving… fixing",
-    done: "saved ✓",
-    error: "save failed",
+    writing: "handing off…",
+    checking: "handing off…",
+    fixing: "handing off…",
+    done: "handed off ✓",
+    error: "handoff failed",
     "handed-off": "handed off ✓",
   } as const;
 

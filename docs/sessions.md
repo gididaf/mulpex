@@ -914,7 +914,7 @@ after the relaunch, waking each one by hand. ⌘⇧Q (Mulpex menu, ⌘P, the upd
 
 - **Stop.** `checkpoint.rs::checkpoint_stop` drops one hub message into the inbox of every live
   claude in every project, idle ones too (an idle one may hold agentalk or another monitor that
-  could wake it mid-quit). Terminals, remote claudes, ⌘S-stopped rows and failed starts are
+  could wake it mid-quit). Terminals, remote claudes, ⌘⌥S-held rows and failed starts are
   skipped. The message says: finish the current step, start nothing new, stop your dev servers
   and background jobs, end with a note on what's done, what's next and which monitors you had
   armed — and don't reply. It goes in as the **app itself** (`from_app`, sender "Mulpex", see

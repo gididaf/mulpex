@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 use crate::headless;
-use crate::saves::failure_reason;
+use crate::handoff_doc::failure_reason;
 use crate::snapshot::ProjectHandle;
 use crate::state::Workspace;
 

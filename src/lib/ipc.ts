@@ -692,16 +692,14 @@ export const remoteSnapshotReply = (rid: string, data: string | null, offset: nu
 export const getHubSnapshot = (projectHandle: ProjectHandle) =>
   call<HubSnapshot | null>("get_hub_snapshot", { projectHandle });
 
-/** Why ⌘S can't save claude#id right now, or null. Asked before the confirm. */
+/** Why ⌘⌥S can't hand claude#id off right now, or null. Asked before the confirm. */
 export const saveCheck = (projectHandle: ProjectHandle, id: number) =>
   call<string | null>("save_check", { projectHandle, id });
 
-/** Save one claude's work as a handoff doc in the repo (⌘S, and the row's retry).
- *  Stops the claude and holds its row. Resolves once the save is under way —
- *  progress arrives as `save-progress` — and rejects with the reason it was
- *  refused (see `saveCheck`) or when one is already running. */
+/** ⌘S: copy claude#id's conversation into the repo's `mulpex/sessions/`
+ *  (`saves.rs`), named after its row. Instant; the claude keeps running. */
 export const saveSession = (projectHandle: ProjectHandle, id: number) =>
-  call<void>("save_session", { projectHandle, id });
+  call<SavedSession>("save_session", { projectHandle, id });
 
 /** ⌘⇧E Explain: the first `question` of claude#id's side chat, answered in a
  *  fresh fork of its conversation (`explain.rs`). Resolves once the fork is running;
@@ -726,19 +724,22 @@ export const explainFollowup = (
 export const explainClose = (projectHandle: ProjectHandle, id: number) =>
   call<void>("explain_close", { projectHandle, id });
 
-/** One save in the repo's `mulpex/saves/`, as the ⌘L list shows it. `file` is
- *  the bare file name — the only handle passed back to the backend. */
-export interface SaveEntry {
-  file: string;
+/** One saved session (`saves.rs`): a conversation ⌘S copied into the repo. */
+export interface SavedSession {
+  /** The conversation id. */
+  id: string;
+  /** The row's name when it was saved. */
   title: string;
-  description: string;
-  author: string;
-  created: string;
-  updated: string;
-  /** The conversation that last saved it still exists on this machine, in this
-   *  project — ⌘L offers "Continue conversation". */
-  continuable: boolean;
-  /** That conversation is already open as this claude; continuing focuses it. */
+  /** Unix seconds of the last ⌘S. */
+  saved_at: number;
+  size: number;
+  branch: string;
+  /** What the user first typed — what the session was for. */
+  first_prompt: string;
+  /** The last thing typed, and the start of the claude's reply after it. */
+  last_prompt: string;
+  last_reply: string;
+  /** The row already running this conversation; loading focuses it. */
   open_as: number | null;
 }
 
@@ -749,95 +750,18 @@ export interface LoadResult {
   existing: boolean;
 }
 
-/** The saves of the project's repo, most recently updated first. */
+/** The repo's saved sessions, most recently saved first. */
 export const listSaves = (projectHandle: ProjectHandle) =>
-  call<SaveEntry[]>("list_saves", { projectHandle });
+  call<SavedSession[]>("list_saves", { projectHandle });
 
-/** Delete one save file. */
-export const deleteSave = (projectHandle: ProjectHandle, file: string) =>
-  call<void>("delete_save", { projectHandle, file });
+/** Delete one saved session. */
+export const deleteSave = (projectHandle: ProjectHandle, id: string) =>
+  call<void>("delete_save", { projectHandle, id });
 
-/** Start a claude on a save. `fresh`: it reads the doc, checks the repo, reports
- *  and waits. `continue`: resume the conversation that last saved it (or hand
- *  back its row if it is already open). Named after the save's title. */
-export const loadSave = (
-  projectHandle: ProjectHandle,
-  file: string,
-  mode: "fresh" | "continue",
-) => call<LoadResult>("load_save", { projectHandle, file, mode });
-
-/** One guide pointer in the repo's `mulpex/guides/` — a recurring-incident
- *  runbook that stays where it is (`source`, relative to the repo root). */
-export interface GuideEntry {
-  file: string;
-  title: string;
-  description: string;
-  source: string;
-  /** The runbook is not on disk any more. */
-  missing: boolean;
-}
-
-export const listGuides = (projectHandle: ProjectHandle) =>
-  call<GuideEntry[]>("list_guides", { projectHandle });
-
-/** Retire a guide: deletes its runbook AND its pointer. */
-export const deleteGuide = (projectHandle: ProjectHandle, file: string) =>
-  call<void>("delete_guide", { projectHandle, file });
-
-/** Start a claude on a guide: it reads it and asks what the user needs. */
-export const loadGuide = (projectHandle: ProjectHandle, file: string) =>
-  call<SessionInfo>("load_guide", { projectHandle, file });
-
-// ---- Import Docs (docs_import.rs) ----
-
-export type ImportKind = "save" | "guide" | "stale" | "skip";
-
-/** One markdown file of an import. `status` is `pending` while Sonnet sorts it. */
-export interface ImportItem {
-  file: string;
-  status: "pending" | "done" | "error";
-  kind: ImportKind | "";
-  slug: string;
-  title: string;
-  description: string;
-  reason: string;
-  error: string | null;
-}
-export interface ImportState {
-  running: boolean;
-  items: ImportItem[];
-}
-export interface ImportDecision {
-  file: string;
-  kind: ImportKind;
-  slug: string;
-  title: string;
-  description: string;
-}
-export interface ApplyReport {
-  saves: number;
-  guides: number;
-  deleted: number;
-  skipped: number;
-  errors: string[];
-  /** `<short hash> <subject>` of the one commit Apply made. */
-  commit: string | null;
-  /** Why no commit was made (a hook failed…); the files are changed anyway. */
-  commit_error: string | null;
-  /** Places still naming a deleted doc that were not safe to edit. */
-  leftovers: string[];
-}
-
-/** Start the project's import, or get the one already running / in review.
- *  Progress arrives as `import-update` (payload: the project handle). */
-export const importStart = (projectHandle: ProjectHandle) =>
-  call<ImportState>("import_start", { projectHandle });
-export const importState = (projectHandle: ProjectHandle) =>
-  call<ImportState | null>("import_state", { projectHandle });
-export const importDiscard = (projectHandle: ProjectHandle) =>
-  call<void>("import_discard", { projectHandle });
-export const importApply = (projectHandle: ProjectHandle, decisions: ImportDecision[]) =>
-  call<ApplyReport>("import_apply", { projectHandle, decisions });
+/** Continue a saved session: resume it in a new row named after it, or hand
+ *  back the row already running it. */
+export const loadSave = (projectHandle: ProjectHandle, id: string) =>
+  call<LoadResult>("load_save", { projectHandle, id });
 
 /** Relaunch the app through `AppHandle::restart` — the only restart path that
  * runs teardown before re-execing. Used to apply a downloaded update.

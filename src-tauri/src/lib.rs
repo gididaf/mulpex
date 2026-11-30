@@ -19,9 +19,9 @@ mod board;
 mod pty;
 mod ptyd;
 mod remote;
-mod docs_import;
 mod explain;
 mod fda;
+mod handoff_doc;
 mod saves;
 mod secrets;
 mod snapshot;
@@ -75,7 +75,6 @@ fn is_forwarded(id: &str) -> bool {
             | "restart"
             | "save_session"
             | "load_session"
-            | "import_docs"
             | "mute"
             | "messages"
             | "explain"
@@ -233,13 +232,6 @@ pub fn run() {
             commands::live_token_delete_token,
             commands::live_token_assign,
             commands::live_token_claudes,
-            commands::list_guides,
-            commands::delete_guide,
-            commands::load_guide,
-            commands::import_start,
-            commands::import_state,
-            commands::import_discard,
-            commands::import_apply,
             commands::restart_app,
             commands::quit_app,
             commands::save_snapshots,

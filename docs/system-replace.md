@@ -26,7 +26,7 @@ each model request at the `fetch` boundary, and then execs the real binary.
 - **Which launches.** Only the Claude arm of `pty.rs::Session::spawn`, so: ⌘T, restore
   (`--resume`), `hub_spawn` children, ⌘⇧R and ⌘L.
   - The pairs go right after the binary.
-  - Headless `-p` runs (save, explain, ⌘⇧D summary, handoff, Import Docs) never get them.
+  - Headless `-p` runs (explain, ⌘⇧D summary, handoff) never get them.
   - Codex never gets them.
 - **When it takes effect.** On the next launch. A running claude keeps the rules it started with,
   and nothing marks it ↻ outdated.

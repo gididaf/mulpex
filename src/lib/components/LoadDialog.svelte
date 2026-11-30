@@ -1,24 +1,20 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { confirm } from "@tauri-apps/plugin-dialog";
-  import {
-    listSaves,
-    deleteSave,
-    loadSave,
-    listGuides,
-    deleteGuide,
-    loadGuide,
-  } from "../ipc";
-  import type { LoadResult, GuideEntry, ProjectHandle, SaveEntry } from "../ipc";
+  import { listSaves, deleteSave, loadSave } from "../ipc";
+  import type { LoadResult, ProjectHandle, SavedSession } from "../ipc";
   import { rowLabel } from "../agents";
   import { projects } from "../stores";
+  import { renderMarkdownAuto } from "../markdown";
 
-  // ⌘L: two tabs over the active project's repo.
-  // - Saves (`mulpex/saves/`): unfinished work. Enter starts a claude on one.
-  // - Guides (`mulpex/guides/`): pointers to recurring-incident runbooks.
-  //   Enter starts a claude that reads it and asks what the user needs.
-  // Both lists are hard `dir="rtl"` — never `auto`, which a title starting with
-  // an English term would flip to LTR.
+  // ⌘L: the repo's saved sessions (`saves.rs`, `mulpex/sessions/`) — whole
+  // conversations ⌘S copied there. Enter continues one: a new row resumes it,
+  // or the row already running it comes to the front.
+  //
+  // A name alone says little, so each row also shows what the session was
+  // started for (its first typed prompt), and the pane beside the list shows
+  // where it stopped (the last prompt and the start of the reply). Texts mix
+  // Hebrew and English, so each one takes its own direction (`dir="auto"`).
 
   let {
     handle,
@@ -32,46 +28,22 @@
     onloaded: (r: LoadResult) => void;
   } = $props();
 
-  type Tab = "saves" | "guides";
-  let tab = $state<Tab>("saves");
-  let saves = $state<SaveEntry[] | null>(null);
-  let guides = $state<GuideEntry[] | null>(null);
+  let saves = $state<SavedSession[] | null>(null);
   let error = $state<string | null>(null);
   let query = $state("");
   let sel = $state(0);
   let busy = $state(false);
-  /** Saves: the row whose "continue or fresh?" choice is open, and which button
-   *  (0 = continue, 1 = fresh) the keyboard is on. */
-  let choosing = $state<string | null>(null);
-  let pick = $state(0);
   let inputEl: HTMLInputElement | undefined = $state();
 
-  type Row = { file: string; title: string; description: string; meta: string; mark: string };
-
-  const rows = $derived.by((): Row[] => {
-    const all: Row[] =
-      tab === "saves"
-        ? (saves ?? []).map((e) => ({
-            file: e.file,
-            title: e.title,
-            description: e.description,
-            meta: `${e.updated || e.created}${e.author ? ` · ${e.author}` : ""}`,
-            mark: e.continuable ? "↺" : "",
-          }))
-        : (guides ?? []).map((e) => ({
-            file: e.file,
-            title: e.title,
-            description: e.description,
-            meta: e.missing ? `${e.source} — missing` : e.source,
-            mark: "",
-          }));
+  const rows = $derived.by((): SavedSession[] => {
+    const all = saves ?? [];
     const q = query.trim().toLowerCase();
     if (!q) return all;
-    return all.filter((r) =>
-      [r.title, r.description, r.meta, r.file].some((f) => f.toLowerCase().includes(q)),
+    return all.filter((s) =>
+      [s.title, s.first_prompt, s.last_prompt, s.branch].some((f) => f.toLowerCase().includes(q)),
     );
   });
-  const loaded = $derived(tab === "saves" ? saves : guides);
+  const cur = $derived(rows[sel]);
 
   $effect(() => {
     // Keep the selection on a real row as the filter narrows.
@@ -80,7 +52,7 @@
 
   async function refresh() {
     try {
-      [saves, guides] = await Promise.all([listSaves(handle), listGuides(handle)]);
+      saves = await listSaves(handle);
       error = null;
     } catch (e) {
       error = String(e);
@@ -92,66 +64,29 @@
     void refresh();
   });
 
-  function switchTab(t: Tab) {
-    if (tab === t) return;
-    tab = t;
-    sel = 0;
-    choosing = null;
-    inputEl?.focus();
-  }
-
-  /** Enter / click on a row. */
-  async function choose(r: Row | undefined) {
-    if (!r || busy) return;
-    if (tab === "guides") {
-      void runGuide(r.file);
-      return;
-    }
-    // A save whose conversation still exists here asks first; any other loads
-    // fresh straight away.
-    if (saves?.find((e) => e.file === r.file)?.continuable) {
-      choosing = r.file;
-      pick = 0;
-    } else {
-      void loadSaveAs(r.file, "fresh");
-    }
-  }
-
-  async function run(f: () => Promise<LoadResult>) {
-    if (busy) return;
+  async function choose(s: SavedSession | undefined) {
+    if (!s || busy) return;
     busy = true;
     try {
-      onloaded(await f());
+      onloaded(await loadSave(handle, s.id));
     } catch (err) {
       error = String(err);
       busy = false;
-      choosing = null;
       inputEl?.focus();
     }
   }
-  const loadSaveAs = (file: string, mode: "fresh" | "continue") =>
-    run(() => loadSave(handle, file, mode));
-  const runGuide = (file: string) =>
-    run(async () => ({ info: await loadGuide(handle, file), existing: false }));
 
-  async function remove(r: Row) {
-    const pb = guides?.find((e) => e.file === r.file);
-    const ok = await confirm(
-      tab === "saves"
-        ? `Delete "${r.title}"?`
-        : `Retire "${r.title}"?\n\nThis deletes the doc (${pb?.source}) and its guide ` +
-            `entry. Git keeps the history.`,
-      {
-        title: tab === "saves" ? "Delete Save" : "Retire Guide",
-        kind: "warning",
-        okLabel: "Delete",
-        cancelLabel: "Cancel",
-      },
-    );
+  async function remove(s: SavedSession) {
+    const ok = await confirm(`Delete the saved session "${s.title}"?\n\nThe conversation on this machine, if any, is not touched.`, {
+      title: "Delete Saved Session",
+      kind: "warning",
+      okLabel: "Delete",
+      cancelLabel: "Cancel",
+    });
     inputEl?.focus();
     if (!ok) return;
     try {
-      await (tab === "saves" ? deleteSave(handle, r.file) : deleteGuide(handle, r.file));
+      await deleteSave(handle, s.id);
     } catch (err) {
       error = String(err);
     }
@@ -159,30 +94,12 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (choosing != null) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        choosing = null;
-      } else if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Tab") {
-        e.preventDefault();
-        pick = 1 - pick;
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        void loadSaveAs(choosing, pick === 0 ? "continue" : "fresh");
-      } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-        e.preventDefault();
-      }
-      return;
-    }
     if (e.key === "Escape") {
       e.preventDefault();
       onclose();
-    } else if (e.key === "Tab") {
-      e.preventDefault();
-      switchTab(tab === "saves" ? "guides" : "saves");
     } else if (e.key === "Enter") {
       e.preventDefault();
-      void choose(rows[sel]);
+      void choose(cur);
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       if (rows.length) sel = (sel + 1) % rows.length;
@@ -190,6 +107,25 @@
       e.preventDefault();
       if (rows.length) sel = (sel - 1 + rows.length) % rows.length;
     }
+  }
+
+  function when(secs: number): string {
+    if (!secs) return "";
+    const d = new Date(secs * 1000);
+    const days = Math.floor((Date.now() - d.getTime()) / 86_400_000);
+    const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    if (days < 1 && d.getDate() === new Date().getDate()) return `today ${time}`;
+    if (days < 2) return `yesterday ${time}`;
+    return d.toLocaleDateString([], { day: "numeric", month: "short", year: days > 300 ? "numeric" : undefined });
+  }
+
+  function size(n: number): string {
+    if (n >= 1_048_576) return `${(n / 1_048_576).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(n / 1024))} KB`;
+  }
+
+  function openLabel(id: number): string {
+    return rowLabel($projects.get(handle)?.sessions.find((s) => s.id === id)?.kind, id);
   }
 </script>
 
@@ -202,89 +138,59 @@
     onclick={(e) => e.stopPropagation()}
     onkeydown={() => {}}
   >
-    <div class="tabs">
-      <button class:on={tab === "saves"} onclick={() => switchTab("saves")}>
-        Saves{saves ? ` (${saves.length})` : ""}
-      </button>
-      <button class:on={tab === "guides"} onclick={() => switchTab("guides")}>
-        Guides{guides ? ` (${guides.length})` : ""}
-      </button>
+    <div class="head">
+      <span class="label">Saved sessions{saves ? ` (${saves.length})` : ""}</span>
+      <input bind:this={inputEl} bind:value={query} onkeydown={onKey} dir="auto" placeholder="Search…" />
     </div>
-    <input
-      bind:this={inputEl}
-      bind:value={query}
-      oninput={() => (choosing = null)}
-      onkeydown={onKey}
-      dir="rtl"
-      placeholder="חיפוש…"
-    />
     {#if error}
-      <div class="error">{error}</div>
+      <div class="error" dir="auto">{error}</div>
     {/if}
-    <div class="list" dir="rtl">
-      {#if loaded == null}
-        <div class="empty">…</div>
-      {:else if loaded.length === 0}
-        <div class="empty" dir="ltr">
-          {tab === "saves"
-            ? "No saves yet. Press ⌘S on a claude to save one."
-            : "No guides yet."}
-        </div>
-      {:else if rows.length === 0}
-        <div class="empty">אין תוצאות</div>
-      {:else}
-        {#each rows as r, i (r.file)}
-          <div class="item" class:sel={i === sel}>
-            <button
-              class="main"
-              onmouseenter={() => (sel = i)}
-              onclick={() => void choose(r)}
-              disabled={busy}
-            >
-              <div class="title">
-                {r.title}
-                {#if r.mark}
-                  <span class="resumable" title="The original conversation is on this machine"
-                    >{r.mark}</span
-                  >
-                {/if}
-              </div>
-              {#if r.description}
-                <div class="desc">{r.description}</div>
-              {/if}
-              <div class="meta" dir="auto">{r.meta}</div>
-            </button>
-            <button class="trash" title="Delete" onclick={() => void remove(r)}>🗑</button>
-          </div>
-          {#if choosing === r.file}
-            <!-- LTR: the buttons are app chrome, in English like the hints. -->
-            <div class="choice" dir="ltr">
-              <button
-                class:on={pick === 0}
-                onclick={() => void loadSaveAs(r.file, "continue")}
-                disabled={busy}
-              >
-                {saves?.find((e) => e.file === r.file)?.open_as != null
-                  ? `Go to ${rowLabel(
-                      $projects.get(handle)?.sessions.find((s) => s.id === saves?.find((e) => e.file === r.file)?.open_as)?.kind,
-                      saves?.find((e) => e.file === r.file)?.open_as ?? 0,
-                    )}`
-                  : "Continue conversation"}
+    <div class="body">
+      <div class="list">
+        {#if saves == null}
+          <div class="empty">…</div>
+        {:else if saves.length === 0}
+          <div class="empty">No saved sessions yet. Press ⌘S on a claude to save its conversation here.</div>
+        {:else if rows.length === 0}
+          <div class="empty">No match.</div>
+        {:else}
+          {#each rows as s, i (s.id)}
+            <div class="item" class:sel={i === sel}>
+              <button class="main" onmouseenter={() => (sel = i)} onclick={() => void choose(s)} disabled={busy}>
+                <div class="title" dir="auto">
+                  {s.title}
+                  {#if s.open_as != null}<span class="open">open as {openLabel(s.open_as)}</span>{/if}
+                </div>
+                {#if s.first_prompt}<div class="first" dir="auto">{s.first_prompt}</div>{/if}
+                <div class="meta">
+                  {when(s.saved_at)} · {size(s.size)}{#if s.branch} · <span class="branch">{s.branch}</span>{/if}
+                </div>
               </button>
-              <button
-                class:on={pick === 1}
-                onclick={() => void loadSaveAs(r.file, "fresh")}
-                disabled={busy}
-              >
-                Start fresh from doc
-              </button>
-              <span class="choice-hint">←→ · Enter · Esc</span>
+              <button class="trash" title="Delete" onclick={() => void remove(s)}>🗑</button>
             </div>
+          {/each}
+        {/if}
+      </div>
+      <aside class="preview" aria-label="Where it stopped">
+        {#if cur}
+          {#if cur.last_prompt}
+            <div class="plabel">Last message</div>
+            <div class="you" dir="auto">{cur.last_prompt}</div>
           {/if}
-        {/each}
-      {/if}
+          {#if cur.last_reply}
+            <div class="plabel">Claude replied</div>
+            <!-- Sanitized in renderMarkdownAuto. -->
+            <div class="reply">{@html renderMarkdownAuto(cur.last_reply)}</div>
+          {/if}
+          {#if !cur.last_prompt && !cur.last_reply}
+            <div class="empty">Nothing to preview.</div>
+          {/if}
+        {/if}
+      </aside>
     </div>
-    <div class="hint">Enter to load · ↑↓ to choose · Tab switches tabs · Esc to close</div>
+    <div class="hint">
+      Enter to continue{cur?.open_as != null ? ` (goes to ${openLabel(cur.open_as)})` : ""} · ↑↓ to choose · Esc to close
+    </div>
   </div>
 </div>
 
@@ -297,8 +203,8 @@
     place-items: center;
   }
   .sheet {
-    width: min(34rem, 92vw);
-    max-height: 80vh;
+    width: min(60rem, 94vw);
+    height: min(40rem, 84vh);
     display: flex;
     flex-direction: column;
     padding: 1rem;
@@ -306,29 +212,22 @@
     border: 1px solid var(--border-focus);
     border-radius: 8px;
   }
-  .tabs {
+  .head {
     display: flex;
-    gap: 0.25rem;
-    margin-bottom: 0.5rem;
+    align-items: center;
+    gap: 0.75rem;
   }
-  .tabs button {
-    background: none;
-    border: none;
-    border-bottom: 2px solid transparent;
-    padding: 0.2rem 0.5rem;
+  .label {
+    flex: none;
     color: var(--label);
     font-size: 0.78rem;
     text-transform: uppercase;
     letter-spacing: 0.06em;
-    cursor: pointer;
-  }
-  .tabs button.on {
-    color: var(--text);
-    border-bottom-color: var(--border-focus);
   }
   input {
-    width: 100%;
-    padding: 0.5rem;
+    flex: 1;
+    min-width: 0;
+    padding: 0.45rem 0.5rem;
     background: var(--bg);
     color: var(--text);
     border: 1px solid var(--border);
@@ -344,10 +243,24 @@
     color: var(--warn, #e0a34a);
     font-size: 0.78rem;
   }
-  .list {
+  .body {
+    flex: 1;
+    min-height: 0;
     margin-top: 0.6rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+  .list,
+  .preview {
+    min-height: 0;
     overflow-y: auto;
-    min-height: 3rem;
+  }
+  .preview {
+    padding: 0.4rem 0.75rem;
+    border-left: 1px solid var(--border);
+    font-size: 0.85rem;
+    line-height: 1.5;
   }
   .empty {
     padding: 1rem 0.25rem;
@@ -368,7 +281,7 @@
   .main {
     flex: 1;
     min-width: 0;
-    text-align: right;
+    text-align: start;
     background: none;
     border: none;
     padding: 0.5rem 0.6rem;
@@ -378,11 +291,19 @@
   .title {
     font-weight: 600;
     font-size: 0.95rem;
+    unicode-bidi: plaintext;
   }
-  .desc {
+  .open {
+    margin-inline-start: 0.4rem;
+    font-weight: 400;
+    font-size: 0.72rem;
+    color: var(--accent);
+  }
+  .first {
     margin-top: 2px;
     color: var(--text-dim);
-    font-size: 0.85rem;
+    font-size: 0.82rem;
+    unicode-bidi: plaintext;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     line-clamp: 2;
@@ -394,35 +315,52 @@
     color: var(--text-faint);
     font-size: 0.74rem;
   }
-  .resumable {
-    margin-inline-start: 0.3rem;
-    color: var(--text-faint);
-    font-weight: 400;
+  .branch {
+    font-family: ui-monospace, monospace;
   }
-  .choice {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    padding: 0.2rem 0.6rem 0.55rem;
+  .plabel {
+    margin: 0.4rem 0 0.2rem;
+    color: var(--label);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
   }
-  .choice button {
-    background: var(--bg);
-    color: var(--text);
-    border: 1px solid var(--border);
+  .you {
+    padding: 0.35rem 0.5rem;
     border-radius: 6px;
-    padding: 0.3rem 0.6rem;
-    font: inherit;
-    font-size: 0.8rem;
-    cursor: pointer;
+    background: var(--bg);
+    color: var(--accent);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    unicode-bidi: plaintext;
   }
-  .choice button.on {
-    border-color: var(--border-focus);
-    background: var(--bg-elev);
+  .reply {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
-  .choice-hint {
-    margin-left: auto;
-    color: var(--text-faint);
-    font-size: 0.72rem;
+  .reply :global(p) {
+    margin: 0 0 0.5rem;
+    unicode-bidi: plaintext;
+  }
+  .reply :global(ul),
+  .reply :global(ol) {
+    margin: 0 0 0.5rem;
+    padding-inline-start: 1.2rem;
+  }
+  .reply :global(code) {
+    unicode-bidi: isolate;
+    padding: 0.05rem 0.3rem;
+    border-radius: 3px;
+    background: var(--bg);
+    font-size: 0.84em;
+  }
+  .reply :global(pre) {
+    direction: ltr;
+    overflow-x: auto;
+    padding: 0.4rem 0.5rem;
+    border-radius: 4px;
+    background: var(--bg);
   }
   .trash {
     flex: none;

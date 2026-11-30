@@ -406,8 +406,8 @@ Deployer existed, and shipped to production itself. Names were in the registry a
 `other_projects`), just never in the local rows.
 
 - **`hub_instances`** rows carry `name` (null if unnamed) and `name_set_by`: `user` (⌘R, or a ⌘L
-  save's title), `instance` (`hub_set_name`), `spawn` (a `hub_spawn` child's task label), `auto`
-  (the provisional fallback, or a guide's title). `other_projects` rows carry both too. The helper
+  saved session's name), `instance` (`hub_set_name`), `spawn` (a `hub_spawn` child's task label), `auto`
+  (the provisional fallback). `other_projects` rows carry both too. The helper
   reads them from `registry.json`; the app fills `InstanceEntry::name_by` from `Core::name_source`.
 - **The source is persisted** as an 8th store column (`persist::NameSource`), written only beside
   a name. A name without it — any store from before this — reports as `user`, matching how
@@ -737,7 +737,7 @@ number or address; alone or in a list with others) only schedules it:
   Not on a codex turn that ends asking the user (`needs`); that turn ends after the answer.
   Background work does not hold it open: the instance asked to go, and the close takes it along.
 - **`Core::process_self_closes` (poll loop)** closes a `ready` row through `Core::close` — the ⌘W
-  path — skipping a row ⌘S holds, and drops marks for rows that are not open.
+  path — skipping a row ⌘⌥S holds, and drops marks for rows that are not open.
 - **A real user prompt cancels it** (`userpromptsubmit`, the branch that knows the turn is the
   user's): if they interrupted that turn (no `Stop`) and then talk to it, they want it alive. Peer
   mail does not cancel. A ⌘⇧R restart and `forget_*_files` clear the mark too.

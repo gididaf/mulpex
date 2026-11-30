@@ -110,3 +110,21 @@ No Read lock for codex (it reads through `Bash`, which the bash guard covers by 
 AskUserQuestion/plan dialogs — `needs` comes from the rules' `[waiting for you]` last line;
 no background-task tracking; Live Token is Claude-only; Explain does not stream; codex's own
 subagents are invisible to the hub; tasks still ride argv (the `pkill -f` note in CLAUDE.md).
+
+## ⌘⌥S Continue in Codex / Claude — the handoff
+
+(Moved here from saves.md on 2026-11-30, when ⌘S stopped writing docs.) `handoff.rs`:
+
+- Refused where the old ⌘S was (`Core::save_refusal`: mid-turn, over an open question, nothing to
+  hand off yet), then `Core::begin_save` stops the source and **holds its row**; `SaveOverlay`
+  shows the step, and its Retry re-runs the handoff on the held row.
+- **The source agent forks its own conversation and writes a handoff doc** (`handoff_doc.rs`,
+  `save_prompts/write.md`; a codex forks with `codex exec fork <id> --ephemeral -c
+  sandbox_mode="read-only"`, leaving the original rollout byte-identical). If the source is out of
+  quota, unauthorized or missing (`headless::is_unavailable`), **the target writes it** from a
+  rendered transcript (`agent_transcript::render`, last 120 KB; `handoff_fallback.md`).
+- The doc lands in `mulpex/saves/<slug>.md` (Hebrew title/description, English body) — or updates
+  the doc this conversation wrote before, found through `<mulpex home>/save-links.tsv`, whose 5th
+  column marks `codex` lines.
+- `Core::replace_with_agent` respawns the **same row** as the other agent with the doc as its
+  first prompt (`handoff_doc::load_prompt`); `handed-off` clears the overlay.

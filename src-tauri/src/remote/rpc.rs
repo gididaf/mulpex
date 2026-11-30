@@ -79,13 +79,6 @@ pub const ALLOWED: &[&str] = &[
     "live_token_delete_token",
     "live_token_assign",
     "live_token_claudes",
-    "list_guides",
-    "delete_guide",
-    "load_guide",
-    "import_start",
-    "import_state",
-    "import_discard",
-    "import_apply",
     "browse_dir",
     "checkpoint_stop",
     "checkpoint_progress",
@@ -245,7 +238,7 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
         "set_auto_compact" => out(c::set_auto_compact(st(), h()?, id()?, arg(args, "pct")?)),
         "get_hub_snapshot" => out(c::get_hub_snapshot(st(), h()?)),
         "save_check" => out(c::save_check(st(), h()?, id()?)),
-        "save_session" => out(c::save_session(app.clone(), st(), h()?, id()?)?),
+        "save_session" => out(c::save_session(st(), h()?, id()?)?),
         "continue_in_other_agent" => out(crate::handoff::continue_in_other_agent(app.clone(), st(), h()?, id()?)?),
         "explain_start" => out(c::explain_start(
             app.clone(),
@@ -264,8 +257,8 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
         )?),
         "explain_close" => out(c::explain_close(h()?, id()?)),
         "list_saves" => out(c::list_saves(st(), h()?)?),
-        "delete_save" => out(c::delete_save(st(), h()?, arg(args, "file")?)?),
-        "load_save" => out(c::load_save(st(), h()?, arg(args, "file")?, arg(args, "mode")?)?),
+        "delete_save" => out(c::delete_save(st(), h()?, arg(args, "id")?)?),
+        "load_save" => out(c::load_save(st(), h()?, arg(args, "id")?)?),
         "secrets_create_ephemeral" => {
             out(c::secrets_create_ephemeral(st(), h()?, id()?, arg(args, "rows")?)?)
         }
@@ -303,13 +296,6 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
         "live_token_delete_token" => out(c::live_token_delete_token(arg(args, "tokenId")?)?),
         "live_token_assign" => out(c::live_token_assign(st(), h()?, id()?, arg(args, "tokenId")?)?),
         "live_token_claudes" => out(c::live_token_claudes(st())),
-        "list_guides" => out(c::list_guides(st(), h()?)?),
-        "delete_guide" => out(c::delete_guide(st(), h()?, arg(args, "file")?)?),
-        "load_guide" => out(c::load_guide(st(), h()?, arg(args, "file")?)?),
-        "import_start" => out(c::import_start(app.clone(), st(), h()?)?),
-        "import_state" => out(c::import_state(h()?)),
-        "import_discard" => out(c::import_discard(h()?)),
-        "import_apply" => out(c::import_apply(st(), h()?, arg(args, "decisions")?)?),
         "browse_dir" => out(c::browse_dir(arg(args, "path")?)?),
         // ⌘⇧Q on a remote tab: the remote desktop runs the panel, this host
         // stops its own claudes. It always ends in a restart nobody here will

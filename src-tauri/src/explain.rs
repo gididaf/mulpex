@@ -49,7 +49,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::headless;
-use crate::saves::failure_reason;
+use crate::handoff_doc::failure_reason;
 use crate::state::AppState;
 use crate::snapshot::ProjectHandle;
 
@@ -118,7 +118,7 @@ Answer it by the same rules: simple Hebrew, key terms explained, no tools, short
 fn delete_fork(agent: Agent, dir: &Path, fork: &str) {
     match agent {
         Agent::Claude => {
-            let path = crate::saves::transcript_path(dir, fork);
+            let path = crate::handoff_doc::transcript_path(dir, fork);
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_dir_all(path.with_extension(""));
         }

@@ -9,12 +9,12 @@ Root rules: [../CLAUDE.md](../CLAUDE.md).
 | `ptyd.rs`, `pty.rs` `Session`/`OutputSink`/`compose`, `Core::open` adoption, `lib.rs` `teardown`, `restart_app`, `crates/mulpex-ptyd/*` | [../docs/ptyd.md](../docs/ptyd.md) — the daemon owns every PTY; quit vs detach; why a `Session` drop must not kill during a detach; daemon changes ship late |
 | `SessionKind`; `crates/mulpex-ptyd/src/vtgrid.rs` (the `Recorder`, now run by the daemon) | [../docs/shell-terminals.md](../docs/shell-terminals.md) |
 | the remote-peer watcher | [../docs/remote-peers.md](../docs/remote-peers.md) |
-| `saves.rs`, `docs_import.rs`, `save_prompts/*` (⌘S: fork → memoryless check → fork fix, read-only tools, writes `mulpex/saves/` at the git root; guides; the links file; Import Docs' sort / apply / one commit / link fixing) | [../docs/saves.md](../docs/saves.md) — why the doc must stand alone, why the forks run in the project dir, why `total_cost_usd` over-reports |
+| `saves.rs` (⌘S copies a conversation into `mulpex/sessions/`, ⌘L restores + resumes it), `handoff_doc.rs` + `save_prompts/*` (the ⌘⌥S handoff doc and links file) | [../docs/saves.md](../docs/saves.md), [../docs/codex.md](../docs/codex.md) |
 | `remote/*` (Remote Control: relay connection, pairing/E2E crypto, transcript chat, dialog keys, Web Push), `pty.rs` `OutputSink::tap` | [../docs/remote-control.md](../docs/remote-control.md) — the security model, why typing goes through the desktop, the measured dialog keys |
 | `remote/client.rs`, `remote/desktop.rs`, `remote/rpc.rs`, `remote_update.rs`, `wire.rs` (Remote Hosts: driving another Mulpex / being driven), `pty.rs` `OutputSink::desktop_tap`, `Workspace::geometry_owner` | [../docs/remote-hosts.md](../docs/remote-hosts.md) — handles, mirror snapshots at an exact stream offset, the geometry lease |
 | `explain.rs`, `explain_prompt.md` (⌘⇧E: a Sonnet `--fork-session` explains a selection; follow-ups `--resume` that fork; Mulpex deletes it) | [../docs/explain.md](../docs/explain.md) — why follow-ups resume instead of re-fork (measured cache cost), why it is gated on the transcript file |
 | `secrets.rs` (⌘K) | [../docs/secrets.md](../docs/secrets.md) |
-| `live_token.rs` (Mulpex ▸ Live Token…: settings + named tokens + pins for the daemon's token-swapping proxy), its env in `pty.rs`/`saves.rs`/`explain.rs`/`broadcast.rs` | [../docs/live-token.md](../docs/live-token.md) — why `ANTHROPIC_BASE_URL` and not the unix socket, why the env token stays real, per-claude routes/pins |
+| `live_token.rs` (Mulpex ▸ Live Token…: settings + named tokens + pins for the daemon's token-swapping proxy), its env in `pty.rs`/`headless.rs`/`explain.rs`/`broadcast.rs` | [../docs/live-token.md](../docs/live-token.md) — why `ANTHROPIC_BASE_URL` and not the unix socket, why the env token stays real, per-claude routes/pins |
 | `system_replace.rs` (Mulpex ▸ System Text Replacements…: `--replace` pairs in the Claude arm of `pty.rs::Session::spawn`) | [../docs/system-replace.md](../docs/system-replace.md) — off = zero args (other users run a plain `claude`), interactive only, the measured 400 |
 | `broadcast.rs`, `broadcast_prompt.md` (⌘⇧D Ask All Claudes) | [../docs/hub.md](../docs/hub.md) |
 | `pins.rs` (⌘⇧P) | [../docs/frontend.md](../docs/frontend.md) |
@@ -57,7 +57,7 @@ Traps that live in this directory specifically:
   hand instead. → [../docs/verification-log.md](../docs/verification-log.md)
 - **A child process's failure reason may be on stdout.** `claude -p` exits 1 and prints
   `API Error: 401 …` on **stdout** with an empty stderr (measured). Reading stderr alone is how the
-  (since removed) Explainer shipped a failure entry that said only `exit 1`. `saves.rs::failure_reason`
+  (since removed) Explainer shipped a failure entry that said only `exit 1`. `handoff_doc.rs::failure_reason`
   is the one reader now.
 - **Never `wait()` a terminal's child to learn it exited.** Liveness is reader-thread EOF; a zombie
   keeps the pid unrecyclable, which is what makes the `killpg` in teardown safe.
@@ -66,7 +66,7 @@ Traps that live in this directory specifically:
     controlling terminal (measured: `PGID == pid`, `SESS 0`, `Ss`). So the `killpg` and
     `kill_tty_session` both miss it.
   - **The fix:** since 2026-10-07, a kill (now the daemon's `DSession::kill`) first runs `kill_child_groups` and kills the
-    group of every direct child of the `claude`. That covers ⌘W, ⌘S, ⌘⇧R and quit.
+    group of every direct child of the `claude`. That covers ⌘W, ⌘⌥S, ⌘⇧R and quit.
   - **What it can't catch:** a `claude` that dies on its own (a crash, `/exit`). Its children are
     reparented to launchd and can no longer be told apart. The hub listener therefore still has to
     notice its owner die by itself (`pids/<id>` → `listen.rs`), and

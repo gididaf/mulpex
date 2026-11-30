@@ -1,9 +1,10 @@
 //! One read-only headless run of an agent: `claude -p` or `codex exec`. The
-//! save (⌘S), the handoff (⌘⌥S) and Import Docs all go through [`run`]; the
+//! handoff (⌘⌥S) goes through [`run`] (⌘S did too, and Import Docs, until
+//! 2026-11-30); the
 //! streaming callers (⌘⇧E, the ⌘⇧D summary) build their child from
 //! [`command`] and parse the stream themselves.
 //!
-//! **Claude** argv is what `saves.rs::run_claude` always ran, byte for byte.
+//! **Claude** argv is what `handoff_doc.rs::run_claude` always ran, byte for byte.
 //!
 //! **Codex** (measured on codex-cli 0.149.1, docs/codex.md S18):
 //! `codex exec [fork <id>] --ephemeral --skip-git-repo-check -c sandbox_mode="read-only"
@@ -27,7 +28,7 @@ use std::time::Duration;
 use mulpex_core::agent::Agent;
 
 use crate::claude_bin;
-use crate::saves::{failure_reason, first_chars, result_text};
+use crate::handoff_doc::{failure_reason, first_chars, result_text};
 
 /// What one headless run is asked to do. `model` and `route` are Claude's
 /// (a model alias, and the Live Token route of the claude it works for);
@@ -50,7 +51,7 @@ pub fn run(agent: Agent, job: &Job) -> Result<String, String> {
     }
 }
 
-/// The agent for a job that belongs to no row (the ⌘⇧D summary, Import Docs):
+/// The agent for a job that belongs to no row (the ⌘⇧D summary):
 /// claude when it is installed, else codex.
 pub fn preferred_agent() -> Agent {
     if claude_bin::resolve(Agent::Claude).is_some() { Agent::Claude } else { Agent::Codex }

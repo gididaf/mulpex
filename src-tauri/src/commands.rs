@@ -192,8 +192,8 @@ pub fn close_session(
     id: usize,
 ) -> Result<(), String> {
     // A row ⌘S holds stays until its save ends: the result shows there.
-    if crate::saves::is_running(project_handle, id) {
-        return Err(format!("claude#{id} is being saved — wait for it to finish"));
+    if crate::handoff_doc::is_running(project_handle, id) {
+        return Err(format!("claude#{id} is being handed off — wait for it to finish"));
     }
     if let Some(core) = state.ws.lock().unwrap().project_mut(project_handle) {
         core.close(id);
@@ -783,9 +783,9 @@ pub fn get_hub_snapshot(
         .map(Core::hub_snapshot)
 }
 
-/// Why ⌘S can't save claude#`id` right now (`Core::save_refusal`), or null.
-/// Asked before the confirm, so the user isn't asked a question only to be
-/// refused after answering it.
+/// Why ⌘⌥S can't hand claude#`id` off right now (`Core::save_refusal`), or
+/// null. Asked before the confirm, so the user isn't asked a question only to
+/// be refused after answering it.
 #[tauri::command]
 pub fn save_check(
     state: State<AppState>,
@@ -799,27 +799,27 @@ pub fn save_check(
     }
 }
 
-/// Save one claude's work as a handoff doc in the repo (⌘S, and the row's retry
-/// after a failed save). Returns once the save is under way; progress arrives as
-/// `save-progress`. Saving ends the claude: it is stopped at once and its row
-/// held, locked, until the user closes it (`Core::begin_save`). Refuses what
-/// `save_check` refuses.
+/// ⌘S: copy claude#`id`'s conversation into the repo (`saves.rs`), named after
+/// its row. Instant, and the claude keeps running; a second ⌘S updates the copy.
 #[tauri::command]
 pub fn save_session(
-    app: AppHandle,
     state: State<AppState>,
     project_handle: ProjectHandle,
     id: usize,
-) -> Result<(), String> {
-    if crate::saves::is_running(project_handle, id) {
-        return Err(format!("claude#{id} is already being saved"));
-    }
-    let (dir, uuid) = {
-        let mut ws = state.ws.lock().unwrap();
-        let core = ws.project_mut(project_handle).ok_or("no such project")?;
-        core.begin_save(id)?
+) -> Result<crate::saves::SavedSession, String> {
+    let (dir, uuid, title) = {
+        let ws = state.ws.lock().unwrap();
+        let core = ws.project(project_handle).ok_or("no such project")?;
+        let s = core.sessions.iter().find(|s| s.id == id).ok_or(format!("#{id} is not open"))?;
+        match s.kind.agent() {
+            Some(mulpex_core::agent::Agent::Claude) => {}
+            Some(_) => return Err("saving a codex conversation isn't supported yet".into()),
+            None => return Err(format!("term#{id} is a terminal — only a claude can be saved")),
+        }
+        let title = core.names.get(&id).cloned().unwrap_or_else(|| format!("claude#{id}"));
+        (core.project_dir.clone(), s.session_id.clone(), title)
     };
-    crate::saves::start(app, project_handle, id, dir, uuid)
+    crate::saves::save(&dir, &uuid, &title)
 }
 
 /// ⌘⇧E Explain: the first `question` of claude#`id`'s side chat
@@ -1084,24 +1084,19 @@ fn project_dir(state: &State<AppState>, h: ProjectHandle) -> Result<std::path::P
     Ok(ws.project(h).ok_or("no such project")?.project_dir.clone())
 }
 
-/// The saves of the project's repo, newest first (the ⌘L list), each marked
-/// with whether its conversation can still be continued here — and whether it
-/// is already open, in which case "continue" means "go to that row".
+/// The ⌘L list: the project repo's saved sessions, newest first, each marked
+/// with the row already running it, if any.
 #[tauri::command]
 pub fn list_saves(
     state: State<AppState>,
     project_handle: ProjectHandle,
-) -> Result<Vec<crate::saves::SaveEntry>, String> {
+) -> Result<Vec<crate::saves::SavedSession>, String> {
     let dir = project_dir(&state, project_handle)?;
-    let mut entries = crate::saves::list(&dir);
-    for e in &mut entries {
-        let Ok(path) = crate::saves::resolve(&dir, &e.file) else { continue };
-        if let Some(uuid) = crate::saves::resumable_uuid(&path, &dir) {
-            e.continuable = true;
-            e.open_as = open_row_for(&state, project_handle, &uuid);
-        }
+    let mut all = crate::saves::list(&dir);
+    for e in &mut all {
+        e.open_as = open_row_for(&state, project_handle, &e.id);
     }
-    Ok(entries)
+    Ok(all)
 }
 
 /// The open claude row already running conversation `uuid`, if any.
@@ -1111,76 +1106,10 @@ fn open_row_for(state: &State<AppState>, h: ProjectHandle, uuid: &str) -> Option
     core.sessions.iter().find(|s| !s.is_shell() && s.session_id == uuid).map(|s| s.id)
 }
 
-/// Delete one save file (the ⌘L list's trash icon, after its confirm).
+/// Delete one saved session (the ⌘L list's trash icon, after its confirm).
 #[tauri::command]
-pub fn delete_save(state: State<AppState>, project_handle: ProjectHandle, file: String) -> Result<(), String> {
-    crate::saves::delete(&project_dir(&state, project_handle)?, &file)
-}
-
-/// The guides of the project's repo, by title (the ⌘L Guides tab).
-#[tauri::command]
-pub fn list_guides(
-    state: State<AppState>,
-    project_handle: ProjectHandle,
-) -> Result<Vec<crate::saves::GuideEntry>, String> {
-    Ok(crate::saves::list_guides(&project_dir(&state, project_handle)?))
-}
-
-/// Retire a guide: its runbook and its pointer (after the list's confirm).
-#[tauri::command]
-pub fn delete_guide(state: State<AppState>, project_handle: ProjectHandle, file: String) -> Result<(), String> {
-    crate::saves::delete_guide(&project_dir(&state, project_handle)?, &file)
-}
-
-/// Start a claude on a guide: it reads it and asks what the user needs. The
-/// row starts named after the guide; the instance may rename it after the
-/// specific incident.
-#[tauri::command]
-pub fn load_guide(
-    state: State<AppState>,
-    project_handle: ProjectHandle,
-    file: String,
-) -> Result<SessionInfo, String> {
-    let (pointer, source, title) = crate::saves::guide(&project_dir(&state, project_handle)?, &file)?;
-    let mut ws = state.ws.lock().unwrap();
-    let core = ws.project_mut(project_handle).ok_or("no such project")?;
-    core.spawn_instance_with_prompt(crate::saves::guide_prompt(&pointer, &source), Some(title), false)
-        .map_err(|e| e.to_string())
-}
-
-/// Start (or return the running) Import Docs job for the project's repo.
-/// Progress arrives as `import-update {handle}`; re-read with `import_state`.
-#[tauri::command]
-pub fn import_start(
-    app: AppHandle,
-    state: State<AppState>,
-    project_handle: ProjectHandle,
-) -> Result<crate::docs_import::ImportState, String> {
-    let dir = project_dir(&state, project_handle)?;
-    Ok(crate::docs_import::start(app, project_handle, &dir))
-}
-
-/// The project's import, if one is running or waiting for review.
-#[tauri::command]
-pub fn import_state(project_handle: ProjectHandle) -> Option<crate::docs_import::ImportState> {
-    crate::docs_import::state(project_handle)
-}
-
-/// Throw the project's import away.
-#[tauri::command]
-pub fn import_discard(project_handle: ProjectHandle) {
-    crate::docs_import::discard(project_handle);
-}
-
-/// Carry out the reviewed decisions (ticked rows only) and end the import.
-#[tauri::command]
-pub fn import_apply(
-    state: State<AppState>,
-    project_handle: ProjectHandle,
-    decisions: Vec<crate::docs_import::Decision>,
-) -> Result<crate::docs_import::ApplyReport, String> {
-    let dir = project_dir(&state, project_handle)?;
-    Ok(crate::docs_import::apply(project_handle, &dir, &decisions))
+pub fn delete_save(state: State<AppState>, project_handle: ProjectHandle, id: String) -> Result<(), String> {
+    crate::saves::delete(&project_dir(&state, project_handle)?, &id)
 }
 
 /// What `load_save` did: started a new row, or (`existing`) found the
@@ -1191,46 +1120,34 @@ pub struct LoadResult {
     pub existing: bool,
 }
 
-/// Start a claude on a save (⌘L ▸ Enter). `mode`:
-/// - `"fresh"`: a new claude reads the doc, checks the repo, reports and waits;
-/// - `"continue"`: resume the conversation that last saved it — or, if that
-///   conversation is already open, return its row (two claudes on one
-///   transcript would corrupt it).
-///
-/// A new row is named after the save's title, and focused.
+/// ⌘L ▸ Enter: continue saved session `id`. Already open as a row → that row
+/// (two claudes on one transcript would corrupt it). Otherwise the copy is put
+/// back where Claude Code looks (`saves::restore`, never over a longer local
+/// copy) and a new row resumes it, named after the save.
 #[tauri::command]
 pub fn load_save(
     state: State<AppState>,
     project_handle: ProjectHandle,
-    file: String,
-    mode: String,
+    id: String,
 ) -> Result<LoadResult, String> {
     let dir = project_dir(&state, project_handle)?;
-    let path = crate::saves::resolve(&dir, &file)?;
-    let title = crate::saves::title_of(&path);
-    if mode == "continue" {
-        let (uuid, agent) = crate::saves::resumable_session(&path, &dir)
-            .ok_or("that conversation is no longer on this machine — start fresh from the doc")?;
+    {
         let mut ws = state.ws.lock().unwrap();
         let core = ws.project_mut(project_handle).ok_or("no such project")?;
-        if let Some(open) = core.sessions.iter().find(|s| !s.is_shell() && s.session_id == uuid) {
-            let id = open.id;
-            let info = core.session_infos().into_iter().find(|i| i.id == id).ok_or("row vanished")?;
-            core.set_active(id);
+        if let Some(open) = core.sessions.iter().find(|s| !s.is_shell() && s.session_id == id) {
+            let row = open.id;
+            let info = core.session_infos().into_iter().find(|i| i.id == row).ok_or("row vanished")?;
+            core.set_active(row);
             return Ok(LoadResult { info, existing: true });
         }
-        let info = core.spawn_instance_resuming(agent, uuid, title).map_err(|e| e.to_string())?;
-        return Ok(LoadResult { info, existing: false });
     }
+    let title = crate::saves::restore(&dir, &id)?;
     let mut ws = state.ws.lock().unwrap();
     let core = ws.project_mut(project_handle).ok_or("no such project")?;
+    let title = (!title.is_empty()).then_some(title);
     let info = core
-        .spawn_instance_with_prompt(crate::saves::load_prompt(&path), title, true)
+        .spawn_instance_resuming(mulpex_core::agent::Agent::Claude, id, title)
         .map_err(|e| e.to_string())?;
-    // Link the new conversation to the save, so its ⌘S updates this file.
-    if let Some(s) = core.sessions.iter().find(|s| s.id == info.id) {
-        crate::saves::link("loaded", &s.session_id, &dir, &path);
-    }
     Ok(LoadResult { info, existing: false })
 }
 

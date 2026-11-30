@@ -12,7 +12,7 @@ Back to [CLAUDE.md](../CLAUDE.md).
 | --- | --- |
 | ⌘ on Linux | **Super**. The Mac's ⌘ arrives as Super over RDP, so every shortcut is the same key. XFCE's own Super bindings must be off on the machine. |
 | Copy / paste | **Super+C / Super+V / Super+A / Super+X.** Ctrl+C is never touched — it stays the terminal's interrupt. No Ctrl+Shift+C/V, no middle-click paste. |
-| Menu | **An in-window menu bar** (`MenuBar.svelte`, since 2026-10-15), drawn by the webview in the app's theme. No native/GTK menu. The webview claims every shortcut itself; keyless commands (Check for Updates, Import Docs) are in the menu and the ⌘P palette. |
+| Menu | **An in-window menu bar** (`MenuBar.svelte`, since 2026-10-15), drawn by the webview in the app's theme. No native/GTK menu. The webview claims every shortcut itself; keyless commands (Check for Updates) are in the menu and the ⌘P palette. |
 | Dock badge | **Window title**: `(3) Mulpex`, which the XFCE taskbar shows. |
 | Packaging | **AppImage + .deb**, both self-updating, signed on the Mac (`scripts/release-linux.sh`). |
 

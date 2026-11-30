@@ -7,7 +7,7 @@
 //! and with it off not one argument changes.
 //!
 //! Only interactive claudes get the pairs (⌘T, restore, hub_spawn, ⌘⇧R, ⌘L) —
-//! the hidden `-p` runs (save, explain, ⌘⇧D summary, handoff, Import Docs) do not.
+//! the hidden `-p` runs (explain, ⌘⇧D summary, handoff) do not.
 //! A change applies on the next launch; running claudes keep what they started with.
 
 use std::path::PathBuf;

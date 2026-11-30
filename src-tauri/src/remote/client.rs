@@ -580,13 +580,7 @@ fn on_message(slot: u32, epoch: u64, tx: &Sender<String>, m: Value) -> Option<En
         "ev" => {
             let name = m.get("name").and_then(Value::as_str).unwrap_or("");
             let mut payload = m.get("payload").cloned().unwrap_or(Value::Null);
-            if name == "import-update" {
-                if let Some(h) = payload.as_u64() {
-                    payload = json!(h + base);
-                }
-            } else {
-                lift(&mut payload, base);
-            }
+            lift(&mut payload, base);
             if name == "projects-changed" {
                 emit("host-projects-changed", json!({"slot": slot, "ws": payload}));
             } else if name == "checkpoint-changed" {

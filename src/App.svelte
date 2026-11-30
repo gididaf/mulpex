@@ -139,7 +139,6 @@
   import SecretsDialog from "./lib/components/SecretsDialog.svelte";
   import LiveTokenDialog from "./lib/components/LiveTokenDialog.svelte";
   import SystemReplaceDialog from "./lib/components/SystemReplaceDialog.svelte";
-  import ImportDialog from "./lib/components/ImportDialog.svelte";
   import RemoteDialog from "./lib/components/RemoteDialog.svelte";
   import BroadcastDialog from "./lib/components/BroadcastDialog.svelte";
   import { applySummaryEvent } from "./lib/broadcast";
@@ -429,8 +428,6 @@
 
   /** ⌘L: the project whose saves the Load list is showing, or null when closed. */
   let loadFor = $state<ProjectHandle | null>(null);
-  /** File ▸ Import Docs…: the project whose import window is open. */
-  let importFor = $state<ProjectHandle | null>(null);
   /** ⌘K: the claude the Secrets dialog is for, or null when closed. */
   let secretsFor = $state<{ handle: ProjectHandle; id: number } | null>(null);
   /** Mulpex ▸ Live Token…: the host (0 = this machine) whose settings are open. */
@@ -614,7 +611,7 @@
               run: () => void restartInstance(h, s.id),
             },
             {
-              label: "Save…",
+              label: "Save",
               hint: key("⌘S"),
               run: () => void saveInstance(h, s.id),
             },
@@ -995,20 +992,20 @@
     terminals.refocus();
   }
 
-  /** ⌘W / Close. Refused (toast) while a ⌘S save of that row is running. */
+  /** ⌘W / Close. Refused (toast) while a ⌘⌥S handoff of that row is running. */
   function closeInstance(handle: ProjectHandle, id: number) {
     closeSession(handle, id).catch((e) => flashToast(String(e)));
   }
 
-  /** The row's retry after a failed save: no second confirm — the user already
-   *  said yes to this save. */
+  /** The held row's Retry after a failed ⌘⌥S handoff: no second confirm —
+   *  the user already said yes to it. */
   async function retrySave(id: number) {
     const h = get(activeProjectHandle);
     if (h == null) return;
     try {
-      await saveSession(h, id);
+      await continueInOtherAgent(h, id);
     } catch (e) {
-      flashNotice(`Could not save ${rowLabel(get(projects).get(h)?.sessions.find((x) => x.id === id)?.kind, id)}: ${e}`, 8000);
+      flashNotice(`Could not hand off ${rowLabel(get(projects).get(h)?.sessions.find((x) => x.id === id)?.kind, id)}: ${e}`, 8000);
     }
   }
 
@@ -1082,7 +1079,7 @@
     const s = p?.sessions.find((x) => x.id === id);
     let why: string | null = null;
     if (!p || !s || s.kind === "shell" || s.exited || s.failed) why = "That claude isn't running";
-    else if (saveStatusOf(handle, id)) why = "That claude was saved and stopped";
+    else if (saveStatusOf(handle, id)) why = "That claude was handed off and stopped";
     else if (dialogOpen(handle, id)) why = "Answer the open question first";
     else {
       const box = terminals.promptBox(handle, id);
@@ -1131,7 +1128,7 @@
     // The phone's Compact button: ⌘⇧K on that claude, toggled.
     if (action === "compact") {
       if (id == null) return remoteReply(rid, false, "No claude to compact");
-      const why = saveStatusOf(handle, id) ? "That claude was saved and stopped" : toggleCompact(handle, id);
+      const why = saveStatusOf(handle, id) ? "That claude was handed off and stopped" : toggleCompact(handle, id);
       return remoteReply(rid, why == null, why);
     }
     if (action === "close") {
@@ -1213,47 +1210,22 @@
   }
 
   /**
-   * ⌘S: save one claude's work as a handoff doc in the repo (`saves.rs`), and
-   * end it. Saving means the user is done with this claude, so the backend stops
-   * it at once and its pane stays locked (`SaveOverlay`) until the save ends and
-   * the user closes it — no wondering later whether it moved on since. Asked
-   * first; refused mid-turn and over an open question, since the save is the
-   * last word on the conversation.
+   * ⌘S: copy this claude's conversation into the repo's `mulpex/sessions/`
+   * (`saves.rs`), named after its row, so ⌘L can continue it later even after
+   * Claude Code has deleted its own copy. Instant, no confirm, and the claude
+   * keeps running; a second ⌘S updates the copy.
    */
   async function saveInstance(handle: ProjectHandle, id: number) {
     const p = get(projects).get(handle);
     const s = p?.sessions.find((x) => x.id === id);
     if (!p || !s) return;
     if (s.kind === "shell") {
-      flashNotice(`term #${id} can't be saved — only a claude or a codex has a conversation.`, 4000);
+      flashNotice(`term #${id} can't be saved — only a claude has a conversation.`, 4000);
       return;
     }
-    const sv = get(saves).get(id);
-    if (sv) {
-      // A row ⌘S already holds: the lock card is the way forward.
-      if (sv.state === "error") void retrySave(id);
-      else flashToast(sv.state === "done" ? "Already saved — close it" : "Already saving");
-      return;
-    }
-    // The backend decides: a `working` claude whose turn is over and only has
-    // background work left may be saved (`Core::save_refusal`).
-    const why = await saveCheck(handle, id).catch((e) => String(e));
-    if (why) {
-      flashToast(why);
-      return;
-    }
-    const who = s.name ? `${rowLabel(s.kind, id)} (${s.name})` : rowLabel(s.kind, id);
-    const bg = p.statuses.get(id) === "working" ? "\n\nIts background commands will be stopped too." : "";
-    const ok = await confirm(`Save ${who}? It will stop now and close once saved.${bg}`, {
-      title: "Save Session",
-      kind: "info",
-      okLabel: "Save",
-      cancelLabel: "Cancel",
-    });
-    terminals.refocus();
-    if (!ok) return;
     try {
-      await saveSession(handle, id);
+      const saved = await saveSession(handle, id);
+      flashToast(`Saved ✓ ${saved.title} — ⌘L to load it`);
     } catch (e) {
       flashNotice(`Could not save ${rowLabel(s.kind, id)}: ${e}`, 8000);
     }
@@ -1324,7 +1296,7 @@
     const s = p?.sessions.find((x) => x.id === id);
     let why: string | null = null;
     if (!p || !s || s.kind !== "codex" || s.exited || s.failed) why = "not a running codex";
-    else if (saveStatusOf(handle, id)) why = "it is being saved";
+    else if (saveStatusOf(handle, id)) why = "it is being handed off";
     else if (p.statuses.get(id) !== "waiting") why = "it is not idle";
     else {
       const box = terminals.promptBox(handle, id);
@@ -1473,9 +1445,6 @@
       case "load_session":
         if (h != null) loadFor = h;
         break;
-      case "import_docs":
-        if (h != null) importFor = h;
-        break;
       case "remote_control":
         // A remote tab in front: that host's Remote Control (devices, pairing).
         remoteFor = get(activeHost);
@@ -1549,7 +1518,7 @@
           hostFrontendAction(slotOf(h), h, cur, "compact").catch((e) => flashToast(String(e)));
           break;
         }
-        const why = saveStatusOf(h, cur) ? "That claude was saved and stopped" : toggleCompact(h, cur);
+        const why = saveStatusOf(h, cur) ? "That claude was handed off and stopped" : toggleCompact(h, cur);
         if (why) flashToast(why);
         break;
       }
@@ -2067,36 +2036,6 @@
   {/if}
   {#if $rename}
     <RenameDialog />
-  {/if}
-  {#if importFor != null}
-    <ImportDialog
-      handle={importFor}
-      onclose={() => {
-        importFor = null;
-        terminals.refocus();
-      }}
-      onapplied={(r) => {
-        importFor = null;
-        terminals.refocus();
-        const parts = [
-          r.saves && `${r.saves} save(s)`,
-          r.guides && `${r.guides} guide(s)`,
-          r.deleted && `${r.deleted} deleted`,
-          r.skipped && `${r.skipped} skipped`,
-        ].filter(Boolean);
-        const bad = r.errors.length > 0 || r.commit_error != null || r.leftovers.length > 0;
-        flashNotice(
-          `Imported: ${parts.join(", ") || "nothing"}.` +
-            (r.errors.length ? ` ${r.errors.length} failed: ${r.errors.join("; ")}.` : "") +
-            (r.commit ? ` Committed ${r.commit}.` : "") +
-            (r.commit_error ? ` NOT committed (files are changed): ${r.commit_error}` : "") +
-            (r.leftovers.length
-              ? ` Still pointing at a deleted doc: ${r.leftovers.join("; ")}`
-              : ""),
-          bad ? 15000 : 8000,
-        );
-      }}
-    />
   {/if}
   {#if pickerHost != null}
     <RemoteProjectPicker

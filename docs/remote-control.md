@@ -59,7 +59,7 @@ Claudes run with `--dangerously-skip-permissions`, so this is full control of th
   `Board.svelte` (columns as swipeable pages, a card screen, comments, images, attach via the file
   input) re-fetches whenever `board_rev` changes; it opens from a row's `▦ n` badge or the chat
   header's "Board". No column editing on the phone.
-- **Chat** — from the transcript `.jsonl` (`saves.rs::transcript_path`, re-resolved every 2 s since
+- **Chat** — from the transcript `.jsonl` (`handoff_doc.rs::transcript_path`, re-resolved every 2 s since
   an in-TUI `/resume` moves it). Shown: human prompts (`origin.kind == "human"`), assistant text,
   tool calls collapsed with their results joined by id; task-notification wakes and interrupts as
   system lines. Hidden: thinking, `isMeta`, sidechain, all bookkeeping entry types. First load reads
