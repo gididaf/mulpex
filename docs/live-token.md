@@ -33,7 +33,10 @@ updates constantly.
 - **Measured 2026-11-30** against Token Manager's branch on a fixture instance (fake accounts and
   secrets, a throwaway HOME): the list, a switch (the token file became the new account's token,
   and the daemon's refresh then kept fetching it), `not-allowed`, `suspended` and no-`curlcfg` all
-  render as intended. A switch through the real server was not yet measured.
+  render as intended. Against the real server (gidi-dev-mulpex, once allowed): the list came back (6
+  accounts, the current one marked) and a switch to the current account answered 200 without moving
+  anything; a real claude answered through the proxy. A switch to ANOTHER account on the real
+  server was not measured (it would have moved the user's live claudes).
 - **The proxy runs in the PTY daemon** (`crates/mulpex-ptyd/src/daemon/live_token.rs`), since
   2026-10-19: claudes outlive an app restart (docs/ptyd.md), and the port they call has to be
   served while the app is down. The app pushes the config (`live_token::push`: the token file, the
