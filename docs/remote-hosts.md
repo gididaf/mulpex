@@ -120,6 +120,30 @@ When ⌘⇧R replaces a session's process, the old tap's receiver disconnects an
 re-subscribes the new one (a replay from spawn). Separately, `session-restarted` (now emitted by
 `restart_session`) is what makes **every** window rebind its own pane.
 
+## Lazy mirrors (2026-11-30)
+
+A remote pane streams to this Mac only while it is **shown or among the last `LIVE_MIRRORS` (8)
+shown** (`terminals.ts::attachMirror` / `detachMirror`, an LRU of keys). Every other mirror keeps
+its xterm and last screen, sends `unsub`, and is re-attached — a fresh `snap` — when shown again.
+
+**Why.** Every remote pane used to subscribe the moment its xterm was built, so an app restart (or
+an update, which restarts the hosts too) made every host replay every pane at once: a ring that
+still held everything since spawn (`start == 0`) went out whole, up to `CLAUDE_TAIL_BYTES` = 2 MB
+of claude's repaints per pane, all through the relay and into one webview thread. The user saw
+1–2 s per typed character for minutes after each update, with ~80 panes on two hosts.
+
+**Host side.** A new mirror waits for this window's screen snapshot (`host-serialize`) whenever
+`wants_snapshot`: the ring no longer starts at spawn, **or** it holds more than
+`RING_REPLAY_MAX` (64 KB). Only a small ring from spawn is replayed as is. The snapshot carries
+`SNAPSHOT_SCROLLBACK` (2000) lines of scrollback, so a freshly opened mirror has less history than
+the host's own pane; the screen itself is exact.
+
+**Measured** (`scripts/bench-remote-restart.sh`, two hidden apps + a local relay, a host with 40
+panes × 1.8 MB, the Mac then starts): before — 77 MB sent by the host, a typed line echoed in
+1.8 s; after — 0.2 MB, the echo at the harness's polling floor (~1 s), and opening a pane not yet
+loaded 1.8 s including ~1 s of harness polling; that pane's screen identical to the host's.
+`scripts/test-remote-hosts.sh` opens each row before comparing it (`show`), as a person would.
+
 ## The geometry lease
 
 Every PTY has one geometry (root CLAUDE.md), so two windows cannot both size them:

@@ -72,6 +72,17 @@ const MAX_BACKLOG: usize = 8 * 1024 * 1024;
 /// How long this window's xterm gets to serialize a screen before the raw ring
 /// is sent instead (a minimized window's webview can be throttled).
 const SNAPSHOT_WAIT: Duration = Duration::from_secs(3);
+/// A ring holding everything since spawn is replayed as is only while it is
+/// this small; past it, a mirror starts from this window's screen (tens of KB)
+/// instead of up to 2 MB of claude's repaints — the bulk of what an app
+/// restart used to push through the relay (docs/remote-hosts.md "Lazy
+/// mirrors").
+const RING_REPLAY_MAX: u64 = 64 * 1024;
+
+/// Whether a new mirror of `tap` waits for this window's screen snapshot.
+fn wants_snapshot(tap: &DesktopTap) -> bool {
+    tap.start > 0 || tap.total - tap.start > RING_REPLAY_MAX
+}
 /// The most one remote desktop may upload in one go.
 const MAX_UPLOAD: u64 = 100 * 1024 * 1024;
 /// Uploads are kept this long, then pruned.
@@ -648,12 +659,12 @@ fn subscribe(desk: &mut Desk, h: ProjectHandle, id: usize) -> Option<String> {
         return Some(json!({"t": "gone", "h": h, "id": id}).to_string());
     };
     let rid = b64(&super::crypto::random32()[..12]);
-    if tap.start > 0 {
+    if wants_snapshot(&tap) {
         if let Some(app) = app() {
             let _ = app.emit("host-serialize", json!({"rid": rid, "handle": h, "id": id}));
         }
     }
-    // A tap whose ring holds everything since spawn needs no snapshot: the
+    // A small ring that holds everything since spawn needs no snapshot: the
     // next pass replays it (`compose`).
     desk.subs.insert((h, id), Sub::Pending { rid, tap, since: Instant::now() });
     None
@@ -666,7 +677,7 @@ fn pump_subs(desk: &mut Desk, geo: (u16, u16), out: &mut Vec<String>) {
         let promote = match desk.subs.get(&(h, id)) {
             Some(Sub::Pending { rid, tap, since }) => {
                 let reply = take_snap(rid);
-                if reply.is_none() && tap.start > 0 && since.elapsed() < SNAPSHOT_WAIT {
+                if reply.is_none() && wants_snapshot(tap) && since.elapsed() < SNAPSHOT_WAIT {
                     continue;
                 }
                 Some(reply)

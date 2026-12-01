@@ -81,9 +81,13 @@ start_a() { MULPEX_DEBUG_DUMP=1 MULPEX_DEBUG_REMOTE=1 MULPEX_HOME="$WORK/A" MULP
 start_b() { MULPEX_DEBUG_DUMP=1 MULPEX_HOME="$WORK/B" "$BIN" >"$WORK/B.log" 2>&1 & B=$!; PIDS+=($B); }
 N=0
 req() { N=$((N + 1)); printf '%s' "$1" >"$(SD)/termreq/$(printf %016d $N)-t.json"; }
+# Mirrors stream only once shown (terminals.ts LIVE_MIRRORS): open the row on
+# this Mac first, as a person would, then compare.
+show() { mkdir -p "$WORK/B/drive"; printf '{"click":".row .body","text":"term #%s"}' "$1" >"$WORK/B/drive/$(date +%s%N).json"; sleep 3; }
 check() { # $1 scenario, then the terminal ids
   local name=$1; shift
   for id in "$@"; do
+    show "$id"
     if diff <(tail -n +2 "$WORK/A/dump/1-$id.txt") <(tail -n +2 "$WORK/B/dump/4294967297-$id.txt") >/dev/null 2>&1; then
       echo "  ✓ $name: term#$id IDENTICAL"
     else

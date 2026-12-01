@@ -86,7 +86,20 @@ interface Entry {
    *  offset a serialized screen corresponds to (`serialize`). */
   received: number;
   ser: SerializeAddon;
+  /** Mirrors only: streaming from its host right now (`attachMirror`). */
+  live?: boolean;
+  /** Mirrors only: bumped on every attach, so frames still in flight from a
+   *  stream that was dropped are ignored. */
+  gen?: number;
 }
+
+/** How many remote panes stream at once: the one shown and the most recently
+ *  shown ones. The rest are attached when shown again (a screen snapshot).
+ *  Mirroring every pane of every host made an app restart pull ~2 MB of
+ *  history per pane through the relay at once — measured 77 MB for 40 panes,
+ *  with a typed line taking 1.8 s to echo (`scripts/bench-remote-restart.sh`).
+ *  docs/remote-hosts.md "Lazy mirrors". */
+export const LIVE_MIRRORS = 8;
 
 /** One frame of a remote pane's stream (`client.rs::on_message`). */
 type MirrorFrame =
@@ -105,6 +118,8 @@ function keyOf(handle: number, id: number): string {
 
 class TerminalManager {
   private entries = new Map<string, Entry>();
+  /** Keys of the streaming mirrors, most recently shown first. */
+  private liveMirrors: string[] = [];
   private activeKey: string | null = null;
   private cols = 80;
   private rows = 24;
@@ -309,9 +324,30 @@ class TerminalManager {
     }
 
     const entry: Entry = { handle, id, term, fit, container, slot, received: 0, ser };
-    if (slot) {
-      // A remote host's pane: its screen, then every byte and resize after it,
-      // in the order they happened there (`remote/desktop.rs`).
+    if (!slot) {
+      attachSession(handle, id, this.localChannel(entry));
+    }
+    this.entries.set(key, entry);
+    container.style.visibility = key === this.activeKey ? "visible" : "hidden";
+    // A mirror streams only once shown (`LIVE_MIRRORS`).
+    if (slot && key === this.activeKey) this.attachMirror(key);
+  }
+
+  /** Start (or restart) mirror `key`'s stream: its host's screen, then every
+   *  byte and resize after it, in the order they happened there
+   *  (`remote/desktop.rs`). Keeps it among the live ones and drops the oldest
+   *  beyond `LIVE_MIRRORS`. */
+  private attachMirror(key: string): void {
+    const entry = this.entries.get(key);
+    if (!entry || !entry.slot) return;
+    this.liveMirrors = [key, ...this.liveMirrors.filter((k) => k !== key)];
+    for (const old of this.liveMirrors.splice(LIVE_MIRRORS)) this.detachMirror(old);
+    if (entry.live) return;
+    const { term, slot, handle, id } = entry;
+    const gen = (entry.gen ?? 0) + 1;
+    entry.gen = gen;
+    entry.live = true;
+    {
       const channel = new Channel<MirrorFrame>();
       // A resize reflows the scrollback, and xterm can leave the view
       // scrolled up afterwards; a mirror that was following the bottom keeps
@@ -325,6 +361,7 @@ class TerminalManager {
           if (atBottom) term.scrollToBottom();
         });
       channel.onmessage = (f) => {
+        if (entry.gen !== gen) return;
         if (f.t === "snap") {
           term.reset();
           if (term.cols !== f.cols || term.rows !== f.rows) term.resize(f.cols, f.rows);
@@ -336,12 +373,20 @@ class TerminalManager {
         }
       };
       void invoke("host_attach", { host: slot, projectHandle: handle, id, channel });
-    } else {
-      attachSession(handle, id, this.localChannel(entry));
     }
-    this.entries.set(key, entry);
-    container.style.visibility = key === this.activeKey ? "visible" : "hidden";
   }
+
+  /** Stop mirror `key`'s stream; its xterm keeps the last screen until it is
+   *  shown again and re-attached. */
+  private detachMirror(key: string): void {
+    this.liveMirrors = this.liveMirrors.filter((k) => k !== key);
+    const e = this.entries.get(key);
+    if (!e || !e.slot || !e.live) return;
+    e.live = false;
+    e.gen = (e.gen ?? 0) + 1;
+    void invoke("host_detach", { host: e.slot, projectHandle: e.handle, id: e.id }).catch(() => {});
+  }
+
 
   /** An exited terminal stays visible and scrollable but stops accepting input.
    *  Without this, typing into a dead shell is a silent no-op: the write lands
@@ -429,7 +474,11 @@ class TerminalManager {
     const key = keyOf(handle, id);
     const e = this.entries.get(key);
     if (!e) return;
-    if (e.slot) void invoke("host_detach", { host: e.slot, projectHandle: handle, id }).catch(() => {});
+    if (e.slot) {
+      if (e.live) void invoke("host_detach", { host: e.slot, projectHandle: handle, id }).catch(() => {});
+      e.gen = (e.gen ?? 0) + 1;
+      this.liveMirrors = this.liveMirrors.filter((k) => k !== key);
+    }
     e.term.dispose();
     this.entries.delete(key);
   }
@@ -450,6 +499,7 @@ class TerminalManager {
       e.container.style.visibility = ekey === this.activeKey ? "visible" : "hidden";
     }
     const e = this.activeKey ? this.entries.get(this.activeKey) : undefined;
+    if (e?.slot && this.activeKey) this.attachMirror(this.activeKey);
     this.refit();
     if (e) e.term.focus();
   }
