@@ -336,6 +336,36 @@ missing `command`, so a model-armed `Monitor` (always has a command) can never b
 Prefix only — the URL and the reason vary. Pinned by `an_artifact_watch_is_a_watcher`; replayed
 through the real helper: shipped → `working`, fixed → `waiting` + `watching`.
 
+#### The fourth watcher, and asking instead of guessing (2026-12-01)
+
+`monorepo#1` reported that every session arming the claude-needs-me Telegram watcher (the
+user's own plugin; its SessionStart hook says to arm a Monitor on
+`node ".../plugins/cache/claude-needs-me/claude-needs-me/0.2.0/hooks/watch.mjs"`) sat on yellow
+forever, that `watchers.txt` was found only by running `strings` on the helper, and that its
+first line (`claude-needs-me/hooks/watch.mjs`) silently matched nothing — the cache path repeats
+the plugin name and carries a version.
+
+- **Built in now**, as `BUILTIN_WATCHER_PAIRS`: a command matches only if it holds *both*
+  `claude-needs-me` and `/hooks/watch.mjs`. Either alone is too common (another plugin's
+  `hooks/watch.mjs`; a test run inside the claude-needs-me repo). Pinned by
+  `claude_needs_mes_watcher_is_built_in`.
+- **The long-runner hint.** A never-ending Monitor and a long build arrive at `Stop` in the same
+  shape (`type: shell`, a command — the hub listener's own Monitor is `shell` too), so Mulpex
+  cannot tell them apart; the instance can, it armed it. So `stop` records every running
+  **non-watcher** task with the time it was first seen (`bgseen/<id>`, keyed by task id), and on
+  the next **user** turn (`nudges_welcome`) that finds one running for 10+ minutes,
+  `long_runner_hint` names the exact command, the absolute `watchers.txt` path, and asks for a
+  fragment that appears verbatim — which is what fixes both the discoverability and the
+  silent-mismatch problems at the moment they bite. Once per command per instance (the `hinted`
+  list survives re-arming under a new task id); real work is told to ignore it. Claude only.
+  Pinned by `a_long_running_task_is_hinted_once`; driven through the real helper (`hook stop`
+  then `hook userpromptsubmit`, `first` back-dated 700 s): shown once, not on a second user turn,
+  never on a `<task-notification>` turn.
+- **Not done:** a line in `HUB_RULES` (every-turn cost for a once-in-a-while fact; the hint
+  arrives exactly when it matters), flagging `watchers.txt` lines that match nothing (only one
+  instance's tasks are visible to any hook), and treating SessionStart-armed Monitors as
+  watchers (the payload does not say who armed a task).
+
 #### `watching/<id>`: idle to the sidebar, busy to the updater
 
 Going green cost the updater's busy guard, which reads the status word — and a watcher *is* a

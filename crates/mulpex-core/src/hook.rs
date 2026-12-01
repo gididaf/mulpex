@@ -570,6 +570,10 @@ fn stop(ctx: &Ctx) -> anyhow::Result<()> {
     // word above stays honest (`waiting`), and this is the only hook that can see
     // the task list at all.
     set_watching_flag(ctx, watcher_running(payload.as_ref(), &patterns));
+    // What is still running and since when, for `long_runner_hint`.
+    if ctx.agent == Agent::Claude {
+        record_background_tasks(ctx, payload.as_ref(), &patterns, now());
+    }
     // Same payload, same reason it can only be read here: this is the only hook
     // that is told which listeners are running.
     if ctx.agent == Agent::Claude {
@@ -994,6 +998,22 @@ const BUILTIN_WATCHER_MARKERS: &[&str] = &[
     "agentalk-loop.sh",
 ];
 
+/// Watchers that need **every** fragment to match, because each fragment alone
+/// is too common to trust. claude-needs-me (the user's own Telegram bridge,
+/// github.com/gididaf/claude-needs-me) tells every session, from its
+/// SessionStart hook, to arm a Monitor that never ends:
+///
+/// ```text
+/// node "/home/gidi/.claude/plugins/cache/claude-needs-me/claude-needs-me/0.2.0/hooks/watch.mjs"
+/// ```
+///
+/// Reported by `monorepo#1`, 2026-12-01: every session that armed it sat on
+/// `working` forever. The cache path repeats the plugin name and carries a
+/// version, so a guessed `claude-needs-me/hooks/watch.mjs` never matches; the
+/// pair below survives a version bump and a different home. `/hooks/watch.mjs`
+/// alone would also exempt any other plugin's script of that name.
+const BUILTIN_WATCHER_PAIRS: &[&[&str]] = &[&["claude-needs-me", "/hooks/watch.mjs"]];
+
 /// The file the user extends the watcher list with: one command substring per
 /// line, `#` comments and blank lines ignored. Read fresh on every `Stop`, so a
 /// line added to it takes effect at the next turn end with no restart.
@@ -1047,6 +1067,7 @@ const WATCHERS_TEMPLATE: &str = "\
 #   /tmp/agentalk-session-        agentalk's poll loop
 #   /tmp/agentalk-events-         agentalk's events tail
 #   agentalk-loop.sh              agentalk's loop script
+#   claude-needs-me + /hooks/watch.mjs   claude-needs-me's Telegram watcher
 #   (a published claude.ai Artifact's live-updates watch — matched by Claude
 #    Code's own label, since it has no command)
 #
@@ -1082,6 +1103,9 @@ fn seed_watchers_template_at(path: &Path) {
 pub fn command_is_watcher(command: &str, user_patterns: &[String]) -> bool {
     command_is_hub_listener(command)
         || BUILTIN_WATCHER_MARKERS.iter().any(|m| command.contains(m))
+        || BUILTIN_WATCHER_PAIRS
+            .iter()
+            .any(|all| all.iter().all(|m| command.contains(m)))
         || user_patterns.iter().any(|p| command.contains(p.as_str()))
 }
 
@@ -1184,6 +1208,135 @@ fn note_listener_needs_replacing(ctx: &Ctx, payload: Option<&serde_json::Value>)
     } else {
         let _ = std::fs::remove_file(relisten_path(ctx));
     }
+}
+
+/// How long a background task must have kept a row `working` before the
+/// instance is asked whether it is really a watcher.
+const LONG_RUNNER_SECS: u64 = 600;
+
+/// Longest command quoted in the hint; the rest is elided. The listener's old
+/// shell form was ~400 characters, and the context budget is shared.
+const LONG_RUNNER_CMD_MAX: usize = 300;
+
+fn bgseen_path(ctx: &Ctx) -> PathBuf {
+    ctx.state_dir.join(crate::BGSEEN_DIR).join(ctx.id_str())
+}
+
+fn load_bgseen(ctx: &Ctx) -> serde_json::Value {
+    std::fs::read_to_string(bgseen_path(ctx))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .filter(|v: &serde_json::Value| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+fn save_bgseen(ctx: &Ctx, seen: &serde_json::Value) {
+    let path = bgseen_path(ctx);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, seen.to_string());
+}
+
+/// At `Stop`, the only hook that sees `background_tasks`: remember every
+/// **non-watcher** task that still runs, keyed by task id, with the time it was
+/// first seen. A task gone from the payload is dropped; the `hinted` list is
+/// kept, so one command is asked about once per instance, not once per arming.
+///
+/// Why a hint and not a guess: a never-ending Monitor and a long build arrive
+/// in the same shape (`type: shell`, a command, `status: running` — the hub
+/// listener's own Monitor is `shell`), so Mulpex cannot tell them apart. The
+/// instance can — it armed the thing.
+fn record_background_tasks(
+    ctx: &Ctx,
+    payload: Option<&serde_json::Value>,
+    patterns: &[String],
+    now: u64,
+) {
+    let mut seen = load_bgseen(ctx);
+    let old = seen.get("tasks").cloned().unwrap_or_default();
+    let mut tasks = serde_json::Map::new();
+    for t in running_tasks(payload).filter(|t| !is_watcher(t, patterns)) {
+        let (Some(id), Some(command)) = (
+            t.get("id").and_then(|v| v.as_str()),
+            t.get("command").and_then(|v| v.as_str()),
+        ) else {
+            continue;
+        };
+        let first = old
+            .get(id)
+            .and_then(|e| e.get("first"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(now);
+        tasks.insert(id.to_string(), serde_json::json!({ "first": first, "command": command }));
+    }
+    let hinted_empty = seen
+        .get("hinted")
+        .and_then(|v| v.as_array())
+        .is_none_or(|a| a.is_empty());
+    if tasks.is_empty() && hinted_empty {
+        let _ = std::fs::remove_file(bgseen_path(ctx));
+        return;
+    }
+    seen["tasks"] = serde_json::Value::Object(tasks);
+    save_bgseen(ctx, &seen);
+}
+
+/// On a user turn: the tasks that were still running at the last turn end, have
+/// been for `LONG_RUNNER_SECS`, and were never hinted about — told once, with
+/// the exact command, so a `watchers.txt` line can be copied from it rather
+/// than guessed (`monorepo#1` guessed `claude-needs-me/hooks/watch.mjs`, which
+/// the real cache path never contains, and nothing said it didn't match).
+fn long_runner_hint(ctx: &Ctx, now: u64) -> Option<String> {
+    let mut seen = load_bgseen(ctx);
+    let mut hinted: Vec<String> = seen
+        .get("hinted")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let mut fresh: Vec<String> = Vec::new();
+    if let Some(tasks) = seen.get("tasks").and_then(|v| v.as_object()) {
+        for e in tasks.values() {
+            let first = e.get("first").and_then(|v| v.as_u64()).unwrap_or(now);
+            let Some(command) = e.get("command").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if now.saturating_sub(first) >= LONG_RUNNER_SECS
+                && !hinted.iter().any(|h| h == command)
+                && !fresh.iter().any(|h| h == command)
+            {
+                fresh.push(command.to_string());
+            }
+        }
+    }
+    if fresh.is_empty() {
+        return None;
+    }
+    let listed: Vec<String> = fresh
+        .iter()
+        .map(|c| {
+            if c.chars().count() > LONG_RUNNER_CMD_MAX {
+                let cut: String = c.chars().take(LONG_RUNNER_CMD_MAX).collect();
+                format!("  {cut}…")
+            } else {
+                format!("  {c}")
+            }
+        })
+        .collect();
+    hinted.extend(fresh);
+    seen["hinted"] = serde_json::json!(hinted);
+    save_bgseen(ctx, &seen);
+    Some(format!(
+        "[Mulpex] Your sidebar row has shown WORKING for 10+ minutes, even while idle, \
+because this background task of yours is still running:\n{}\n\
+If it is a WATCHER — meant to run until stopped, like a Monitor, a poll loop or a \
+`tail -f` — Mulpex cannot tell, and counts it as work in flight. Fix: add one line to \
+{} holding a short fragment that appears VERBATIM in the command above (one substring \
+per line; it takes effect at your next turn end), and tell the user you did. If it is \
+real work (a build, tests, a dev server in use), ignore this. Said once per command.",
+        listed.join("\n"),
+        watchers_path().display()
+    ))
 }
 
 fn background_flag(ctx: &Ctx) -> PathBuf {
@@ -1928,6 +2081,11 @@ fn userpromptsubmit(ctx: &Ctx) -> anyhow::Result<()> {
     }
     if welcome && !instance_named(ctx) {
         parts.push(AUTO_NAME_NUDGE.to_string());
+    }
+    if welcome && ctx.agent == Agent::Claude {
+        if let Some(hint) = long_runner_hint(ctx, now()) {
+            parts.push(hint);
+        }
     }
     // Last, and only in the room left: it is the one part that grows with the
     // project (an orchestrator with a dozen workers wrote 14 KB, and the model
@@ -3142,6 +3300,79 @@ mod tests {
         assert!(watching_flag(&ctx).exists(), "the subdir is rebuilt, not assumed");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// claude-needs-me's Telegram watcher, verbatim as `monorepo#1` found it
+    /// running (2026-12-01), is built in — and only the pair matches, so another
+    /// plugin's `hooks/watch.mjs` is still work.
+    #[test]
+    fn claude_needs_mes_watcher_is_built_in() {
+        let real = r#"node "/home/gidi/.claude/plugins/cache/claude-needs-me/claude-needs-me/0.2.0/hooks/watch.mjs""#;
+        assert!(command_is_watcher(real, NO_WATCHERS));
+        assert!(command_is_watcher(
+            "node /Users/x/.claude/plugins/cache/claude-needs-me/claude-needs-me/0.3.1/hooks/watch.mjs",
+            NO_WATCHERS
+        ));
+        assert!(!command_is_watcher("node /p/other-plugin/1.0/hooks/watch.mjs", NO_WATCHERS));
+        assert!(!command_is_watcher("cd claude-needs-me && npm test", NO_WATCHERS));
+        let dir = std::env::temp_dir().join(format!("mulpex-cnm-{}", crate::persist::new_uuid()));
+        std::fs::create_dir_all(dir.join("bg")).unwrap();
+        let ctx = test_ctx(&dir, 2);
+        let p = stop_with(vec![shell_task("b1", "Telegram messages (claude-needs-me)", real)]);
+        assert!(!background_work_running(&ctx, Some(&p), NO_WATCHERS));
+        assert!(watcher_running(Some(&p), NO_WATCHERS));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A non-watcher task that has kept the row `working` for 10 minutes is
+    /// named to the instance once, with its exact command; watchers, subagents
+    /// and short tasks never are.
+    #[test]
+    fn a_long_running_task_is_hinted_once() {
+        let dir = std::env::temp_dir().join(format!("mulpex-longrun-{}", crate::persist::new_uuid()));
+        std::fs::create_dir_all(dir.join("bg")).unwrap();
+        let ctx = test_ctx(&dir, 5);
+        let t0 = 1_000_000;
+        let cmd = "node /opt/x/poll-forever.mjs";
+        let p = stop_with(vec![
+            shell_task("b1", "poll", cmd),
+            shell_task("b2", "hub", LISTENER_CMD),
+            serde_json::json!({"id":"a1","type":"subagent","status":"running","description":"x"}),
+        ]);
+        record_background_tasks(&ctx, Some(&p), NO_WATCHERS, t0);
+        assert!(long_runner_hint(&ctx, t0 + LONG_RUNNER_SECS - 1).is_none(), "too soon");
+        // A later turn end keeps the first-seen time.
+        record_background_tasks(&ctx, Some(&p), NO_WATCHERS, t0 + 300);
+        let hint = long_runner_hint(&ctx, t0 + LONG_RUNNER_SECS).expect("hinted at 10 min");
+        assert!(hint.contains(cmd));
+        assert!(hint.contains(WATCHERS_FILE));
+        assert!(!hint.contains("listen"), "the hub listener is a watcher: {hint}");
+        assert!(long_runner_hint(&ctx, t0 + 5000).is_none(), "once per command");
+
+        // Re-armed under a new task id: still not asked again.
+        let again = stop_with(vec![shell_task("b9", "poll", cmd)]);
+        record_background_tasks(&ctx, Some(&again), NO_WATCHERS, t0 + 6000);
+        assert!(long_runner_hint(&ctx, t0 + 9000).is_none());
+
+        // A task that ended is forgotten; with nothing hinted the file goes away.
+        let dir2 = std::env::temp_dir().join(format!("mulpex-longrun-{}", crate::persist::new_uuid()));
+        std::fs::create_dir_all(dir2.join("bg")).unwrap();
+        let ctx2 = test_ctx(&dir2, 1);
+        record_background_tasks(&ctx2, Some(&p), NO_WATCHERS, t0);
+        record_background_tasks(&ctx2, payload(STOP_IDLE).as_ref(), NO_WATCHERS, t0 + 700);
+        assert!(!bgseen_path(&ctx2).exists());
+        assert!(long_runner_hint(&ctx2, t0 + 9000).is_none());
+
+        // A user pattern makes it a watcher: never recorded.
+        let dir3 = std::env::temp_dir().join(format!("mulpex-longrun-{}", crate::persist::new_uuid()));
+        std::fs::create_dir_all(dir3.join("bg")).unwrap();
+        let ctx3 = test_ctx(&dir3, 1);
+        record_background_tasks(&ctx3, Some(&p), &["poll-forever".to_string()], t0);
+        assert!(long_runner_hint(&ctx3, t0 + 9000).is_none());
+
+        for d in [dir, dir2, dir3] {
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     /// The user's own list: one command substring per line, `#` comments and

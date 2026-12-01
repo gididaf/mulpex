@@ -233,6 +233,14 @@ pub const LISTENERS_DIR: &str = "listeners";
 /// Written by `hook::stop`, read by `state::hub_snapshot`.
 pub const WATCHING_DIR: &str = "watching";
 
+/// `bgseen/<id>` = JSON: the non-watcher background tasks that instance ended
+/// its last turn holding, each with the time it was first seen, plus the
+/// commands it has already been told about. Feeds the one-time "this task has
+/// kept your row WORKING for 10 minutes — is it a watcher?" hint
+/// (`hook::long_runner_hint`). Written by `hook::stop`, read by
+/// `hook::userpromptsubmit`.
+pub const BGSEEN_DIR: &str = "bgseen";
+
 /// `ctx/<id>` = how full that instance's context window is, in percent, as
 /// Claude Code itself reports it to a statusline command
 /// (`context_window.used_percentage`). Written by `statusline::run`.

@@ -36,7 +36,7 @@ Traps that live in this crate specifically:
 
 - **A bare integer filename at the state-dir root is scanned as an instance status file**
   (`mcp::live_ids`). Any new per-instance flag goes in a subdir — `bg/`, `watching/`, `compacting/`,
-  `armed/`, `relisten/`, `pids/`, `listeners/`,
+  `armed/`, `bgseen/`, `relisten/`, `pids/`, `listeners/`,
   `named/`, `namenudge/`, `spawning/`, `resumed/`, `sessionid/`, `quietturn/`, `ctx/`,
   `dialog/`, `secrets/`, `agents/`, `transcript/`, `agentready/`, `wake/`, `compactreq/`, `deaf/`, `closeself/`,
   `questions/` (`questions/<id>/<qid>.json`, plus `questions/ids/` for unique qids),
@@ -103,6 +103,9 @@ Traps that live in this crate specifically:
   match `command_is_hub_listener` alone: those re-arm and kill things, and they must only ever do
   that to Mulpex's own listener. A watcher also writes `watching/<id>` separately from `bg/<id>`,
   because the status word and the updater's busy guard want opposite answers about it.
+  A non-watcher task still running 10 min after it was first seen gets a once-per-command hint
+  to the instance (`bgseen/<id>`, `long_runner_hint`) — the model, not Mulpex, knows whether it
+  is a watcher.
   → [../../docs/sessions.md](../../docs/sessions.md)
 - **Don't report a default as a fact.** `status_of` returns `waiting` for a *missing* file, and that
   ambiguity once made a 91 s spawn stall indistinguishable from a lost task.
