@@ -1,8 +1,9 @@
 <script lang="ts">
   // One card, full: it covers the Board tab (back / Esc returns). Title, column,
-  // assignee, detail, choices, the comment thread and a composer that takes
-  // pasted, dropped and picked images. Every change lands on the board at once
-  // and waits for UPDATE (the Board footer) to reach the card's claude.
+  // assignee, detail, questions (AskUserQuestion's own dialog, answered once and
+  // sent at once), the comment thread and a composer that takes pasted, dropped
+  // and picked images. Every change lands on the board at once and reaches the
+  // card's claude by itself once the user pauses (~2 s; no UPDATE button).
   //
   // Titles are plain text. Details and comments are Markdown, rendered only
   // through `renderMarkdownAuto` (DOMPurify; links and images dropped) — they come
@@ -15,6 +16,7 @@
   import { addr, addrIn } from "../agents";
   import { renderMarkdownAuto } from "../markdown";
   import ImageStrip from "./ImageStrip.svelte";
+  import QuestionForm from "./QuestionForm.svelte";
 
   let {
     handle,
@@ -141,24 +143,14 @@
   const who = (c: { by: string; who: number | null }) => (c.by === "user" ? "you" : c.who != null ? addrIn(claudes, c.who) : "claude");
   const assigneeGone = $derived(card.assignee != null && !claudes.some((s) => s.id === card.assignee));
 
-  // ── editing an unsent comment of the user's ─────────────────────────────────
-  let editing: { id: string; text: string; images: string[] } | null = $state(null);
-  async function saveEdit() {
-    if (!editing) return;
-    const e = editing;
-    if (!e.text.trim() && !e.images.length) {
-      if (await editBoard(handle, { op: "comment_delete", n: card.n, id: e.id })) editing = null;
-      return;
-    }
-    if (await editBoard(handle, { op: "comment_edit", n: card.n, id: e.id, text: e.text, images: [...e.images] })) editing = null;
-  }
-  // Sent by UPDATE (here or on the phone) while being edited: the edit is moot.
-  $effect(() => {
-    if (editing && !board.unsent.includes(editing.id)) editing = null;
-  });
-
-  function choose(c: string) {
-    void editBoard(handle, { op: "choose", n: card.n, choice: card.chosen === c ? null : c });
+  // ── the card's questions: answered once, sent at once ───────────────────────
+  const qKey = $derived(`board:${handle}:${card.n}`);
+  /** Who an answer reaches: the assignee, else the claude that asked. */
+  const asker = $derived(card.assignee ?? (card.author === "claude" ? card.by : null));
+  function answerOf(i: number): string {
+    const a = card.answer?.answers[i];
+    if (!a) return "";
+    return [...a.picks, ...(a.other?.trim() ? [a.other.trim()] : [])].join(", ");
   }
 
   async function del() {
@@ -234,47 +226,48 @@
       <ImageStrip {handle} ids={card.images} onremove={(id) => editBoard(handle, { op: "edit", n: card.n, images: card.images.filter((i) => i !== id) })} />
     </section>
 
-    {#if card.choices.length}
+    {#if card.questions?.length}
       <section>
-        <div class="sec-head"><span>Choose</span></div>
-        <div class="choices">
-          {#each card.choices as c (c)}
-            <button class="chip" class:on={card.chosen === c} dir="auto" onclick={() => choose(c)}>{c}</button>
-          {/each}
+        <div class="sec-head">
+          <span>Questions{asker != null ? ` from ${addrIn(claudes, asker)}` : ""}</span>
+          {#if card.answer}<span class="answered">{card.answer.dismissed ? "dismissed" : "answered"} · sent</span>{/if}
         </div>
+        {#if card.answer?.dismissed}
+          <div class="none">You dismissed these questions — the claude uses its own judgment.</div>
+        {:else if card.answer}
+          {#each card.questions as q, i (i)}
+            <div class="qa">
+              {#if q.header}<div class="qa-hdr" dir="auto">{q.header}</div>{/if}
+              <!-- Sanitized in renderMarkdownAuto. -->
+              <div class="qa-q md">{@html renderMarkdownAuto(q.question)}</div>
+              <div class="qa-a" dir="auto">{answerOf(i)}</div>
+              {#if card.answer.answers[i]?.notes}<div class="qa-n" dir="auto">Notes: {card.answer.answers[i].notes}</div>{/if}
+            </div>
+          {/each}
+        {:else}
+          <div class="qform">
+            <QuestionForm
+              draftKey={qKey}
+              rev={card.qrev}
+              questions={card.questions}
+              onanswer={(answers) => editBoard(handle, { op: "answer", n: card.n, qrev: card.qrev, answers })}
+              ondismiss={async () => {
+                await editBoard(handle, { op: "dismiss", n: card.n, qrev: card.qrev });
+              }}
+            />
+          </div>
+        {/if}
       </section>
-    {:else if card.chosen}
-      <div class="meta" dir="auto">chose: {card.chosen}</div>
     {/if}
 
     <section>
       <div class="sec-head"><span>Comments{card.comments.length ? ` · ${card.comments.length}` : ""}</span></div>
       {#each card.comments as c, ci (c.id || ci)}
-        {@const mine = c.by === "user" && !!c.id && board.unsent.includes(c.id)}
-        <div class="comment" class:by-claude={c.by === "claude"} class:unsent={mine}>
-          <span class="who">
-            {who(c)}{#if mine}<span class="unsent-tag" title="Not sent yet — you can still change it">not sent</span>{/if}
-            {#if mine && editing?.id !== c.id}
-              <span class="ctools">
-                <button class="link" onclick={() => (editing = { id: c.id, text: c.text, images: [...c.images] })}>Edit</button>
-                <button class="link" onclick={() => editBoard(handle, { op: "comment_delete", n: card.n, id: c.id })}>Delete</button>
-              </span>
-            {/if}
-          </span>
-          {#if editing?.id === c.id}
-            <!-- svelte-ignore a11y_autofocus -->
-            <textarea dir="auto" rows="3" bind:value={editing.text} autofocus
-              onkeydown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void saveEdit(); } }}></textarea>
-            <ImageStrip {handle} ids={editing.images} small onremove={(id) => editing && (editing.images = editing.images.filter((i) => i !== id))} />
-            <div class="row-end">
-              <button class="link" onclick={() => (editing = null)}>Cancel</button>
-              <button class="btn" onclick={saveEdit}>Save</button>
-            </div>
-          {:else}
-            <!-- Sanitized in renderMarkdownAuto. -->
-            {#if c.text}<div class="text md">{@html renderMarkdownAuto(c.text)}</div>{/if}
-            <ImageStrip {handle} ids={c.images} small />
-          {/if}
+        <div class="comment" class:by-claude={c.by === "claude"}>
+          <span class="who">{who(c)}</span>
+          <!-- Sanitized in renderMarkdownAuto. -->
+          {#if c.text}<div class="text md">{@html renderMarkdownAuto(c.text)}</div>{/if}
+          <ImageStrip {handle} ids={c.images} small />
         </div>
       {/each}
     </section>
@@ -284,7 +277,7 @@
     <textarea
       dir="auto"
       rows="2"
-      placeholder={card.assignee != null ? `Comment to ${addrIn(claudes, card.assignee)}… paste or drop images (⌘↩ adds; UPDATE tells it)` : "Comment… (no assignee: nobody is told)"}
+      placeholder={card.assignee != null ? `Comment to ${addrIn(claudes, card.assignee)}… paste or drop images (⌘↩ sends)` : "Comment… (no assignee: nobody is told)"}
       bind:value={text}
       onpaste={onpaste}
       onkeydown={onComposerKey}
@@ -431,24 +424,55 @@
     color: var(--text-dim);
     overflow-wrap: anywhere;
   }
-  .choices {
+  /* The dialog itself (`QuestionForm`) brings its own look; this only frames it. */
+  .qform {
     display: flex;
-    flex-wrap: wrap;
-    gap: 0.3rem;
-  }
-  .chip {
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.5rem 0.6rem;
     border: 1px solid var(--border);
-    background: none;
-    color: var(--text-dim);
-    font-size: 0.75rem;
-    padding: 0.15rem 0.55rem;
-    border-radius: 0.8rem;
+    border-radius: 6px;
+    background: var(--bg);
+  }
+  .answered {
+    flex: none !important;
+    font-size: 0.62rem;
+    text-transform: none;
+    color: var(--dot-working);
+  }
+  .qa {
+    padding: 0.35rem 0.5rem;
+    margin-bottom: 0.35rem;
+    border-radius: 5px;
+    border-inline-start: 2px solid var(--accent);
+    background: color-mix(in srgb, var(--text) 4%, transparent);
+  }
+  .qa-hdr {
+    font-size: 0.62rem;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--accent);
+    font-weight: 700;
     unicode-bidi: plaintext;
   }
-  .chip.on {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 18%, transparent);
-    color: var(--text);
+  .qa-q {
+    font-size: 0.8rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .qa-q :global(p) {
+    margin: 0 0 0.3rem;
+    unicode-bidi: plaintext;
+  }
+  .qa-a {
+    font-size: 0.8rem;
+    font-weight: 600;
+    unicode-bidi: plaintext;
+  }
+  .qa-n {
+    font-size: 0.72rem;
+    color: var(--text-dim);
+    unicode-bidi: plaintext;
   }
   .comment {
     padding: 0.35rem 0.5rem;
@@ -456,23 +480,6 @@
     border-radius: 5px;
     border-inline-start: 2px solid var(--border);
     background: color-mix(in srgb, var(--text) 4%, transparent);
-  }
-  .comment.unsent {
-    border-inline-start-color: var(--accent);
-  }
-  .unsent-tag {
-    margin-inline-start: 0.35rem;
-    padding: 0 0.25rem;
-    border-radius: 3px;
-    border: 1px solid var(--accent);
-    color: var(--accent);
-    font-size: 0.58rem;
-  }
-  .ctools {
-    float: inline-end;
-  }
-  .ctools .link {
-    font-size: 0.66rem;
   }
   .comment.by-claude {
     border-inline-start-color: var(--dot-working);

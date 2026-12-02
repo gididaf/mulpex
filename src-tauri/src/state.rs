@@ -2784,11 +2784,7 @@ impl Core {
             v["archived_count"] = serde_json::json!(b.archived_count());
             v
         });
-        let pending = self.board.pending();
-        let (sending, unsent) = self.board.with_outbox(|o| (o.sending_ids(), o.unsent_comments()));
-        v["unsent"] = serde_json::json!(unsent);
-        v["pending"] = serde_json::json!(pending);
-        v["sending"] = serde_json::json!(sending);
+        v["sending"] = serde_json::json!(self.board.with_outbox(|o| o.sending_ids()));
         v
     }
 
@@ -2810,24 +2806,29 @@ impl Core {
                 return Err(format!("image {bad} is gone — attach it again"));
             }
         }
-        if let crate::board::BoardEdit::CommentEdit { id, .. } | crate::board::BoardEdit::CommentDelete { id, .. } = &edit {
-            if !self.board.with_outbox(|o| o.unsent_comments()).contains(id) {
-                return Err("that comment was already sent — add a new one instead".into());
-            }
-        }
-        if let crate::board::BoardEdit::CommentEdit { images, .. } = &edit {
-            if let Some(bad) = images.iter().find(|i| !self.board.has_image(i)) {
-                return Err(format!("image {bad} is gone — attach it again"));
-            }
-        }
         let now = crate::board::now();
+        // An answer to a card's questions goes at once, as its own message.
+        if let crate::board::BoardEdit::Answer { n, qrev, .. } | crate::board::BoardEdit::Dismiss { n, qrev } = &edit {
+            let (n, qrev) = (*n, *qrev);
+            let answers = match edit {
+                crate::board::BoardEdit::Answer { answers, .. } => Some(answers),
+                _ => None,
+            };
+            let (to, msg) = self.board.mutate(|b| b.answer(n, qrev, answers, now))?;
+            // A row that is gone for good has no one to tell; the answer stays on the card.
+            if let Some(to) = to.filter(|t| self.sessions.iter().any(|s| s.id == *t)) {
+                self.send_app_message(to, &msg);
+            }
+            self.board.touch();
+            return Ok(self.board_view());
+        }
         if let crate::board::BoardEdit::Approve { proposal } | crate::board::BoardEdit::Reject { proposal, .. } = &edit {
             let (approve, reason) = match &edit {
                 crate::board::BoardEdit::Reject { reason, .. } => (false, reason.as_str()),
                 _ => (true, ""),
             };
             let (by, msg, events) = self.board.mutate(|b| b.decide(*proposal, approve, reason, now))?;
-            // Like the user's own column edit: moved cards wait for UPDATE.
+            // Like the user's own column edit: moved cards go once the user pauses.
             if !events.is_empty() {
                 self.board.outbox(|o, _| o.push(events, true, Instant::now()));
             }
@@ -2849,31 +2850,8 @@ impl Core {
         Ok(self.board_view())
     }
 
-    /// UPDATE: the user's waiting Board changes go out — to `ids`, or to every
-    /// claude with some. A claude that is not running keeps its changes.
-    pub fn board_update(&mut self, ids: Option<Vec<usize>>) -> serde_json::Value {
-        let live = self.live_claude_ids();
-        let pending: Vec<usize> = self.board.pending().into_keys().collect();
-        let targets = ids.unwrap_or_else(|| pending.clone());
-        let mut sent = Vec::new();
-        let mut refused = Vec::new();
-        for id in targets {
-            if !pending.contains(&id) {
-                continue;
-            }
-            if !live.contains(&id) {
-                refused.push(format!("claude#{id} is not running — its changes are kept"));
-                continue;
-            }
-            if self.board.outbox(|o, b| o.release(id, b, Instant::now())) {
-                sent.push(id);
-            }
-        }
-        serde_json::json!({ "sent": sent, "refused": refused })
-    }
-
-    /// Deliver released Board changes (UPDATE, or a claude's change for another
-    /// claude), with the same gates as every app message: the claude's listener
+    /// Deliver queued Board changes (the user's, once they paused for
+    /// `board::SETTLE`, or a claude's change for another claude), with the same gates as every app message: the claude's listener
     /// is up, or it is mid-turn (the Stop hook finds the mail), or it has waited
     /// `TODOS_WAIT` and the mail is left for its next turn anyway —
     /// `checkpoint.rs::drain_wake_queue`'s reasoning.
@@ -2884,7 +2862,7 @@ impl Core {
         // A row that is gone for good (⌘W) takes its queue with it; a restored
         // one keeps its row, so its queue waits.
         let rows: HashSet<usize> = self.sessions.iter().map(|s| s.id).collect();
-        if self.board.with_outbox(|o| o.waiting_ids().iter().chain(o.sending_ids().iter()).any(|id| !rows.contains(id))) {
+        if self.board.with_outbox(|o| o.sending_ids().iter().any(|id| !rows.contains(id))) {
             self.board.outbox(|o, _| o.forget(|id| rows.contains(&id)));
         }
         let live = self.live_claude_ids();
@@ -4769,12 +4747,11 @@ mod tests {
         let flag = std::fs::read_to_string(core.state_dir.join(mulpex_core::BOARD_ON_FILE)).unwrap();
         assert!(flag.contains("Backlog"), "{flag}");
 
-        // The user's comment waits for UPDATE; claude#4 has no row here, so
-        // UPDATE refuses it and the drain forgets the queue — the board stays.
+        // The user's comment is queued for claude#4 at once; claude#4 has no
+        // row here, so the drain forgets the queue — the board stays.
         core.board_edit(crate::board::BoardEdit::Comment { n: 1, text: "5173".into(), images: vec![] }).unwrap();
-        assert_eq!(core.board_view()["pending"]["4"][0], 1);
-        let r = core.board_update(None);
-        assert!(r["sent"].as_array().unwrap().is_empty() && r["refused"][0].as_str().unwrap().contains("claude#4"), "{r}");
+        assert_eq!(core.board_view()["sending"][0], 4);
+        assert!(core.board_view().get("pending").is_none(), "no UPDATE any more");
         core.drain_board_outbox();
         assert!(core.board.with_outbox(|o| o.is_empty()));
         assert!(!core.state_dir.join("inbox/4").exists(), "nothing was sent");

@@ -46,7 +46,6 @@ pub const ALLOWED: &[&str] = &[
     "questions_get",
     "question_answer",
     "question_dismiss",
-    "board_update",
     "board_image_put",
     "board_image_import",
     "board_image_get",
@@ -228,7 +227,6 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
             arg(args, "answers")?,
         )?),
         "question_dismiss" => out(c::question_dismiss(st(), h()?, id()?, arg(args, "qid")?)?),
-        "board_update" => out(c::board_update(st(), h()?, arg(args, "ids")?)),
         "board_image_put" => out(c::board_image_put(
             st(),
             h()?,

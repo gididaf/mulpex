@@ -378,8 +378,12 @@ export interface BoardCard {
   assignee: number | null;
   /** Set by a claude only; pinned on top, in red. */
   urgent: boolean;
-  choices: string[];
-  chosen: string | null;
+  /** AskUserQuestion's own `questions` array, when the card asks something. */
+  questions: QItem[] | null;
+  /** Bumped each time a claude sets the questions; an answer names the version it saw. */
+  qrev: number;
+  /** What the user answered (or dismissed) — sent at once, locked after. */
+  answer: BoardAnswer | null;
   comments: BoardComment[];
   archived: boolean;
   /** When it was archived (unix seconds); absent on older archived cards. */
@@ -392,6 +396,13 @@ export interface BoardCard {
   updated: number;
 }
 
+export interface BoardAnswer {
+  /** Index-aligned with the card's questions; empty when dismissed. */
+  answers: QAnswer[];
+  dismissed: boolean;
+  at: number;
+}
+
 export interface Board {
   on: boolean;
   next: number;
@@ -401,11 +412,8 @@ export interface Board {
   cards: BoardCard[];
   /** How many cards are archived. */
   archived_count: number;
-  /** The user's changes waiting for UPDATE: claude id → card numbers. */
-  pending: Record<string, number[]>;
-  /** The user's comments UPDATE has not sent yet — still editable. */
-  unsent: string[];
-  /** Claudes whose message is out but that can't hear it yet. */
+  /** Claudes with changes queued: sent once the user pauses (~2 s) and the
+   *  claude can hear them. */
   sending: number[];
   /** Claudes' column changes waiting for Approve / Reject. */
   proposals: BoardProposal[];
@@ -434,10 +442,9 @@ export type BoardEdit =
   | { op: "edit"; n: number; title?: string; detail?: string; images?: string[] }
   | { op: "move"; n: number; col: number; before: number | null }
   | { op: "assign"; n: number; to: number | null }
-  | { op: "choose"; n: number; choice: string | null }
+  | { op: "answer"; n: number; qrev: number; answers: QAnswer[] }
+  | { op: "dismiss"; n: number; qrev: number }
   | { op: "comment"; n: number; text: string; images: string[] }
-  | { op: "comment_edit"; n: number; id: string; text: string; images: string[] }
-  | { op: "comment_delete"; n: number; id: string }
   | { op: "archive"; n: number; on: boolean }
   | { op: "archive_column"; col: number }
   | { op: "delete"; n: number }
@@ -472,8 +479,8 @@ export interface QCard {
 }
 export interface QAnswer {
   picks: string[];
-  other?: string;
-  notes?: string;
+  other?: string | null;
+  notes?: string | null;
 }
 
 export const questionsGet = (projectHandle: ProjectHandle) => call<QCard[]>("questions_get", { projectHandle });
@@ -489,9 +496,6 @@ export const boardArchived = (projectHandle: ProjectHandle, offset: number, limi
 
 export const boardEdit = (projectHandle: ProjectHandle, edit: BoardEdit) =>
   call<Board>("board_edit", { projectHandle, edit });
-
-export const boardUpdate = (projectHandle: ProjectHandle, ids: number[] | null = null) =>
-  call<{ sent: number[]; refused: string[] }>("board_update", { projectHandle, ids });
 
 
 /** One chunk of a pasted image; the reply names the upload, or (with `done`) the id. */

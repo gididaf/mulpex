@@ -7,11 +7,16 @@
 //! - **One board per project**, not one list per claude. A card's `assignee`
 //!   says whose it is; every claude sees the board, but `hub_board` returns only
 //!   its own cards unless it asks for `scope: "all"` (an orchestrator).
-//! - **Live board, UPDATE to tell**: every edit lands on the board at once (no
-//!   drafts), and is queued for the card's assignee (`Outbox`) until the user
-//!   presses UPDATE — then each claude gets ONE message from "Mulpex". (A 5 s
-//!   timer after the last edit was tried first; the user wanted the trigger.)
-//!   A change to an unassigned card tells nobody.
+//! - **Live board, told by itself**: every edit lands on the board at once (no
+//!   drafts), and is queued for the card's assignee (`Outbox`); once the user
+//!   has made no edit for `SETTLE`, each claude gets ONE message from "Mulpex"
+//!   with everything. (2026-10-20 to 2026-12-02 the user pressed UPDATE for
+//!   that; they found the button annoying and asked for it gone.) A change to
+//!   an unassigned card tells nobody.
+//! - **Question cards** (2026-12-02, replacing plain-string `choices`): a card
+//!   may carry AskUserQuestion's own `questions` array, drawn as the real
+//!   dialog. The answer (or a dismiss) goes to the claude at once, as its own
+//!   message in the tool result's wording, and is then locked on the card.
 //! - **Generic columns.** Only the user edits them; each has an optional
 //!   description, and `columns_text` is what every claude reads per turn — so
 //!   "Waiting for QA: move here when you need me to test" is the user's workflow,
@@ -55,8 +60,8 @@ pub struct Column {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Comment {
-    /// Stable, so the user can edit or delete their comment until UPDATE sends
-    /// it. Empty on comments saved before ids existed.
+    /// Stable, so a queued event can name it. Empty on comments saved before
+    /// ids existed.
     #[serde(default)]
     pub id: String,
     pub by: Author,
@@ -85,10 +90,22 @@ pub struct Card {
     /// Set and cleared by a claude only: pinned on top of its column, in red.
     #[serde(default)]
     pub urgent: bool,
+    /// AskUserQuestion's own `questions` array (1–4 questions), when the card
+    /// asks the user something. Drawn as the real dialog.
     #[serde(default)]
+    pub questions: Option<Value>,
+    /// Bumped each time a claude sets the questions, so an answer to a version
+    /// the user never saw is refused.
+    #[serde(default)]
+    pub qrev: u32,
+    /// The user's answer (or dismiss), sent at once and locked from then on.
+    #[serde(default)]
+    pub answer: Option<CardAnswer>,
+    /// Before 2026-12-02: plain-string choices and the pick. Read only, and
+    /// turned into `questions`/`answer` on load (`Card::upgrade`).
+    #[serde(default, skip_serializing)]
     pub choices: Vec<String>,
-    /// The user's pick, as its TEXT — survives the claude reordering choices.
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub chosen: Option<String>,
     #[serde(default)]
     pub comments: Vec<Comment>,
@@ -107,6 +124,73 @@ pub struct Card {
     pub unread: bool,
     pub created: u64,
     pub updated: u64,
+}
+
+/// What the user did with a card's questions.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct CardAnswer {
+    /// Index-aligned with the card's `questions`; empty when dismissed.
+    #[serde(default)]
+    pub answers: Vec<AnswerPick>,
+    #[serde(default)]
+    pub dismissed: bool,
+    pub at: u64,
+}
+
+/// One question's answer: `mulpex_core::questions::Answer`, as it is stored.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct AnswerPick {
+    #[serde(default)]
+    pub picks: Vec<String>,
+    #[serde(default)]
+    pub other: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+impl AnswerPick {
+    fn core(&self) -> mulpex_core::questions::Answer {
+        mulpex_core::questions::Answer { picks: self.picks.clone(), other: self.other.clone(), notes: self.notes.clone() }
+    }
+}
+
+/// Plain-string choices (before 2026-12-02) as one question: the card's title
+/// asks, the strings are the options. A pick already made is the answer.
+fn questions_from_choices(title: &str, choices: &[String], chosen: Option<&String>, at: u64) -> (Option<Value>, Option<CardAnswer>) {
+    if choices.is_empty() {
+        return (None, None);
+    }
+    let options: Vec<Value> = choices.iter().map(|c| json!({ "label": c, "description": "" })).collect();
+    let q = json!([{ "question": title, "header": "", "multiSelect": false, "options": options }]);
+    let answer = chosen
+        .filter(|c| choices.contains(c))
+        .map(|c| CardAnswer { answers: vec![AnswerPick { picks: vec![c.clone()], ..AnswerPick::default() }], dismissed: false, at });
+    (Some(q), answer)
+}
+
+impl Card {
+    /// Turn old `choices`/`chosen` into a question. True if it changed.
+    fn upgrade(&mut self) -> bool {
+        if self.choices.is_empty() && self.chosen.is_none() {
+            return false;
+        }
+        if self.questions.is_none() {
+            let (q, a) = questions_from_choices(&self.title, &self.choices, self.chosen.as_ref(), self.updated);
+            if q.is_some() {
+                self.questions = q;
+                self.qrev = 1;
+                self.answer = a;
+            }
+        }
+        self.choices.clear();
+        self.chosen = None;
+        true
+    }
+
+    /// Who an answer goes to: the assignee, else the claude that made the card.
+    fn asker(&self) -> Option<usize> {
+        self.assignee.or(if self.author == Author::Claude { self.by } else { None })
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -133,7 +217,7 @@ pub struct Board {
 
 /// A claude's change to the columns, as one all-or-nothing set: nothing moves
 /// until the user approves it in the panel (`Board::decide`), and the claude is
-/// told the answer at once — no UPDATE.
+/// told the answer at once.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Proposal {
     pub id: u32,
@@ -209,11 +293,12 @@ pub enum BoardEdit {
     /// Into column `col`, before card `before` (None = at the end).
     Move { n: u32, col: u32, #[serde(default)] before: Option<u32> },
     Assign { n: u32, #[serde(default)] to: Option<usize> },
-    Choose { n: u32, #[serde(default)] choice: Option<String> },
+    /// The user's answers to the card's questions, version `qrev`. Sent to
+    /// the claude at once (`Core::board_edit` → `Board::answer`).
+    Answer { n: u32, qrev: u32, answers: Vec<AnswerPick> },
+    /// Closed without answering — the claude uses its own judgment.
+    Dismiss { n: u32, qrev: u32 },
     Comment { n: u32, text: String, #[serde(default)] images: Vec<String> },
-    /// The user's own comment, while UPDATE has not sent it yet (`Core::board_edit` checks).
-    CommentEdit { n: u32, id: String, text: String, #[serde(default)] images: Vec<String> },
-    CommentDelete { n: u32, id: String },
     Archive { n: u32, on: bool },
     ArchiveColumn { col: u32 },
     /// Permanent. The user only.
@@ -240,14 +325,16 @@ pub enum Change {
     /// Taken off you and given to someone else (or nobody).
     Unassigned(Option<usize>),
     Edited,
-    /// The message reads the comment's CURRENT text by `id` — it may have been
-    /// edited or deleted before UPDATE.
+    /// The message reads the comment's CURRENT text by `id` (one deleted with
+    /// its card is gone).
     Comment {
         #[serde(default)]
         id: String,
         text: String,
         images: Vec<String>,
     },
+    /// A pick on the old plain-string choices. Never made any more (answers go
+    /// at once, `Board::answer`); kept so an outbox saved before can be read.
     Chose(Option<String>),
     Archived(bool),
     Deleted,
@@ -264,7 +351,7 @@ pub struct Event {
     /// The card's title when the event happened — a deleted card has no other.
     pub title: String,
     /// The card as it was before the edit that made this event (`None` = it
-    /// did not exist yet). The first one per card is the baseline UPDATE
+    /// did not exist yet). The first one per card is the baseline the message
     /// compares against, so a move there and back is no change.
     #[serde(default)]
     pub before: Option<Snap>,
@@ -279,7 +366,6 @@ pub struct Snap {
     pub title: String,
     pub detail: Option<String>,
     pub images: Vec<String>,
-    pub chosen: Option<String>,
     pub archived: bool,
 }
 
@@ -291,7 +377,6 @@ impl Snap {
             title: c.title.clone(),
             detail: c.detail.clone(),
             images: c.images.clone(),
-            chosen: c.chosen.clone(),
             archived: c.archived,
         }
     }
@@ -319,8 +404,12 @@ const MAX_PROPOSALS: usize = 20;
 const MAX_DETAIL: usize = 20_000;
 const MAX_COMMENT: usize = 20_000;
 const MAX_COMMENTS: usize = 200;
-const MAX_CHOICES: usize = 8;
-const MAX_CHOICE: usize = 120;
+/// Options per question, and the whole `questions` array as JSON text
+/// (previews can be long; details are where really long content goes).
+const MAX_OPTIONS: usize = 8;
+const MAX_QUESTIONS_JSON: usize = 40_000;
+/// The user's typed answer or notes, per question.
+const MAX_ANSWER_TEXT: usize = 5_000;
 pub const MAX_IMAGES: usize = 10;
 pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// In the list a claude gets back, longer text is cut to this; `id` reads a
@@ -345,21 +434,49 @@ fn clean_detail(s: Option<&str>) -> Option<String> {
     s.map(str::trim).filter(|s| !s.is_empty()).map(|s| cut(s, MAX_DETAIL))
 }
 
-fn clean_choices(v: Option<&Value>) -> Result<Vec<String>, String> {
-    let Some(v) = v else { return Ok(Vec::new()) };
-    let arr = v.as_array().ok_or("`choices` must be an array of strings")?;
-    let mut out: Vec<String> = Vec::new();
-    for c in arr {
-        let c = c.as_str().ok_or("`choices` must be an array of strings")?;
-        let c = one_line(c, MAX_CHOICE);
-        if !c.is_empty() && !out.contains(&c) {
-            out.push(c);
+/// The `choices` a claude may still send from habit: gone, with the way forward.
+const NO_CHOICES: &str = "`choices` is gone — put the decision in `questions` instead: AskUserQuestion's own \
+    array, [{question, header, multiSelect, options: [{label, description, preview?}]}]";
+
+/// A claude's `questions`: AskUserQuestion's own array. `null` or `[]` = none.
+fn clean_questions(v: &Value) -> Result<Option<Value>, String> {
+    if v.is_null() || v.as_array().is_some_and(|a| a.is_empty()) {
+        return Ok(None);
+    }
+    mulpex_core::questions::validate(v)?;
+    for q in v.as_array().into_iter().flatten() {
+        let opts = q.get("options").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        if opts.len() > MAX_OPTIONS {
+            return Err(format!("at most {MAX_OPTIONS} `options` per question"));
+        }
+        let mut seen = HashSet::new();
+        for o in opts {
+            let label = o.get("label").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            if label.is_empty() {
+                return Err("every option needs a `label`".into());
+            }
+            if !seen.insert(label) {
+                return Err(format!("two options are labelled {label:?} — labels must differ"));
+            }
+        }
+        if q.get("multiSelect").is_some_and(|m| !m.is_boolean()) {
+            return Err("`multiSelect` must be true or false".into());
         }
     }
-    if out.len() > MAX_CHOICES {
-        return Err(format!("at most {MAX_CHOICES} choices"));
+    if v.to_string().len() > MAX_QUESTIONS_JSON {
+        return Err(format!("`questions` is too long (over {MAX_QUESTIONS_JSON} characters) — put long content in `detail`"));
     }
-    Ok(out)
+    Ok(Some(v.clone()))
+}
+
+/// Option labels of question `q`, and whether it takes several.
+fn shape_of(q: &Value) -> (Vec<&str>, bool) {
+    let labels = q
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|o| o.get("label").and_then(Value::as_str)).collect())
+        .unwrap_or_default();
+    (labels, q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false))
 }
 
 /// An instance number, `"7"` or `"claude#7"`; `null` = nobody. `Ok(None)` when absent.
@@ -616,16 +733,19 @@ impl Board {
                         None => self.columns.first().map(|c| c.id).ok_or("the board has no columns")?,
                     };
                     let detail = clean_detail(it.get("detail").and_then(|x| x.as_str()));
-                    let choices = clean_choices(it.get("choices"))?;
+                    if it.get("choices").is_some() {
+                        return Err(NO_CHOICES.into());
+                    }
+                    let questions = it.get("questions").map(clean_questions).transpose()?.flatten();
                     let urgent = bool_of(it.get("urgent"), "urgent")?.unwrap_or(false);
                     let images = images_of(it.get("images"), import)?;
-                    fresh.push((title, detail, col, assignee, choices, urgent, images));
+                    fresh.push((title, detail, col, assignee, questions, urgent, images));
                 }
                 if self.active_count() + fresh.len() > MAX_ACTIVE {
                     return Err(format!("the board already has {MAX_ACTIVE} cards — archive some first"));
                 }
                 let mut added = Vec::new();
-                for (title, detail, col, assignee, choices, urgent, images) in fresh {
+                for (title, detail, col, assignee, questions, urgent, images) in fresh {
                     self.next += 1;
                     let card = Card {
                         n: self.next,
@@ -635,7 +755,10 @@ impl Board {
                         col,
                         assignee,
                         urgent,
-                        choices,
+                        qrev: u32::from(questions.is_some()),
+                        questions,
+                        answer: None,
+                        choices: Vec::new(),
                         chosen: None,
                         comments: Vec::new(),
                         archived: false,
@@ -660,18 +783,21 @@ impl Board {
                     .map(|t| one_line(t, MAX_TITLE))
                     .filter(|t| !t.is_empty());
                 let detail = v.get("detail").map(|d| clean_detail(d.as_str()));
-                let choices = v.get("choices").map(|c| clean_choices(Some(c))).transpose()?;
+                if v.get("choices").is_some() {
+                    return Err(NO_CHOICES.into());
+                }
+                let questions = v.get("questions").map(clean_questions).transpose()?;
                 let urgent = bool_of(v.get("urgent"), "urgent")?;
                 let assignee = instance_of(v.get("assignee"), "assignee")?;
                 let images = images_of(v.get("images"), import)?;
                 if title.is_none()
                     && detail.is_none()
-                    && choices.is_none()
+                    && questions.is_none()
                     && urgent.is_none()
                     && assignee.is_none()
                     && images.is_empty()
                 {
-                    return Err("`update` needs at least one of title, detail, choices, urgent, assignee, images".into());
+                    return Err("`update` needs at least one of title, detail, questions, urgent, assignee, images".into());
                 }
                 let card = self.card_mut(n)?;
                 if card.images.len() + images.len() > MAX_IMAGES {
@@ -684,11 +810,12 @@ impl Board {
                 if let Some(d) = detail {
                     card.detail = d;
                 }
-                if let Some(c) = choices {
-                    if card.chosen.as_ref().is_some_and(|ch| !c.contains(ch)) {
-                        card.chosen = None;
-                    }
-                    card.choices = c;
+                // New questions are a new ask: any earlier answer goes with the
+                // old ones, and an answer to the old version is refused.
+                if let Some(q) = questions.filter(|q| *q != card.questions) {
+                    card.qrev += 1;
+                    card.questions = q;
+                    card.answer = None;
                 }
                 if let Some(u) = urgent {
                     card.urgent = u;
@@ -853,6 +980,9 @@ impl Board {
                     col,
                     assignee,
                     urgent: false,
+                    questions: None,
+                    qrev: 0,
+                    answer: None,
                     choices: Vec::new(),
                     chosen: None,
                     comments: Vec::new(),
@@ -918,19 +1048,8 @@ impl Board {
                     }
                 }
             }
-            BoardEdit::Choose { n, choice } => {
-                let card = self.card_mut(n)?;
-                if let Some(c) = &choice {
-                    if !card.choices.contains(c) {
-                        return Err(format!("{c:?} is not one of #{n}'s choices"));
-                    }
-                }
-                if card.chosen != choice {
-                    card.chosen = choice.clone();
-                    card.updated = now;
-                    let card = card.clone();
-                    Self::tell(&card, None, Change::Chose(choice), &mut ev);
-                }
+            BoardEdit::Answer { .. } | BoardEdit::Dismiss { .. } => {
+                return Err("an answer is recorded by `Board::answer`".into());
             }
             BoardEdit::Comment { n, text, images } => {
                 let text = cut(text.trim(), MAX_COMMENT);
@@ -951,33 +1070,6 @@ impl Board {
                 card.unread = false;
                 let card = card.clone();
                 Self::tell(&card, None, Change::Comment { id, text, images }, &mut ev);
-            }
-            BoardEdit::CommentEdit { n, id, text, images } => {
-                let text = cut(text.trim(), MAX_COMMENT);
-                if text.is_empty() && images.is_empty() {
-                    return Err("an empty comment — delete it instead".into());
-                }
-                if images.len() > MAX_IMAGES {
-                    return Err(format!("at most {MAX_IMAGES} images"));
-                }
-                let card = self.card_mut(n)?;
-                let c = card
-                    .comments
-                    .iter_mut()
-                    .find(|c| c.id == id && !id.is_empty() && c.by == Author::User)
-                    .ok_or("that comment is gone")?;
-                gone_images.extend(c.images.iter().filter(|i| !images.contains(i)).cloned());
-                c.text = text;
-                c.images = images;
-            }
-            BoardEdit::CommentDelete { n, id } => {
-                let card = self.card_mut(n)?;
-                let i = card
-                    .comments
-                    .iter()
-                    .position(|c| c.id == id && !id.is_empty() && c.by == Author::User)
-                    .ok_or("that comment is gone")?;
-                gone_images.extend(card.comments.remove(i).images);
             }
             BoardEdit::Archive { n, on } => {
                 // Restoring a card whose column was deleted with the last one.
@@ -1106,6 +1198,67 @@ impl Board {
         self.normalize();
         Self::stamp(&mut ev, &snaps);
         Ok((ev, gone_images))
+    }
+
+    /// The user answered (`answers`) or dismissed (`None`) card `n`'s questions,
+    /// version `qrev`. Records it — locked from then on — and returns who to
+    /// tell (`Card::asker`, `None` = nobody) and the message, which goes at
+    /// once: an answer is what the claude is waiting for.
+    pub fn answer(&mut self, n: u32, qrev: u32, answers: Option<Vec<AnswerPick>>, now: u64) -> Result<(Option<usize>, String), String> {
+        let card = self.card_mut(n)?;
+        let qs = card.questions.clone().ok_or(format!("#{n} asks no questions"))?;
+        if card.qrev != qrev {
+            return Err("claude changed these questions meanwhile — check them again".into());
+        }
+        if card.answer.is_some() {
+            return Err(format!("#{n} was already answered"));
+        }
+        let list = qs.as_array().cloned().unwrap_or_default();
+        let answers = match answers {
+            None => None,
+            Some(a) => {
+                if a.len() != list.len() {
+                    return Err("answer every question".into());
+                }
+                let mut clean = Vec::new();
+                for (q, a) in list.iter().zip(a) {
+                    let (labels, multi) = shape_of(q);
+                    let other = a.other.map(|o| cut(o.trim(), MAX_ANSWER_TEXT)).filter(|o| !o.is_empty());
+                    let notes = a.notes.map(|o| cut(o.trim(), MAX_ANSWER_TEXT)).filter(|o| !o.is_empty());
+                    if let Some(bad) = a.picks.iter().find(|p| !labels.contains(&p.as_str())) {
+                        return Err(format!("{bad:?} is not one of the options — check the question again"));
+                    }
+                    let given = a.picks.len() + usize::from(other.is_some());
+                    if given == 0 {
+                        return Err("answer every question".into());
+                    }
+                    if !multi && given > 1 {
+                        return Err("a single-answer question takes one answer".into());
+                    }
+                    clean.push(AnswerPick { picks: a.picks, other, notes });
+                }
+                Some(clean)
+            }
+        };
+        let title = card.title.clone();
+        let msg = match &answers {
+            Some(a) => {
+                let core: Vec<_> = a.iter().map(AnswerPick::core).collect();
+                format!(
+                    "[board #{n}] Your questions on Board card #{n} {title:?} have been answered: {}. You can \
+                     now continue with these answers in mind.",
+                    mulpex_core::questions::answers_text(&qs, &core)
+                )
+            }
+            None => format!(
+                "[board #{n}] The user dismissed your questions on Board card #{n} {title:?} without an \
+                 answer. Use your best judgment, and say what you chose in a comment on the card."
+            ),
+        };
+        card.answer = Some(CardAnswer { dismissed: answers.is_none(), answers: answers.unwrap_or_default(), at: now });
+        card.updated = now;
+        card.unread = false;
+        Ok((card.asker(), msg))
     }
 
     /// `action: "columns"`: validate a claude's column changes by applying
@@ -1283,11 +1436,9 @@ impl Board {
             if !c.images.is_empty() {
                 m.insert("images".into(), json!(c.images.iter().map(path).collect::<Vec<_>>()));
             }
-            if !c.choices.is_empty() {
-                m.insert("choices".into(), json!(c.choices));
-            }
-            if let Some(ch) = &c.chosen {
-                m.insert("user_chose".into(), json!(ch));
+            if let Some(q) = &c.questions {
+                m.insert("questions".into(), q.clone());
+                m.insert("user_answer".into(), json!(answer_text(c)));
             }
             if c.archived {
                 m.insert("archived".into(), json!(true));
@@ -1329,11 +1480,17 @@ impl Board {
                 if !c.images.is_empty() {
                     m.insert("images".into(), json!(c.images.len()));
                 }
-                if !c.choices.is_empty() {
-                    m.insert("choices".into(), json!(c.choices));
-                }
-                if let Some(ch) = &c.chosen {
-                    m.insert("user_chose".into(), json!(ch));
+                // The question texts only — options and previews can be long;
+                // `id` reads them in full.
+                if let Some(q) = &c.questions {
+                    let asks: Vec<&str> = q
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|q| q.get("question").and_then(Value::as_str))
+                        .collect();
+                    m.insert("asks".into(), json!(asks));
+                    m.insert("user_answer".into(), json!(answer_text(c)));
                 }
                 if let Some(k) = c.comments.last() {
                     m.insert(
@@ -1387,6 +1544,19 @@ impl Board {
     }
 }
 
+/// Where a card's questions stand, for a claude reading the board.
+fn answer_text(c: &Card) -> String {
+    match (&c.answer, &c.questions) {
+        (None, _) => "not answered yet".into(),
+        (Some(a), _) if a.dismissed => "dismissed by the user without an answer — use your best judgment".into(),
+        (Some(a), Some(q)) => {
+            let core: Vec<_> = a.answers.iter().map(AnswerPick::core).collect();
+            mulpex_core::questions::answers_text(q, &core)
+        }
+        (Some(_), None) => String::new(),
+    }
+}
+
 /// One claude's badge numbers.
 #[derive(Default, Debug, PartialEq, Clone, Copy)]
 pub struct Counts {
@@ -1408,7 +1578,6 @@ struct Folded {
     edited: bool,
     /// (by, comment id, text, images) as posted; see `live_comments`.
     comments: Vec<(Option<usize>, String, String, Vec<String>)>,
-    chose: Option<Option<String>>,
     /// Whether it was archived BEFORE these changes — so archive-then-restore says nothing.
     was_archived: Option<bool>,
     deleted: bool,
@@ -1437,7 +1606,8 @@ fn fold(events: &[Event]) -> BTreeMap<u32, Folded> {
             }
             Change::Edited => f.edited = true,
             Change::Comment { id, text, images } => f.comments.push((e.by, id.clone(), text.clone(), images.clone())),
-            Change::Chose(c) => f.chose = Some(c.clone()),
+            // Old plain-string picks: the card now carries them as its answer.
+            Change::Chose(_) => {}
             Change::Archived(a) => {
                 f.was_archived.get_or_insert(!a);
             }
@@ -1454,112 +1624,74 @@ struct Sending {
     /// Not saved: a relaunch restarts the wait.
     #[serde(skip)]
     since: Option<Instant>,
+    /// The user's last edit queued here. Nothing goes until they have paused
+    /// for `SETTLE`, so a burst (three cards dragged, two comments) is one message.
+    #[serde(skip)]
+    last_user: Option<Instant>,
 }
 
-/// Changes waiting to be told, per claude, in two stages:
-///
-/// - `waiting` — the USER's changes, held until they press UPDATE (2026-10-20:
-///   a 5 s timer after the last edit was the first design; the user asked for a
-///   manual trigger instead, so a half-done round of edits is never sent).
-/// - `sending` — released (by UPDATE, or a claude's change to another claude's
-///   card, which goes on its own), delivered once the claude can hear it.
+/// How long the user must pause before their edits go out.
+pub const SETTLE: Duration = Duration::from_secs(2);
+
+/// Changes waiting to be told, per claude: the user's (sent once they pause
+/// for `SETTLE`) and other claudes' (an orchestrator assigning a worker, sent
+/// at once), delivered as one message once the claude can hear it.
 ///
 /// Saved with the board, so a quit keeps what was not sent yet.
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Outbox {
-    #[serde(default)]
+    /// Until 2026-12-02 the user's changes waited here for UPDATE. Read only:
+    /// whatever an older Mulpex left is sent (`upgrade`).
+    #[serde(default, skip_serializing)]
     waiting: BTreeMap<usize, Vec<Event>>,
     #[serde(default)]
     sending: BTreeMap<usize, Sending>,
 }
 
 impl Outbox {
-    /// `user`: the user's edits wait for UPDATE; a claude's go out on their own.
+    /// `user`: the user's edits wait for a pause (`SETTLE`); a claude's go at once.
     pub fn push(&mut self, events: Vec<Event>, user: bool, now: Instant) {
         for e in events {
+            let s = self.sending.entry(e.to).or_default();
+            s.since.get_or_insert(now);
             if user {
-                self.waiting.entry(e.to).or_default().push(e);
-            } else {
-                let s = self.sending.entry(e.to).or_default();
-                s.since.get_or_insert(now);
-                s.events.push(e);
+                s.last_user = Some(now);
             }
+            s.events.push(e);
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.waiting.is_empty() && self.sending.is_empty()
-    }
-
-    /// The cards with a REAL change waiting for UPDATE, per claude — a move
-    /// there and back, or a pick then un-pick, is none.
-    pub fn pending(&self, board: &Board) -> BTreeMap<usize, Vec<u32>> {
-        self.waiting
-            .iter()
-            .filter_map(|(id, evs)| {
-                let ns: Vec<u32> = fold(evs)
-                    .iter()
-                    .filter(|(n, f)| net(*id, **n, f, board).is_some_and(|x| x.any()))
-                    .map(|(n, _)| *n)
-                    .collect();
-                (!ns.is_empty()).then_some((*id, ns))
-            })
-            .collect()
-    }
-
-    /// The user's comments still waiting for UPDATE — the ones they may edit or delete.
-    pub fn unsent_comments(&self) -> Vec<String> {
-        self.waiting
-            .values()
-            .flatten()
-            .filter(|e| e.by.is_none())
-            .filter_map(|e| match &e.change {
-                Change::Comment { id, .. } if !id.is_empty() => Some(id.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Claudes with anything queued at all, real or not.
-    pub fn waiting_ids(&self) -> Vec<usize> {
-        self.waiting.keys().copied().collect()
+        self.sending.is_empty()
     }
 
     pub fn sending_ids(&self) -> Vec<usize> {
         self.sending.keys().copied().collect()
     }
 
-    /// UPDATE for `id`: its waiting changes go out. False if it had none —
-    /// none that change anything are dropped, never sent.
-    pub fn release(&mut self, id: usize, board: &Board, now: Instant) -> bool {
-        let real = self.pending(board).contains_key(&id);
-        let Some(evs) = self.waiting.remove(&id) else { return false };
-        if !real {
-            return false;
-        }
-        let s = self.sending.entry(id).or_default();
-        s.since.get_or_insert(now);
-        s.events.extend(evs);
-        true
-    }
-
     /// Forget every queue of a claude that is gone for good.
     pub fn forget(&mut self, keep: impl Fn(usize) -> bool) -> bool {
-        let before = (self.waiting.len(), self.sending.len());
-        self.waiting.retain(|id, _| keep(*id));
+        let before = self.sending.len();
         self.sending.retain(|id, _| keep(*id));
-        before != (self.waiting.len(), self.sending.len())
+        before != self.sending.len()
     }
 
-    /// Claudes with released changes, and how long they have waited.
+    /// Claudes with changes ready to go — the user has paused — and how long
+    /// they have waited.
     pub fn due(&self, now: Instant) -> Vec<(usize, Duration)> {
         self.sending
             .iter()
+            .filter(|(_, s)| s.last_user.is_none_or(|t| now.duration_since(t) >= SETTLE))
             .map(|(id, s)| (*id, s.since.map(|t| now.duration_since(t)).unwrap_or_default()))
             .collect()
     }
 
-    fn start_clocks(&mut self, now: Instant) {
+    /// After loading: what an older Mulpex held for UPDATE goes out now, and
+    /// every wait starts from `now`.
+    fn upgrade(&mut self, now: Instant) {
+        for (id, evs) in std::mem::take(&mut self.waiting) {
+            self.sending.entry(id).or_default().events.extend(evs);
+        }
         for s in self.sending.values_mut() {
             s.since.get_or_insert(now);
         }
@@ -1583,7 +1715,7 @@ fn who(by: Option<usize>) -> String {
 
 /// What one card's folded changes add up to for claude `id`, against its
 /// baseline. `None` when there is nothing to say (a card made and deleted
-/// before UPDATE).
+/// before it was told).
 #[derive(Default)]
 struct Net {
     deleted: bool,
@@ -1594,7 +1726,6 @@ struct Net {
     moved: bool,
     edited: bool,
     archived: Option<bool>,
-    chose: Option<Option<String>>,
     comments: bool,
 }
 
@@ -1607,7 +1738,6 @@ impl Net {
             || self.moved
             || self.edited
             || self.archived.is_some()
-            || self.chose.is_some()
             || self.comments
     }
 }
@@ -1631,7 +1761,7 @@ fn net(id: usize, n: u32, f: &Folded, board: &Board) -> Option<Net> {
     let card = board.card(n);
     let mut x = Net { comments: !live_comments(f, card).is_empty(), ..Net::default() };
     match (&f.base, card) {
-        // Made and deleted before UPDATE: nothing happened.
+        // Made and deleted before it was told: nothing happened.
         (Some(None), None) => return None,
         // Never this claude's, before or after (handed over and back): nothing for it.
         (Some(Some(b)), None) if b.assignee != Some(id) => return None,
@@ -1647,7 +1777,6 @@ fn net(id: usize, n: u32, f: &Folded, board: &Board) -> Option<Net> {
             x.moved = c.col != b.col;
             x.edited = c.title != b.title || c.detail != b.detail || c.images != b.images;
             x.archived = (c.archived != b.archived).then_some(c.archived);
-            x.chose = (c.chosen != b.chosen).then(|| c.chosen.clone());
         }
         // Saved before baselines existed: trust the folded flags.
         (None, Some(c)) => {
@@ -1659,7 +1788,6 @@ fn net(id: usize, n: u32, f: &Folded, board: &Board) -> Option<Net> {
             x.moved = f.moved;
             x.edited = f.edited;
             x.archived = f.was_archived.filter(|w| *w != c.archived).map(|_| c.archived);
-            x.chose = f.chose.clone().filter(|ch| *ch == c.chosen);
         }
     }
     Some(x)
@@ -1696,12 +1824,6 @@ fn render(id: usize, cards: &BTreeMap<u32, Folded>, board: &Board, img_dir: &Pat
         }
         if x.edited {
             parts.push("title/detail/images edited".into());
-        }
-        if let Some(c) = &x.chose {
-            parts.push(match c {
-                Some(c) => format!("chose: {c:?}"),
-                None => "cleared their choice".into(),
-            });
         }
     let mut block = String::new();
         if !parts.is_empty() {
@@ -1833,7 +1955,9 @@ impl BoardStore {
                 None => (Board::default(), Outbox::default()),
             },
         };
-        outbox.start_clocks(Instant::now());
+        outbox.upgrade(Instant::now());
+        let mut board = board;
+        let upgraded = board.cards.iter_mut().fold(false, |acc, c| c.upgrade() | acc);
         let store = Self {
             path,
             img_dir,
@@ -1844,7 +1968,7 @@ impl BoardStore {
             dirty: std::sync::atomic::AtomicBool::new(false),
             rev: std::sync::atomic::AtomicU64::new(0),
         };
-        if migrated {
+        if migrated || upgraded {
             store.save(&store.board.lock().unwrap(), &store.outbox.lock().unwrap());
             legacy::retire(home, &stem);
         }
@@ -1876,13 +2000,6 @@ impl BoardStore {
             self.touch();
         }
         Ok(r)
-    }
-
-    /// The cards with a real change waiting for UPDATE, per claude.
-    pub fn pending(&self) -> BTreeMap<usize, Vec<u32>> {
-        let board = self.board.lock().unwrap();
-        let ob = self.outbox.lock().unwrap();
-        ob.pending(&board)
     }
 
     /// Read the outbox.
@@ -2139,6 +2256,10 @@ mod legacy {
                     col: first,
                     assignee: Some(id),
                     urgent: it.urgent,
+                    questions: None,
+                    qrev: 0,
+                    answer: None,
+                    // Turned into a question on load (`Card::upgrade`).
                     choices: it.choices,
                     chosen: it.chosen,
                     comments,
@@ -2300,60 +2421,53 @@ mod tests {
         assert_eq!(ev.len(), 1);
         assert_eq!((ev[0].to, ev[0].by, &ev[0].change), (7, Some(3), &Change::Added));
         let mut ob = Outbox::default();
-        ob.push(ev, false, Instant::now());
-        assert!(ob.pending(&b).is_empty(), "a claude's change for another claude does not wait for UPDATE");
+        let t0 = Instant::now();
+        ob.push(ev, false, t0);
+        assert_eq!(ob.due(t0).len(), 1, "a claude's change for another claude goes at once");
         let msg = ob.take(7, &b, Path::new("/img")).unwrap();
         assert!(msg.contains("new card for you from claude#3") && msg.contains("steps here"), "{msg}");
         // Handed an existing card: it gets the detail too.
         let (ev, _) = b.apply_user(BoardEdit::Assign { n: 1, to: Some(8) }, 4).unwrap();
         b.cards.iter_mut().find(|c| c.n == 1).unwrap().detail = Some("the QA steps".into());
-        ob.push(ev, true, Instant::now());
-        assert!(ob.release(8, &b, Instant::now()));
+        ob.push(ev, true, t0);
         let msg = ob.take(8, &b, Path::new("/img")).unwrap();
         assert!(msg.contains("assigned to you") && msg.contains("the QA steps"), "{msg}");
     }
 
     #[test]
-    fn the_users_changes_wait_for_update_and_fold() {
+    fn the_users_changes_go_once_they_pause_and_fold() {
         let mut b = three();
-        claude(&mut b, 3, json!({"action":"add","items":[{"title":"QA it","choices":["A","B"]}]})).unwrap();
+        claude(&mut b, 3, json!({"action":"add","items":[{"title":"QA it"}]})).unwrap();
         let t0 = Instant::now();
         let mut ob = Outbox::default();
         let (e1, _) = b.apply_user(BoardEdit::Move { n: 1, col: 2, before: None }, 2).unwrap();
         ob.push(e1, true, t0);
         let (e2, _) = b.apply_user(BoardEdit::Move { n: 1, col: 3, before: None }, 2).unwrap();
-        ob.push(e2, true, t0);
+        ob.push(e2, true, t0 + Duration::from_millis(1500));
         let (e3, _) = b.apply_user(BoardEdit::Comment { n: 1, text: "עובד, תודה".into(), images: vec!["ab-12.png".into()] }, 3).unwrap();
-        ob.push(e3, true, t0);
-        let (e4, _) = b.apply_user(BoardEdit::Choose { n: 1, choice: Some("B".into()) }, 3).unwrap();
-        ob.push(e4, true, t0);
-        assert!(ob.due(t0 + Duration::from_secs(600)).is_empty(), "nothing goes before UPDATE, however long");
-        assert_eq!(ob.pending(&b), BTreeMap::from([(3, vec![1])]));
-        assert!(!ob.release(9, &b, t0), "nothing waiting for claude#9");
-        assert!(ob.release(3, &b, t0));
-        assert!(ob.pending(&b).is_empty() && ob.sending_ids() == vec![3]);
-        assert_eq!(ob.due(t0).len(), 1);
+        ob.push(e3, true, t0 + Duration::from_millis(3000));
+        // Each edit restarts the pause: nothing goes while the user keeps going.
+        assert!(ob.due(t0 + Duration::from_millis(4900)).is_empty(), "still within SETTLE of the last edit");
+        assert_eq!(ob.sending_ids(), vec![3], "the panel can say who it is for");
+        let due = ob.due(t0 + Duration::from_millis(5000));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].0, 3);
         let msg = ob.take(3, &b, Path::new("/img")).unwrap();
         assert!(msg.contains("now in \"Done\"") && !msg.contains("Doing"), "{msg}");
         assert!(msg.contains("עובד, תודה") && msg.contains("[image: /img/ab-12.png]"), "{msg}");
-        assert!(msg.contains("chose: \"B\""), "{msg}");
         assert!(msg.contains("Do NOT hub_send a reply"));
         assert!(ob.is_empty());
-        // Archive then restore before UPDATE says nothing.
+        // Archive then restore within one pause says nothing.
         let (e, _) = b.apply_user(BoardEdit::Archive { n: 1, on: true }, 4).unwrap();
         ob.push(e, true, t0);
         let (e, _) = b.apply_user(BoardEdit::Archive { n: 1, on: false }, 4).unwrap();
         ob.push(e, true, t0);
-        assert!(ob.pending(&b).is_empty(), "archive then restore is no change");
-        assert!(!ob.release(3, &b, t0), "nothing real to send");
-        assert!(ob.take(3, &b, Path::new("/img")).is_none());
-        // Moved there and back, picked then un-picked, reassigned and back: no change.
-        claude(&mut b, 3, json!({"action":"add","items":[{"title":"round trips","choices":["A","B"]}]})).unwrap();
+        assert!(ob.take(3, &b, Path::new("/img")).is_none(), "archive then restore is no change");
+        // Moved there and back, reassigned and back, renamed and back: no change.
+        claude(&mut b, 3, json!({"action":"add","items":[{"title":"round trips"}]})).unwrap();
         for e in [
             BoardEdit::Move { n: 2, col: 3, before: None },
             BoardEdit::Move { n: 2, col: 1, before: None },
-            BoardEdit::Choose { n: 2, choice: Some("A".into()) },
-            BoardEdit::Choose { n: 2, choice: None },
             BoardEdit::Assign { n: 2, to: Some(5) },
             BoardEdit::Assign { n: 2, to: Some(3) },
             BoardEdit::Edit { n: 2, title: Some("other".into()), detail: None, images: None },
@@ -2362,58 +2476,82 @@ mod tests {
             let (ev, _) = b.apply_user(e, 6).unwrap();
             ob.push(ev, true, t0);
         }
-        assert!(ob.pending(&b).is_empty(), "{:?}", ob.pending(&b));
-        // …then one real move makes it pending again, reported once, from the start.
+        // …then one real move is reported once, from the start.
         let (ev, _) = b.apply_user(BoardEdit::Move { n: 2, col: 2, before: None }, 7).unwrap();
         ob.push(ev, true, t0);
-        assert_eq!(ob.pending(&b), BTreeMap::from([(3, vec![2])]));
-        assert!(ob.release(3, &b, t0));
         let msg = ob.take(3, &b, Path::new("/img")).unwrap();
-        assert!(msg.contains("now in \"Doing\"") && !msg.contains("chose") && !msg.contains("edited"), "{msg}");
-        // A card made and deleted before UPDATE says nothing.
+        assert!(msg.contains("now in \"Doing\"") && !msg.contains("edited") && !msg.contains("claude#5"), "{msg}");
+        assert!(ob.take(5, &b, Path::new("/img")).is_none(), "handed to claude#5 and straight back: nothing for it");
+        // A card made and deleted within one pause says nothing.
         let (ev, _) = b.apply_user(BoardEdit::Add { title: "oops".into(), detail: None, col: 1, assignee: Some(3), images: vec![] }, 8).unwrap();
         ob.push(ev, true, t0);
         let n = b.next;
         let (ev, _) = b.apply_user(BoardEdit::Delete { n }, 8).unwrap();
         ob.push(ev, true, t0);
-        assert!(ob.pending(&b).is_empty());
-        ob.forget(|_| false);
+        assert!(ob.take(3, &b, Path::new("/img")).is_none());
         // A closed claude's queue is forgotten.
         let (e, _) = b.apply_user(BoardEdit::Move { n: 1, col: 1, before: None }, 5).unwrap();
         ob.push(e, true, t0);
         assert!(ob.forget(|id| id != 3) && ob.is_empty());
     }
 
-    /// The user's comment can be edited or deleted until UPDATE: the message
-    /// carries the edited text, and a deleted one is no change at all.
+    /// A card's questions: AskUserQuestion's own shape, answered once, the
+    /// answer in the tool result's wording, locked after.
     #[test]
-    fn an_unsent_comment_can_be_edited_or_deleted() {
+    fn question_cards_are_answered_once() {
         let mut b = three();
-        claude(&mut b, 3, json!({"action":"add","items":[{"title":"QA it"}]})).unwrap();
-        let t0 = Instant::now();
-        let mut ob = Outbox::default();
-        let (ev, _) = b.apply_user(BoardEdit::Comment { n: 1, text: "typo".into(), images: vec!["aa-1.png".into()] }, 2).unwrap();
-        ob.push(ev, true, t0);
-        let id = ob.unsent_comments()[0].clone();
-        let (ev, gone) = b.apply_user(BoardEdit::CommentEdit { n: 1, id: id.clone(), text: "fixed".into(), images: vec![] }, 3).unwrap();
-        assert!(ev.is_empty() && gone == vec!["aa-1.png".to_string()]);
-        assert!(ob.release(3, &b, t0));
-        let msg = ob.take(3, &b, Path::new("/i")).unwrap();
-        assert!(msg.contains("fixed") && !msg.contains("typo") && !msg.contains("aa-1"), "{msg}");
-        // Deleted before UPDATE: nothing to send.
-        let (ev, _) = b.apply_user(BoardEdit::Comment { n: 1, text: "never mind".into(), images: vec![] }, 4).unwrap();
-        ob.push(ev, true, t0);
-        let id = ob.unsent_comments()[0].clone();
-        b.apply_user(BoardEdit::CommentDelete { n: 1, id }, 5).unwrap();
-        assert!(ob.pending(&b).is_empty());
-        assert_eq!(b.cards[0].comments.len(), 1);
-        // A claude's comment can't be touched this way.
-        claude(&mut b, 3, json!({"action":"comment","id":1,"text":"mine"})).unwrap();
-        let cid = b.cards[0].comments[1].id.clone();
-        assert!(b.apply_user(BoardEdit::CommentDelete { n: 1, id: cid }, 6).is_err());
+        let qs = json!([
+            {"question":"Which DB?","header":"DB","multiSelect":false,
+             "options":[{"label":"Postgres","description":"","preview":"CREATE …"},{"label":"SQLite","description":""}]},
+            {"question":"Which extras?","header":"Extras","multiSelect":true,
+             "options":[{"label":"Cache","description":""},{"label":"Search","description":""}]}
+        ]);
+        let e = claude(&mut b, 3, json!({"action":"add","items":[{"title":"x","choices":["A","B"]}]})).unwrap_err();
+        assert!(e.contains("questions"), "{e}");
+        let e = claude(&mut b, 3, json!({"action":"add","items":[{"title":"x","questions":[{"question":"q","options":[{"label":"A"}]}]}]})).unwrap_err();
+        assert!(e.contains("2"), "{e}");
+        let e = claude(&mut b, 3, json!({"action":"add","items":[{"title":"x","questions":[{"question":"q","options":[{"label":"A"},{"label":"A"}]}]}]})).unwrap_err();
+        assert!(e.contains("differ"), "{e}");
+        claude(&mut b, 3, json!({"action":"add","items":[{"title":"Setup","questions":qs}]})).unwrap();
+        assert_eq!(b.cards[0].qrev, 1);
+        let v = b.claude_view(3, false, None, Path::new("/i")).to_string();
+        assert!(v.contains("Which DB?") && v.contains("not answered yet") && !v.contains("CREATE"), "{v}");
+        let pick = |p: &[&str], other: Option<&str>| AnswerPick { picks: p.iter().map(|s| s.to_string()).collect(), other: other.map(Into::into), notes: None };
+        // Refused: an old version, a missing answer, two answers to a single one, a label that isn't there.
+        assert!(b.answer(1, 0, Some(vec![pick(&["SQLite"], None), pick(&["Cache"], None)]), 5).unwrap_err().contains("meanwhile"));
+        assert!(b.answer(1, 1, Some(vec![pick(&["SQLite"], None)]), 5).is_err());
+        assert!(b.answer(1, 1, Some(vec![pick(&["SQLite"], Some("both")), pick(&["Cache"], None)]), 5).is_err());
+        assert!(b.answer(1, 1, Some(vec![pick(&["MySQL"], None), pick(&["Cache"], None)]), 5).is_err());
+        assert!(b.answer(1, 1, Some(vec![pick(&["SQLite"], None), pick(&[], None)]), 5).is_err());
+        let (to, msg) = b
+            .answer(1, 1, Some(vec![pick(&["SQLite"], None), AnswerPick { picks: vec!["Cache".into()], other: Some("Queue".into()), notes: Some("small".into()) }]), 5)
+            .unwrap();
+        assert_eq!(to, Some(3));
+        assert_eq!(
+            msg,
+            "[board #1] Your questions on Board card #1 \"Setup\" have been answered: \"Which DB?\"=\"SQLite\", \"Which extras?\"=\"Cache, Queue\" (user notes: small). You can now continue with these answers in mind."
+        );
+        assert!(b.answer(1, 1, None, 6).unwrap_err().contains("already"), "locked once answered");
+        let one = b.claude_view(3, false, Some(1), Path::new("/i")).to_string();
+        assert!(one.contains("CREATE") && one.contains("Cache, Queue"), "{one}");
+        // New questions are a new ask; the same ones again change nothing.
+        claude(&mut b, 3, json!({"action":"update","id":1,"questions":qs})).unwrap();
+        assert!(b.cards[0].answer.is_some() && b.cards[0].qrev == 1);
+        claude(&mut b, 3, json!({"action":"update","id":1,"questions":[{"question":"Port?","options":[{"label":"80"},{"label":"8080"}]}]})).unwrap();
+        assert!(b.cards[0].answer.is_none() && b.cards[0].qrev == 2);
+        let (_, msg) = b.answer(1, 2, None, 7).unwrap();
+        assert!(msg.contains("dismissed") && msg.contains("best judgment"), "{msg}");
+        assert!(b.cards[0].answer.as_ref().unwrap().dismissed);
+        // Unassigned: the answer goes to the claude that asked.
+        claude(&mut b, 4, json!({"action":"add","items":[{"title":"Q","assignee":null,"questions":[{"question":"?","options":[{"label":"a"},{"label":"b"}]}]}]})).unwrap();
+        assert_eq!(b.answer(2, 1, Some(vec![pick(&["a"], None)]), 8).unwrap().0, Some(4));
+        // A card that asks nothing has nothing to answer.
+        b.apply_user(BoardEdit::Add { title: "plain".into(), detail: None, col: 1, assignee: None, images: vec![] }, 9).unwrap();
+        assert!(b.answer(3, 0, None, 9).is_err());
     }
 
-    /// What was not sent yet survives a relaunch.
+    /// What was not sent yet survives a relaunch — and what an older Mulpex
+    /// held for UPDATE, and its plain-string choices, are upgraded on load.
     #[test]
     fn the_outbox_is_saved_with_the_board() {
         let home = tempdir();
@@ -2428,12 +2566,30 @@ mod tests {
         let (ev, _) = s.mutate(|b| b.apply_user(BoardEdit::Comment { n: 1, text: "later".into(), images: vec![] }, 2)).unwrap();
         s.outbox(|o, _| o.push(ev, true, Instant::now()));
         let again = BoardStore::beside(&sp, Path::new("/p"), &HashSet::new());
-        assert_eq!(again.pending(), BTreeMap::from([(3, vec![1])]));
-        let msg = again.outbox(|o, b| {
-            o.release(3, b, Instant::now());
-            o.take(3, b, Path::new("/i"))
-        });
+        let msg = again.outbox(|o, b| o.take(3, b, Path::new("/i")));
         assert!(msg.unwrap().contains("later"));
+
+        // An older Mulpex's file: a card with choices and a pick, a change held for UPDATE.
+        let path = home.join("boards").join("p.json");
+        let mut f: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        f["board"]["cards"][0]["choices"] = json!(["A", "B"]);
+        f["board"]["cards"][0]["chosen"] = json!("B");
+        let ev = &f["board"]["cards"][0];
+        let held = json!({"to":3,"n":1,"by":null,"change":{"Chose":"B"},"title":ev["title"],"before":null});
+        let held2 = json!({"to":3,"n":1,"by":null,"change":{"Comment":{"id":"","text":"old","images":[]}},"title":ev["title"],"before":null});
+        f["outbox"]["waiting"] = json!({"3": [held, held2]});
+        std::fs::write(&path, f.to_string()).unwrap();
+        let old = BoardStore::beside(&sp, Path::new("/p"), &HashSet::new());
+        let card = old.with(|b| b.cards[0].clone());
+        assert_eq!(card.questions.as_ref().unwrap()[0]["options"][1]["label"], "B");
+        assert_eq!(card.questions.as_ref().unwrap()[0]["question"], "x");
+        assert_eq!(card.answer.as_ref().unwrap().answers[0].picks, vec!["B".to_string()]);
+        assert!(card.choices.is_empty());
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("\"choices\"") && !saved.contains("\"waiting\""), "{saved}");
+        assert_eq!(old.with_outbox(|o| o.due(Instant::now()).len()), 1, "held for UPDATE: sent now");
+        let msg = old.outbox(|o, b| o.take(3, b, Path::new("/i"))).unwrap();
+        assert!(msg.contains("old") && !msg.contains("chose"), "{msg}");
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -2667,6 +2823,8 @@ mod tests {
         let ab = b.cards.iter().find(|c| c.title == "A or B").unwrap();
         assert!(ab.urgent && ab.unread && ab.assignee == Some(3) && ab.comments.len() == 2);
         assert_eq!(ab.comments[1].who, Some(3));
+        assert_eq!(ab.questions.as_ref().unwrap()[0]["options"][0]["label"], "A", "old choices become a question");
+        assert!(ab.answer.is_none());
         assert!(b.cards.iter().any(|c| c.title == "token? (for claude#7)"));
         assert_eq!(b.cards.iter().find(|c| c.title == "deploy").unwrap().author, Author::User);
         assert!(!home.join("todos/proj-abc.json").exists() && home.join("todos/proj-abc.json.migrated").exists());

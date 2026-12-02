@@ -194,7 +194,6 @@ pub fn run() {
             commands::questions_get,
             commands::question_answer,
             commands::question_dismiss,
-            commands::board_update,
             commands::board_image_put,
             commands::board_image_import,
             commands::board_image_get,

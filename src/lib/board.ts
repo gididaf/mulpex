@@ -5,8 +5,8 @@
 // This store is only a mirror: every edit goes to the backend and the returned
 // board replaces what is shown, and `board-changed` (any writer: a claude's
 // `hub_board`, the phone, a remote desktop) re-reads it. There are no drafts:
-// an edit is live at once, and is queued for the card's claude until the user
-// presses UPDATE.
+// an edit is live at once, and goes to the card's claude by itself once the
+// user pauses (~2 s, `board::SETTLE`). There is no UPDATE button (2026-12-02).
 
 import { get, writable } from "svelte/store";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -16,13 +16,11 @@ import {
   boardImageGet,
   boardImageImport,
   boardImagePut,
-  boardUpdate,
   type Board,
   type BoardCard,
   type BoardEdit,
 } from "./ipc";
-import { flashToast, projects } from "./stores";
-import { addrIn } from "./agents";
+import { flashToast } from "./stores";
 import { hostUpload, slotOf } from "./hosts";
 
 /** Boards per project handle. */
@@ -57,21 +55,6 @@ export async function editBoard(handle: number, edit: BoardEdit): Promise<boolea
     return false;
   }
 }
-
-/** UPDATE: tell every claude with queued changes. */
-export async function sendBoard(handle: number) {
-  try {
-    const r = await boardUpdate(handle);
-    if (r.refused.length) flashToast(r.refused.join(" · "));
-    else if (r.sent.length) flashToast(r.sent.length === 1 ? `Sent to ${addrIn(get(projects).get(handle)?.sessions ?? [], r.sent[0])}` : `Sent to ${r.sent.length} claudes`);
-  } catch (err) {
-    flashToast(String(err));
-  }
-  await loadBoard(handle);
-}
-
-/** Card numbers with changes waiting for UPDATE. */
-export const pendingCards = (b: Board | undefined) => new Set(Object.values(b?.pending ?? {}).flat());
 
 /** Active cards of the board's last column don't count as open work. */
 export const lastCol = (b: Board | undefined) => b?.columns[b.columns.length - 1]?.id;

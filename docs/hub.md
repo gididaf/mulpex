@@ -886,23 +886,41 @@ Replaced the per-claude To Do list (`hub_todo`, `todos.rs`) on 2026-10-20. One b
   Approve / Reject… (optional reason); the Board tab's count and a ▤ badge on the project tab count
   them. `Board::decide` applies all or nothing through the user's own column edits — an approval
   that no longer fits (a column it names is gone) is refused and the proposal stays, to reject —
-  and the answer goes to the proposer at once as a Mulpex message (no UPDATE); cards a delete moved
-  wait for UPDATE like the user's own delete. Every claude sees the new columns via `board_on`.
+  and the answer goes to the proposer at once as a Mulpex message; cards a delete moved are told
+  like the user's own delete (after the pause). Every claude sees the new columns via `board_on`.
   `images: [absolute paths]` are validated by content and copied into the store.
 - **Cards are numbered per project, monotonically, never reused.**
 - **Delivery: `board::Outbox`, drained by `Core::drain_board_outbox` on the poll loop.** Every
   change makes `Event`s for the card's assignee (unless the assignee did it; reassigning tells both
-  sides). The USER's events wait in `waiting` until UPDATE (`board_update` → `release`); a claude's
-  change for another claude goes straight to `sending`. Released events fold per card (latest
-  state wins — a card moved twice is "now in C"; archive then restore says nothing) into one
-  message, through the usual gates: listener ready, or `working`, or `TODOS_WAIT` (180 s). UPDATE
-  refuses a claude that isn't running and keeps its queue; a row gone for good (⌘W) takes its queue
-  with it. **Only a real change counts**: each event carries the card's `Snap` from before
-its edit, the first per card is the baseline, and `pending` / `release` / the message compare the
-card now against it — a move there and back, a pick then un-pick, a hand-off and back, an edit
-undone, or a card made and deleted before UPDATE is no change, so UPDATE stays disabled (asked for
-by the user). Comments always count. The outbox is **saved in the board file**, so a quit keeps what was not sent. (A 5 s
-  timer after the last edit was the first design, replaced the same day at the user's request.)
+  sides). **There is no UPDATE (removed 2026-12-02 — "it's annoying, I want immediate update").**
+  The USER's events go out once the user has made no edit for `board::SETTLE` (2 s, per claude:
+  every user edit restarts that claude's clock, so dragging three cards or posting two comments
+  is one message); a claude's change for another claude goes at once. Queued events fold per card
+  (latest state wins — a card moved twice is "now in C"; archive then restore says nothing) into
+  one message, through the usual gates: listener ready, or `working`, or `TODOS_WAIT` (180 s). A
+  row gone for good (⌘W) takes its queue with it. **Only a real change counts**: each event
+  carries the card's `Snap` from before its edit, the first per card is the baseline, and the
+  message compares the card now against it — a move there and back, a hand-off and back, an edit
+  undone, or a card made and deleted within one pause is no change and sends nothing. Comments
+  always count, and are final once posted (no edit/delete — they are sent within seconds). The
+  outbox is **saved in the board file**, so a quit keeps what was not sent; a file from an older
+  Mulpex with changes held for UPDATE (`waiting`) has them sent on the next launch.
+  History: a 5 s timer shipped first (2026-10-20) and was replaced the same day by the UPDATE
+  button; the user removed the button six weeks later.
+- **Question cards (2026-12-02, replacing plain-string `choices`).** A card may carry
+  AskUserQuestion's own `questions` array (`add`/`update` `questions`; validated by
+  `questions::validate` plus unique non-empty labels, ≤ 8 options, ≤ 40 000 chars of JSON; `[]`
+  removes them; `choices` is refused with the way forward). The panel and the phone draw the real
+  dialog (`QuestionForm.svelte`, shared with the async-question cards; the phone's `QForm.svelte`).
+  **Submit / Dismiss is not queued**: `BoardEdit::Answer {n, qrev, answers}` / `Dismiss {n, qrev}`
+  → `Board::answer` records it on the card (`answer`, locked from then on) and `Core::board_edit`
+  sends `[board #N] Your questions on Board card #N "…" have been answered: "q"="a" (user notes:
+  …). You can now continue…` — `questions::answers_text`, the async card's wording — to the
+  assignee, or the claude that made the card when it has none. `qrev` bumps whenever a claude
+  sets different questions (which also drops an earlier answer), so an answer to a version the
+  user never saw is refused. A claude reads where it stands as `user_answer` (`list`: `asks` =
+  the question texts only; `id`: the full `questions`). Old cards' `choices`/`chosen` become one
+  question (the title asks, a pick already made is the answer) on load (`Card::upgrade`).
 - **The message is self-contained**: per card what changed, comments verbatim, `[image: <abs
   path>]` lines the claude Reads, and — for a card new to it (added, or handed over) — its detail
   and images, so it can act without a tool call (measured: without that, claude#2 had to call
@@ -912,8 +930,8 @@ by the user). Comments always count. The outbox is **saved in the board file**, 
   name a path. Per project: NOT pruned by ⌘W. A deleted card's images go with it; unreferenced
   images older than a day are swept on load (an upload never sent).
 - **Migration**: with no board file, the old `todos/<key>.json` (or `asks/`) becomes the first
-  cards — each open item a card in the first column, assigned to its claude, comments / choices /
-  urgent kept, a `for:` worker noted in the title — and the board is on if any row had its list on
+  cards — each open item a card in the first column, assigned to its claude, comments / choices
+  (as a question) / urgent kept, a `for:` worker noted in the title — and the board is on if any row had its list on
   (the sessions file's `todos` column is still READ for this; it is now always written empty). The
   old file is renamed `.migrated`.
 - **Every change marks the store dirty**; the poll loop emits `board-changed {handle}` (forwarded

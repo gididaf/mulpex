@@ -3,9 +3,10 @@
   // `src-tauri/src/board.rs`) — the user's columns side by side, cards assigned
   // to claudes. Replaced the per-claude "To Do" list.
   //
-  // Every edit lands on the board at once, and waits for UPDATE (the footer)
-  // to be told to the card's claude — one message per claude, so a round of
-  // QA replies goes out together. Cards with unsent changes are marked. Columns are the user's alone: rename by clicking
+  // Every edit lands on the board at once, and reaches the card's claude by
+  // itself once the user pauses (~2 s) — one message per claude, so a burst of
+  // edits goes out together. There is no UPDATE button (2026-12-02); the
+  // footer only says what is on its way. Columns are the user's alone: rename by clicking
   // the name, ⋯ for the description (what claudes read), move and delete; `+`
   // at the end adds one. Cards and column headers are dragged with POINTER
   // events — Tauri's native drag-drop swallows HTML5 DnD (`InstanceList.svelte`).
@@ -13,7 +14,7 @@
   import { activeProjectHandle, activeId, sessions } from "../stores";
   import { addrIn, isAgent } from "../agents";
   import QuestionsStrip from "./QuestionsStrip.svelte";
-  import { boards, editBoard, sendBoard, imageCount, unreadCount, pendingCards } from "../board";
+  import { boards, editBoard, imageCount, unreadCount } from "../board";
   import { boardArchived, type Board, type BoardCard, type BoardColumn, type BoardColChange, type BoardColRef } from "../ipc";
   import { terminals } from "../terminals";
   import CardOverlay from "./CardOverlay.svelte";
@@ -305,16 +306,6 @@
   const assigneeLabel = (a: number | null) => (a == null ? "" : at(a));
   const gone = (a: number | null) => a != null && !claudes.some((s) => s.id === a);
   const sending = $derived(board?.sending.length ?? 0);
-  const pendingSet = $derived(pendingCards(board));
-  const pendingClaudes = $derived(Object.keys(board?.pending ?? {}).map(Number));
-  let updating = $state(false);
-  async function update() {
-    if (h == null || updating) return;
-    updating = true;
-    await sendBoard(h);
-    updating = false;
-    terminals.refocus();
-  }
 
   // No text selection while dragging (the drag would paint a selection across
   // every column it passes).
@@ -505,10 +496,9 @@
                       <span class="num">#{c.n}</span>
                       {#if c.urgent}<span class="urgent-tag">URGENT</span>{/if}
                       {#if c.assignee != null}<span class="who" class:gone={gone(c.assignee)} class:me={c.assignee === focusedClaude}>{assigneeLabel(c.assignee)}</span>{/if}
-                      {#if c.choices.length}<span title={c.chosen ? `chose: ${c.chosen}` : "Waiting for your choice"}>{c.chosen ? "◆✓" : "◆"}</span>{/if}
+                      {#if c.questions?.length}<span title={c.answer ? (c.answer.dismissed ? "Questions dismissed" : "Questions answered") : "Questions waiting for your answer"}>{c.answer ? "◆✓" : "◆"}</span>{/if}
                       {#if c.comments.length}<span title="Comments">💬{c.comments.length}</span>{/if}
                       {#if imageCount(c)}<span title="Images">🖼{imageCount(c)}</span>{/if}
-                      {#if pendingSet.has(c.n)}<span class="pend" title="Your changes here wait for UPDATE">pending</span>{/if}
                       {#if c.unread}<span class="udot" title="A claude changed this since you last opened it"></span>{/if}
                     </div>
                   </div>
@@ -549,12 +539,9 @@
 
     <footer>
       <span class="status">
-        {#if pendingSet.size}{pendingSet.size} card{pendingSet.size === 1 ? "" : "s"} not sent{:else if sending}sending to {sending === 1 ? at(board.sending[0]) : `${sending} claudes`}…{:else}up to date{/if}
+        {#if sending}sending to {sending === 1 ? at(board.sending[0]) : `${sending} claudes`}…{:else}up to date{/if}
         {#if unreadCount(board)}<span class="unread"> · {unreadCount(board)} updated</span>{/if}
       </span>
-      <button class="update" disabled={!pendingClaudes.length || updating} onclick={update} title="Tell the claudes what you changed">
-        {pendingClaudes.length === 1 ? `UPDATE ${at(pendingClaudes[0])}` : pendingClaudes.length > 1 ? `UPDATE · ${pendingClaudes.length} claudes` : "UPDATE"}
-      </button>
     </footer>
 
     {#if openCard}
@@ -1123,27 +1110,6 @@
   }
   .unread {
     color: var(--accent);
-  }
-  .update {
-    border: none;
-    border-radius: 5px;
-    background: var(--accent);
-    color: var(--bg);
-    font-size: 0.72rem;
-    font-weight: 700;
-    padding: 0.2rem 0.7rem;
-    white-space: nowrap;
-  }
-  .update:disabled {
-    background: var(--border);
-    color: var(--text-faint);
-  }
-  .pend {
-    padding: 0 0.25rem;
-    border-radius: 3px;
-    border: 1px solid var(--accent);
-    color: var(--accent);
-    font-size: 0.58rem;
   }
   :global(body.no-select),
   :global(body.no-select *) {

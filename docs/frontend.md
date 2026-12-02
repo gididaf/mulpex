@@ -401,7 +401,7 @@ before is ignored). ⌘⇧P with a selection pins and opens the Pins tab; with n
 
 **One board per project**, Trello-like (2026-10-20; replaced the per-claude To Do list, whose
 items + comment threads + drafts-until-UPDATE made a QA back-and-forth hard): columns the USER
-defines, cards with an assignee, detail, choices, comments and images. Backend
+defines, cards with an assignee, detail, questions (AskUserQuestion's own dialog), comments and images. Backend
 `src-tauri/src/board.rs` (model, outbox, store; [hub.md](hub.md)), mirror `lib/board.ts`, UI
 `BoardTab.svelte` (columns) + `CardOverlay.svelte` (one card) + `ImageStrip.svelte`/`Lightbox.svelte`.
 
@@ -425,7 +425,7 @@ defines, cards with an assignee, detail, choices, comments and images. Backend
   ([hub.md](hub.md#the-board-hub_board)).
 - **Side by side in the panel**, each column `flex: 1 0 9.5rem`, the row scrolling sideways when
   they don't fit. All / claude#N filter (claude#N = the focused claude's cards + unassigned),
-  per viewer in localStorage. A card shows title, #n, assignee chip, URGENT, ◆ (choices), 💬, 🖼,
+  per viewer in localStorage. A card shows title, #n, assignee chip, URGENT, ◆ (questions; ◆✓ answered), 💬, 🖼,
   and an unread dot (a claude changed it since the user opened it).
 - **Drag uses pointer events, captured only once the drag is live** (4 px). HTML5 DnD is gone
   under Tauri (same as the sidebar), and capturing on press retargets the click — the column name's
@@ -433,24 +433,26 @@ defines, cards with an assignee, detail, choices, comments and images. Backend
 - **Order is storage order** — per column, urgent first (`Board::normalize`), so a position the
   panel draws is a position it can send back. The user's new card goes to the end of its column; a
   card a claude adds or moves lands on top (below urgent ones).
-- **Live board, UPDATE to tell.** Every edit is applied at once (no drafts), and queued for the
-  card's assignee; the footer's **UPDATE** (desktop and phone, one shared queue) sends each claude
-  one message. Cards with unsent changes carry a `pending` tag; the footer says "N cards not sent".
-  A 5 s timer after the last edit shipped first and was replaced the same day: the user wanted the
-  trigger, so a half-done round of QA replies is never sent. A change to an unassigned card tells
-  nobody. The composer's button is "Comment" (⌘↩), not "Send", so it never reads as UPDATE;
-  unsent text and images stay per card for the app run.
-- **The user's comment stays editable until UPDATE sends it**: it shows "not sent" with Edit /
-  Delete (desktop and phone). Comments carry an `id`; the queued event names it, and the message
-  reads the comment's CURRENT text, so an edit lands and a deleted one is no change (UPDATE goes
-  grey). `Core::board_edit` refuses `comment_edit`/`comment_delete` once it was sent (`unsent` in
-  the board view is the list). Comments saved before ids existed stay as posted.
+- **Live board, told by itself.** Every edit is applied at once (no drafts), and reaches the card's
+  assignee by itself ~2 s after the user's last edit (`board::SETTLE`; one message per claude —
+  [hub.md](hub.md#the-board-hub_board)). **The UPDATE button is gone** (2026-12-02, the user: "it's
+  annoying. I want immediate update"); it replaced a 5 s timer on 2026-10-20. The footer only says
+  "sending to claude#N…" / "up to date". A change to an unassigned card tells nobody. The
+  composer's button is "Comment" (⌘↩); unsent composer text and images stay per card for the app
+  run. A posted comment is final — no Edit/Delete (it was only editable while UPDATE held it).
+- **Questions on a card** are the real AskUserQuestion dialog — `QuestionForm.svelte`, the same
+  component the async-question strip uses (`QuestionCard.svelte` wraps it with the qid), so both
+  read and behave alike: radio/checkboxes, "Type something.", preview, notes, Submit/Dismiss.
+  Drafts are kept per card and version (`questions.ts`, key `board:<handle>:<n>`). Submit/Dismiss
+  goes to the claude at once (not with the edits' pause); after that the card shows the answers
+  read-only, or "You dismissed these questions". Not in the questions strip — they live on their
+  card. The phone app has its own `remote/src/QForm.svelte` with the same rules.
 - **No text selection on the board**: `.cols` is `user-select: none` (inputs excepted), and while
   a drag is live `body.no-select` stops it everywhere — a drag painted a selection across every
   column it passed. The card overlay stays selectable (QA steps get copied).
 - **Card overlay** covers the tab (← / Esc; Esc in a field leaves the field first): title, column
   ▾, assignee ▾ (a closed claude shows "claude#7 (closed)"), detail (Markdown, Edit), card images +
-  📎, choices, comments, composer. Opening it sends `seen`. Archive / Restore / Delete (confirm).
+  📎, questions, comments, composer. Opening it sends `seen`. Archive / Restore / Delete (confirm).
 - **Archive, not auto-removal.** Archived cards leave the board view (Archived lists them, Restore)
   and never reach a claude's context; only the user deletes for good.
 - **The archive is paged, not shipped.** `board_get` / `board_view` leave archived cards out and

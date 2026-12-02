@@ -260,7 +260,18 @@ pub fn queued_reason(qid: &str) -> String {
 /// The hub message for an answered card — the wording of AskUserQuestion's own
 /// result, which the model already knows.
 pub fn answer_message(card: &Card, answers: &[Answer]) -> String {
-    let qs = card.questions.as_array().cloned().unwrap_or_default();
+    format!(
+        "[async {}] Your questions have been answered: {}. You can now continue with these answers \
+         in mind.",
+        card.qid,
+        answers_text(&card.questions, answers)
+    )
+}
+
+/// `"question"="answer" (user notes: …), …` — the middle of AskUserQuestion's
+/// own result. Shared with the Board's question cards (`src-tauri/src/board.rs`).
+pub fn answers_text(questions: &Value, answers: &[Answer]) -> String {
+    let qs = questions.as_array().cloned().unwrap_or_default();
     let mut parts = Vec::new();
     for (i, q) in qs.iter().enumerate() {
         let text = q.get("question").and_then(Value::as_str).unwrap_or("");
@@ -275,12 +286,7 @@ pub fn answer_message(card: &Card, answers: &[Answer]) -> String {
         }
         parts.push(s);
     }
-    format!(
-        "[async {}] Your questions have been answered: {}. You can now continue with these answers \
-         in mind.",
-        card.qid,
-        parts.join(", ")
-    )
+    parts.join(", ")
 }
 
 pub fn dismissed_message(qid: &str) -> String {

@@ -1384,7 +1384,9 @@ impl Server {
                     // switch any more (a board is in use while it has columns), so
                     // it answers whether this board is in use.
                     "board-on" => with_core(handle, |c| Ok(json!(c.board.with(|b| b.active())))).unwrap_or_else(closed),
-                    "board-update" => with_core(handle, |c| Ok(c.board_update(None))).unwrap_or_else(closed),
+                    // An older phone app's UPDATE button. Changes go by themselves
+                    // since 2026-12-02, so there is never anything left to send.
+                    "board-update" => Ok(json!({ "sent": [], "refused": [] })),
                     "board-image-get" => {
                         let id = req.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                         let offset = req.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;

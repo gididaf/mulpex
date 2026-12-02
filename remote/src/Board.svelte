@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import type { QAnswer, QItem } from "./QForm.svelte";
   // Mirrors the desktop's `src/lib/ipc.ts` Board types (`src-tauri/src/board.rs`).
   export type BoardColumn = { id: number; name: string; desc: string };
   export type BoardComment = { id: string; by: "claude" | "user"; who: number | null; text: string; images: string[]; at: number };
@@ -10,22 +11,23 @@
     col: number;
     assignee: number | null;
     urgent: boolean;
-    choices: string[];
-    chosen: string | null;
+    /** AskUserQuestion's own `questions` array, when the card asks something. */
+    questions: QItem[] | null;
+    qrev: number;
+    /** The user's answer (or dismiss) — sent at once, locked after. */
+    answer: { answers: QAnswer[]; dismissed: boolean; at: number } | null;
     comments: BoardComment[];
     archived: boolean;
     author: "claude" | "user";
     by: number | null;
     unread: boolean;
   };
-  /** `pending`: the user's changes waiting for UPDATE, claude id → card numbers. */
+  /** `sending`: claudes with changes on their way — the user's go by
+   *  themselves once they pause (~2 s); there is no UPDATE (2026-12-02). */
   export type Board = {
     on: boolean;
     columns: BoardColumn[];
     cards: BoardCard[];
-    pending: Record<string, number[]>;
-    /** The user's comments UPDATE has not sent yet — still editable. */
-    unsent: string[];
     sending: number[];
   };
 
@@ -97,6 +99,7 @@
   // edits the columns; here the user moves, assigns, comments and adds cards.
   // Every edit is live — the Mac tells the card's claude a few seconds later.
   import { renderRich } from "./richmd";
+  import QForm from "./QForm.svelte";
   import { dragSort } from "./order";
 
   let {
@@ -145,37 +148,12 @@
     return r.ok;
   }
 
-  // UPDATE: every edit is on the board at once, but a claude hears about it
-  // only when the user sends — one message per claude (shared with the desktop).
-  const pendingSet = $derived(new Set(Object.values(board?.pending ?? {}).flat()));
-  const pendingClaudes = $derived(Object.keys(board?.pending ?? {}).map(Number));
-  let updating = $state(false);
-  async function update() {
-    if (updating) return;
-    updating = true;
-    error = null;
-    const r = await req({ t: "board-update", handle });
-    const refused: string[] = r.value?.refused ?? [];
-    if (!r.ok) error = r.why ?? "Couldn't send";
-    else if (refused.length) error = refused.join(" · ");
-    updating = false;
-    onrefresh();
+  /** A card's answers, one line per question. */
+  function answerOf(c: BoardCard, i: number): string {
+    const a = c.answer?.answers[i];
+    if (!a) return "";
+    return [...a.picks, ...(a.other?.trim() ? [a.other.trim()] : [])].join(", ");
   }
-
-  // Editing an unsent comment of the user's (until UPDATE sends it).
-  let editing = $state<{ n: number; id: string; text: string; images: string[] } | null>(null);
-  async function saveEdit() {
-    if (!editing) return;
-    const e = editing;
-    const ok =
-      !e.text.trim() && !e.images.length
-        ? await edit({ op: "comment_delete", n: e.n, id: e.id })
-        : await edit({ op: "comment_edit", n: e.n, id: e.id, text: e.text, images: [...e.images] });
-    if (ok) editing = null;
-  }
-  $effect(() => {
-    if (editing && !(board?.unsent ?? []).includes(editing.id)) editing = null;
-  });
 
   function goPage(i: number) {
     page = i;
@@ -321,36 +299,38 @@
       {@render thumbs(card.images)}
       <button class="link" disabled={busy} onclick={() => cardFileEl?.click()}>📎 Add image to the card</button>
       <input bind:this={cardFileEl} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onchange={(e) => attach((e.currentTarget as HTMLInputElement).files, true)} />
-      {#if card.choices.length}
-        <div class="choices">
-          {#each card.choices as c (c)}
-            <button class="chip" class:on={card.chosen === c} dir="auto" onclick={() => edit({ op: "choose", n: card!.n, choice: card!.chosen === c ? null : c })}>{c}</button>
+      {#if card.questions?.length}
+        <div class="sec">Questions{card.answer ? (card.answer.dismissed ? " · dismissed" : " · answered") : ""}</div>
+        {#if card.answer?.dismissed}
+          <div class="dim">You dismissed these questions — the claude uses its own judgment.</div>
+        {:else if card.answer}
+          {#each card.questions as q, i (i)}
+            <div class="qa">
+              {#if q.header}<div class="qa-hdr" dir="auto">{q.header}</div>{/if}
+              <!-- Sanitized in renderRich. -->
+              <div class="md">{@html renderRich(q.question)}</div>
+              <div class="qa-a" dir="auto">{answerOf(card, i)}</div>
+              {#if card.answer.answers[i]?.notes}<div class="dim" dir="auto">Notes: {card.answer.answers[i].notes}</div>{/if}
+            </div>
           {/each}
-        </div>
+        {:else}
+          <QForm
+            draftKey="{handle}:{card.n}:{card.qrev}"
+            questions={card.questions}
+            onanswer={(answers) => edit({ op: "answer", n: card!.n, qrev: card!.qrev, answers })}
+            ondismiss={async () => {
+              await edit({ op: "dismiss", n: card!.n, qrev: card!.qrev });
+            }}
+          />
+        {/if}
       {/if}
       <div class="sec">Comments{card.comments.length ? ` · ${card.comments.length}` : ""}</div>
       {#each card.comments as c, ci (c.id || ci)}
-        {@const mine = c.by === "user" && !!c.id && (board?.unsent ?? []).includes(c.id)}
-        <div class="comment" class:claude={c.by === "claude"} class:unsent={mine}>
-          <span class="who">{who(c)}{#if mine} · <span class="unsent-tag">not sent</span>{/if}</span>
-          {#if editing?.id === c.id}
-            <textarea dir="auto" rows="3" bind:value={editing.text}></textarea>
-            {@render thumbs(editing.images, (id) => editing && (editing.images = editing.images.filter((i) => i !== id)))}
-            <div class="ctools">
-              <button class="link" onclick={() => (editing = null)}>Cancel</button>
-              <button class="link" onclick={saveEdit}>Save</button>
-            </div>
-          {:else}
-            <!-- Sanitized in renderRich. -->
-            {#if c.text}<div class="md">{@html renderRich(c.text)}</div>{/if}
-            {@render thumbs(c.images)}
-            {#if mine}
-              <div class="ctools">
-                <button class="link" onclick={() => (editing = { n: card.n, id: c.id, text: c.text, images: [...c.images] })}>Edit</button>
-                <button class="link" onclick={() => edit({ op: "comment_delete", n: card.n, id: c.id })}>Delete</button>
-              </div>
-            {/if}
-          {/if}
+        <div class="comment" class:claude={c.by === "claude"}>
+          <span class="who">{who(c)}</span>
+          <!-- Sanitized in renderRich. -->
+          {#if c.text}<div class="md">{@html renderRich(c.text)}</div>{/if}
+          {@render thumbs(c.images)}
         </div>
       {/each}
     </div>
@@ -405,10 +385,9 @@
                     <span>#{c.n}</span>
                     {#if c.urgent}<span class="urgent-tag">URGENT</span>{/if}
                     {#if c.assignee != null}<span class="chipw" class:me={c.assignee === focus}>claude#{c.assignee}</span>{/if}
-                    {#if c.choices.length}<span>{c.chosen ? "◆✓" : "◆"}</span>{/if}
+                    {#if c.questions?.length}<span>{c.answer ? "◆✓" : "◆"}</span>{/if}
                     {#if c.comments.length}<span>💬{c.comments.length}</span>{/if}
                     {#if imgCount(c)}<span>🖼{imgCount(c)}</span>{/if}
-                    {#if pendingSet.has(c.n)}<span class="pend">pending</span>{/if}
                     {#if c.unread}<span class="udot"></span>{/if}
                   </div>
                 </li>
@@ -435,11 +414,8 @@
       </div>
       <footer>
         <span class="fstat">
-          {#if pendingSet.size}{pendingSet.size} card{pendingSet.size === 1 ? "" : "s"} not sent{:else if board.sending.length}sending to {board.sending.map((s) => `claude#${s}`).join(", ")}…{:else}up to date{/if}
+          {#if board.sending.length}sending to {board.sending.map((s) => `claude#${s}`).join(", ")}…{:else}up to date{/if}
         </span>
-        <button class="update" disabled={!pendingClaudes.length || updating} onclick={update}>
-          {pendingClaudes.length === 1 ? `UPDATE claude#${pendingClaudes[0]}` : pendingClaudes.length > 1 ? `UPDATE · ${pendingClaudes.length} claudes` : "UPDATE"}
-        </button>
       </footer>
     {/if}
   {/if}
@@ -722,28 +698,9 @@
     font-size: 0.75rem;
     color: var(--label);
   }
-  .update {
-    border: none;
-    border-radius: 8px;
-    background: var(--accent);
-    color: var(--bg);
-    font: inherit;
-    font-weight: 700;
-    font-size: 0.85rem;
-    padding: 0.45rem 0.9rem;
-    white-space: nowrap;
-  }
-  .update:disabled {
-    background: var(--border);
-    color: var(--label);
-  }
-  .pend {
-    padding: 0 0.3rem;
-    border-radius: 4px;
-    border: 1px solid var(--accent);
-    color: var(--accent);
-    font-size: 0.7rem;
-  }
+
+
+
   .scroll {
     flex: 1;
     overflow-y: auto;
@@ -789,27 +746,9 @@
     border: 1px solid var(--border);
     padding: 0.15rem 0.4rem;
   }
-  .choices {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-    margin: 0.6rem 0;
-  }
-  .chip {
-    border: 1px solid var(--border);
-    background: none;
-    color: var(--text);
-    font: inherit;
-    font-size: 0.85rem;
-    padding: 0.3rem 0.8rem;
-    border-radius: 999px;
-    unicode-bidi: plaintext;
-  }
-  .chip.on {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--bg);
-  }
+
+
+
   .sec {
     margin: 1rem 0 0.4rem;
     font-size: 0.75rem;
@@ -824,21 +763,27 @@
     border-inline-start: 3px solid var(--border);
     background: var(--bg-elev);
   }
-  .comment.unsent {
-    border-inline-start-color: var(--accent);
+
+
+
+
+  .qa {
+    margin: 0.4rem 0;
+    padding: 0.45rem 0.6rem;
+    border-radius: 6px;
+    border-inline-start: 3px solid var(--accent);
+    background: var(--bg-elev);
   }
-  .unsent-tag {
+  .qa-hdr {
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
     color: var(--accent);
+    unicode-bidi: plaintext;
   }
-  .ctools {
-    display: flex;
-    justify-content: flex-end;
-    gap: 1rem;
-  }
-  .comment textarea {
-    width: 100%;
-    box-sizing: border-box;
-    font: inherit;
+  .qa-a {
+    font-weight: 600;
+    unicode-bidi: plaintext;
   }
   .comment.claude {
     border-inline-start-color: var(--yellow);

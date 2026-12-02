@@ -4,7 +4,7 @@
 // (a new card, an edit, a cancel, an answer) re-reads it.
 
 import { get, writable } from "svelte/store";
-import { questionAnswer, questionDismiss, questionsGet, type QAnswer, type QCard } from "./ipc";
+import { questionAnswer, questionDismiss, questionsGet, type QAnswer, type QCard, type QItem } from "./ipc";
 import { activeProjectHandle, flashToast, patchProject, projects } from "./stores";
 import { openPanel } from "./rightPanel";
 
@@ -107,33 +107,37 @@ export interface QDraft {
   shown: string | null;
 }
 
-/** Unsent answers, per `handle:instance:qid`, so a half-answered card survives
- *  switching tabs or projects. Not persisted: the card dies with its claude. */
+/** Unsent answers, by a caller's key (`draftKey`, or a Board card's
+ *  `board:<handle>:<n>`), so a half-answered card survives switching tabs or
+ *  projects. Not persisted: the card dies with its claude. */
 const drafts = new Map<string, { rev: number; qs: QDraft[] }>();
 
 const blank = (): QDraft => ({ picks: [], otherOn: false, other: "", notes: "", shown: null });
 
-/** The draft for card `c`, rebuilt when claude edited it: the new questions
- *  replace the old, and picks whose label still exists are kept. */
-export function draftFor(h: number, c: QCard): QDraft[] {
-  const k = key(h, c);
+/** The draft key of an async question card. */
+export const draftKey = (h: number, c: QCard) => key(h, c);
+
+/** The draft under `k` for `questions` at version `rev`, rebuilt when claude
+ *  edited them: the new questions replace the old, and picks whose label still
+ *  exists are kept. */
+export function draftFor(k: string, rev: number, questions: QItem[]): QDraft[] {
   const d = drafts.get(k);
-  if (d && d.rev === c.rev) return d.qs;
-  const qs = c.questions.map((q, i) => {
+  if (d && d.rev === rev) return d.qs;
+  const qs = questions.map((q, i) => {
     const old = d?.qs[i];
     if (!old) return blank();
     const labels = new Set(q.options.map((o) => o.label));
     const picks = old.picks.filter((p) => labels.has(p));
     return { ...old, picks: q.multiSelect ? picks : picks.slice(0, 1), shown: null };
   });
-  drafts.set(k, { rev: c.rev, qs });
+  drafts.set(k, { rev, qs });
   return qs;
 }
 
-export function saveDraft(h: number, c: QCard, qs: QDraft[]) {
-  drafts.set(key(h, c), { rev: c.rev, qs });
+export function saveDraft(k: string, rev: number, qs: QDraft[]) {
+  drafts.set(k, { rev, qs });
 }
 
-export function forgetDraft(h: number, c: QCard) {
-  drafts.delete(key(h, c));
+export function forgetDraft(k: string) {
+  drafts.delete(k);
 }

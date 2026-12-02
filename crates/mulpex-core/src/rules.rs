@@ -206,7 +206,9 @@ pub const BOARD_RULE: &str = "[Mulpex] This project's Board is in use \
 (mcp__mulpex__hub_board), shown in Mulpex's side panel: columns the USER defines, and cards. Each \
 card has an assignee — you see and keep YOUR cards (hub_board returns only yours; scope \"all\" \
 shows the whole board). Use it for the work you do with the user and for anything you need from \
-them: a QA pass, an action they must take, a non-blocking decision (give the options as choices). \
+them: a QA pass, an action they must take, a non-blocking decision (put it in the card's \
+`questions`, AskUserQuestion's own shape — the user answers in the same dialog, and the answer \
+reaches you at once as a Mulpex message \"[board #N]\"). \
 FOLLOW THE COLUMN DESCRIPTIONS listed below: they are the user's workflow — move each card of \
 yours (action move, with the column's name) as soon as its column changes, e.g. into the column \
 that says you need the user to test, with the QA steps in the card's detail. THE COLUMNS ARE \
@@ -388,6 +390,7 @@ pub fn board_rule(agent: crate::agent::Agent) -> std::borrow::Cow<'static, str> 
         crate::agent::Agent::Claude | crate::agent::Agent::Local => std::borrow::Cow::Borrowed(BOARD_RULE),
         crate::agent::Agent::Codex => std::borrow::Cow::Owned(
             BOARD_RULE
+                .replacen("`questions`, AskUserQuestion's own shape", "`questions`, in the shape hub_board describes", 1)
                 .replacen("BUT THE BOARD NEVER REPLACES AskUserQuestion", "BUT THE BOARD NEVER REPLACES ASKING ME DIRECTLY", 1)
                 .replacen(
                     "you ask with the AskUserQuestion tool, exactly as you would without the board",
