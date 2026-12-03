@@ -7,6 +7,22 @@
   import { unb64 } from "./crypto";
   import { dragSort, moveTo } from "./order";
   import { swipePages } from "./swipe";
+  import { untrack } from "svelte";
+  import {
+    hostTitle,
+    loadActive,
+    loadHosts,
+    readFragment,
+    readPastedLink,
+    saveActive,
+    saveHosts,
+    storedVapid,
+    vapidKey,
+    type Pairing,
+  } from "./hosts";
+  import { unb64 as unb64url } from "./crypto";
+  import HostChips, { type Chip } from "./HostChips.svelte";
+  import AskList, { type Ask, type AskRow } from "./AskList.svelte";
 
   // Mulpex Remote Control — the phone side: the project tabs and the sidebar,
   // live, and a chat view per claude. The Mac pushes a `state` view (see
@@ -37,11 +53,24 @@
     board_unread?: number;
     /** Its cards marked urgent: the badge turns red. */
     board_urgent?: number;
+    /** Open async questions (AskUserQuestion with `metadata.source: "async"`),
+     *  oldest first. Absent from an older host. */
+    questions?: Ask[];
   };
   /** `board_rev` changes whenever the project's Board does. */
   type Project = { handle: number; name: string; sessions: Row[]; board_rev?: number };
   /** `files`: the Mac takes `file-put` (older ones don't, and would never answer). */
-  type View = { t: "state"; active: number | null; projects: Project[]; files?: boolean };
+  /** `push_vapid`: the host signs this phone's pushes with the phone's own key
+   *  (needed with several hosts). `questions`: rows carry async questions. */
+  type View = {
+    t: "state";
+    active: number | null;
+    projects: Project[];
+    files?: boolean;
+    host?: string;
+    push_vapid?: boolean;
+    questions?: boolean;
+  };
 
   /** The claude whose conversation is open, if any. */
   let chat = $state<{ handle: number; id: number; items: Item[]; gone: boolean; loading: boolean } | null>(
@@ -84,63 +113,180 @@
     }
   });
 
-  let view = $state<View | null>(null);
-  let link = $state<LinkState>("connecting");
-  let refusal = $state<string | null>(null);
-  /** What to call the paired computer: its name, once it said it. A Linux VM
-   *  is not a Mac, and "Mac is offline" sent people looking at the wrong box. */
-  let hostName = $state<string | null>(null);
-  const host = $derived(hostName ?? "the computer");
-  /** At the start of a sentence. A real name is left as it is. */
-  const Host = $derived(hostName ?? "The computer");
-  // The callback gets the link itself: it first fires from inside the
-  // constructor, before `conn` is assigned.
-  const conn = new Link(
-    (l) => {
-      link = l.state;
-      refusal = l.refusal;
-      if (l.state === "unpaired") view = null;
-      // A new connection is a new session on the Mac: ask for the chat again.
-      if (l.state === "online" && chat) {
-        chat.loading = true;
-        l.send({ t: "open", handle: chat.handle, id: chat.id });
-      }
-      if (l.state === "online" && term) l.send({ t: "term-open", handle: term.handle, id: term.id });
-      if (l.state === "online" && boardScreen) l.send({ t: "board-get", handle: boardScreen.handle });
-      // The Mac skips a notification for the claude open here only while
-      // the app is actually in front; a minimized app can stay connected.
-      if (l.state === "online") l.send({ t: "visible", on: document.visibilityState === "visible" });
-    },
-    (msg) => {
-      if (msg.t === "state") {
-        view = msg as View;
-        if (typeof msg.host === "string" && msg.host) {
-          conn.setHostName(msg.host);
-          hostName = msg.host;
-        }
-        openPending();
-      } else if (msg.t === "push-key" || msg.t === "push-state") {
-        pushWaiters.get(msg.t)?.(msg);
-        pushWaiters.delete(msg.t);
-      }
-      else if (msg.t === "term" && term && msg.handle === term.handle && msg.id === term.id) feedTerm(msg);
-      else if (msg.t === "typed") {
-        typing.get(msg.rid)?.({ ok: msg.ok, why: msg.why ?? null, id: msg.id ?? null, value: msg.value ?? null });
-        typing.delete(msg.rid);
-      }
-      else if (msg.t === "board" && boardScreen && msg.handle === boardScreen.handle) {
-        boardScreen.board = msg.board ?? null;
-        boardScreen.loading = false;
-      }
-      else if (msg.t === "chat" && chat && msg.handle === chat.handle && msg.id === chat.id) {
-        chat.items = msg.reset ? msg.items : [...chat.items, ...msg.items];
-        chat.gone = !!msg.gone;
-        chat.loading = false;
-      }
-    },
+  // ---- Hosts ---------------------------------------------------------------
+  // Every computer this phone is paired with (`hosts.ts`), each with its own
+  // `Link`, all connected at once so the chips can show who needs you. The
+  // screens (list, chat, terminal, Board) show the ACTIVE host; a chat or
+  // terminal always belongs to it, since hosts switch only from the list.
+
+  type HostInfo = { state: LinkState; view: View | null };
+
+  let pairings = $state<Pairing[]>(loadHosts());
+  // svelte-ignore state_referenced_locally
+  const fresh = readFragment(pairings);
+  /** Not reactive: a Link holds a socket. */
+  const links = new Map<string, Link>();
+  let info = $state<Record<string, HostInfo>>({});
+  let activeHost = $state<string | null>(null);
+  /** Why a host just refused (and was forgotten), shown once on the list. */
+  let notice = $state<string | null>(null);
+
+  const savePairings = () => saveHosts($state.snapshot(pairings) as Pairing[]);
+
+  const cur = $derived(activeHost ? pairings.find((p) => p.host === activeHost) : undefined);
+  const view = $derived<View | null>(activeHost ? (info[activeHost]?.view ?? null) : null);
+  const link = $derived<LinkState>(
+    pairings.length === 0 ? "unpaired" : activeHost ? (info[activeHost]?.state ?? "connecting") : "connecting",
   );
-  link = conn.state;
-  hostName = conn.hostName;
+  /** What to call the computer: the user's name for it, else its own name,
+   *  once it said it. A Linux VM is not a Mac, and "Mac is offline" sent
+   *  people looking at the wrong box. */
+  const host = $derived(hostTitle(cur));
+  /** At the start of a sentence. A real name is left as it is. */
+  const Host = $derived(cur?.label || cur?.name || "The computer");
+
+  /** Requests to the active host. */
+  const conn = {
+    send(msg: unknown) {
+      if (activeHost) links.get(activeHost)?.send(msg);
+    },
+  };
+
+  function startLink(p: Pairing, oneTime: Uint8Array | null) {
+    info[p.host] = { state: "connecting", view: null };
+    // The callbacks get the link itself: they first fire from inside the
+    // constructor, before `links` has it.
+    const l = new Link(p, oneTime, onLinkState, (msg) => onHostMessage(p.host, msg), savePairings);
+    links.set(p.host, l);
+  }
+
+  function onLinkState(l: Link) {
+    const h = info[l.host];
+    if (!h) return;
+    h.state = l.state;
+    if (l.state === "unpaired") {
+      forgetHost(l.host, l.refusal);
+      return;
+    }
+    if (l.state !== "online") {
+      pushSynced.delete(l.host);
+      return;
+    }
+    // The host skips a notification for the claude open here only while
+    // the app is actually in front; a minimized app can stay connected.
+    l.send({ t: "visible", on: document.visibilityState === "visible" });
+    if (l.host !== activeHost) return;
+    // A new connection is a new session on the host: ask for the chat again.
+    if (chat) {
+      chat.loading = true;
+      l.send({ t: "open", handle: chat.handle, id: chat.id });
+    }
+    if (term) l.send({ t: "term-open", handle: term.handle, id: term.id });
+    if (boardScreen) l.send({ t: "board-get", handle: boardScreen.handle });
+  }
+
+  function onHostMessage(hostId: string, msg: any) {
+    const h = info[hostId];
+    if (!h) return;
+    if (msg.t === "state") {
+      h.view = msg as View;
+      const p = pairings.find((x) => x.host === hostId);
+      if (p && typeof msg.host === "string" && msg.host && p.name !== msg.host) {
+        p.name = msg.host;
+        savePairings();
+      }
+      syncPush(hostId);
+      if (hostId === activeHost) openPending();
+      return;
+    }
+    if (msg.t === "push-state") {
+      if (!msg.on && push === "on" && pushSynced.has(hostId)) {
+        pushNote = `${hostTitle(pairings.find((x) => x.host === hostId))} didn't accept notifications.`;
+      }
+      return;
+    }
+    if (msg.t === "typed") {
+      typing.get(msg.rid)?.({ ok: msg.ok, why: msg.why ?? null, id: msg.id ?? null, value: msg.value ?? null });
+      typing.delete(msg.rid);
+      return;
+    }
+    // Everything else belongs to a screen, and screens show the active host.
+    if (hostId !== activeHost) return;
+    if (msg.t === "term" && term && msg.handle === term.handle && msg.id === term.id) feedTerm(msg);
+    else if (msg.t === "board" && boardScreen && msg.handle === boardScreen.handle) {
+      boardScreen.board = msg.board ?? null;
+      boardScreen.loading = false;
+    } else if (msg.t === "chat" && chat && msg.handle === chat.handle && msg.id === chat.id) {
+      chat.items = msg.reset ? msg.items : [...chat.items, ...msg.items];
+      chat.gone = !!msg.gone;
+      chat.loading = false;
+    }
+  }
+
+  /** Per host, the project tab last looked at there. */
+  const pickedBy: Record<string, number | null> = {};
+
+  function switchHost(id: string) {
+    if (id === activeHost || !pairings.some((p) => p.host === id)) return;
+    if (activeHost) pickedBy[activeHost] = picked;
+    activeHost = id;
+    picked = pickedBy[id] ?? null;
+    saveActive(id);
+  }
+
+  /** Forget a host on this phone: it refused us, or the user removed it. */
+  function forgetHost(id: string, why: string | null) {
+    const p = pairings.find((x) => x.host === id);
+    links.get(id)?.close();
+    links.delete(id);
+    pushSynced.delete(id);
+    delete info[id];
+    pairings = pairings.filter((x) => x.host !== id);
+    savePairings();
+    if (why) {
+      const name = hostTitle(p);
+      notice = why === "not paired" ? `This phone isn't paired with ${name}.`
+        : why === "revoked" ? `This phone was removed on ${name}.`
+        : `${name}: ${why}`;
+    }
+    if (activeHost === id) {
+      if (chat || term || boardScreen) history.back();
+      activeHost = null;
+      picked = null;
+      const next = pairings[0]?.host ?? null;
+      if (next) switchHost(next);
+      else saveActive(null);
+    }
+  }
+
+  function addHost(text: string): string | null {
+    try {
+      const r = readPastedLink(text, pairings);
+      const p = pairings.find((x) => x.host === r.host)!;
+      links.get(r.host)?.close();
+      startLink(p, r.secret);
+      notice = null;
+      switchHost(r.host);
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  function removeHost(id: string) {
+    // Tell the host to forget this phone too (best effort: it may be offline,
+    // and then it keeps a device that will never connect again).
+    links.get(id)?.send({ t: "unpair" });
+    setTimeout(() => forgetHost(id, null), 150);
+  }
+
+  function renameHost(id: string, name: string) {
+    const p = pairings.find((x) => x.host === id);
+    if (!p) return;
+    p.label = name || undefined;
+    savePairings();
+  }
+
 
   function openChat(handle: number, row: Row) {
     if (row.kind !== "claude") return openTerm(handle, row);
@@ -198,35 +344,68 @@
   }
 
   // ---- Notifications ------------------------------------------------------
-  // The Mac sends them itself, encrypted to this browser (`remote/push.rs`).
-  // Phones need the app installed for this: iOS only offers push to a Home
-  // Screen app; Android Chrome works in the browser too.
+  // Each host sends them itself, encrypted to this browser (`remote/push.rs`).
+  // A browser subscription takes ONE VAPID key, so the phone makes it
+  // (`hosts.ts::vapidKey`) and gives it, sealed, to every host it pairs: one
+  // subscription, every host signs with that key. Phones need the app
+  // installed for this: iOS only offers push to a Home Screen app; Android
+  // Chrome works in the browser too.
   type PushState = "unsupported" | "off" | "on" | "busy";
   let push = $state<PushState>("off");
   let pushNote = $state<string | null>(null);
-  const pushWaiters = new Map<string, (m: any) => void>();
-
-  function askMac(t: string, msg: Record<string, unknown>): Promise<any> {
-    const reply = t === "push-key" ? "push-key" : "push-state";
-    return new Promise((resolve) => {
-      pushWaiters.set(reply, resolve);
-      conn.send({ t, ...msg });
-      setTimeout(() => {
-        if (pushWaiters.delete(reply)) resolve(null);
-      }, 10_000);
-    });
-  }
+  /** The subscription, as sent to the hosts, while notifications are on. */
+  let pushSub: unknown = null;
+  /** Hosts given the subscription on their current connection. */
+  const pushSynced = new Set<string>();
+  /** Hosts too old to sign with the phone's key (titles), for the note. */
+  let pushOld = $state<string[]>([]);
 
   async function pushRegistration(): Promise<ServiceWorkerRegistration | null> {
     if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return null;
     return navigator.serviceWorker.ready;
   }
 
+  /** Whether `sub` was made with the phone's own key (not an older single
+   *  host's). A browser that doesn't report the key is trusted. */
+  function madeWithOurKey(sub: PushSubscription): boolean {
+    const v = storedVapid();
+    if (!v) return false;
+    const k = sub.options?.applicationServerKey;
+    if (!k) return true;
+    const a = new Uint8Array(k);
+    const b = unb64url(v.public);
+    return a.length === b.length && a.every((x, i) => x === b[i]);
+  }
+
   (async () => {
     const reg = await pushRegistration();
-    if (!reg) push = "unsupported";
-    else push = (await reg.pushManager.getSubscription()) && Notification.permission === "granted" ? "on" : "off";
+    if (!reg) {
+      push = "unsupported";
+      return;
+    }
+    const sub = await reg.pushManager.getSubscription();
+    if (sub && Notification.permission === "granted" && madeWithOurKey(sub)) {
+      pushSub = sub.toJSON();
+      push = "on";
+      for (const id of Object.keys(info)) syncPush(id);
+    }
   })();
+
+  /** Give a host the subscription, once per connection, once its view says
+   *  it can use the phone's key. */
+  function syncPush(hostId: string) {
+    if (push !== "on" || !pushSub || pushSynced.has(hostId)) return;
+    const h = info[hostId];
+    if (h?.state !== "online" || !h.view) return;
+    const title = hostTitle(pairings.find((p) => p.host === hostId));
+    if (!h.view.push_vapid) {
+      if (!pushOld.includes(title)) pushOld = [...pushOld, title];
+      return;
+    }
+    pushOld = pushOld.filter((t) => t !== title);
+    pushSynced.add(hostId);
+    links.get(hostId)?.send({ t: "push-sub", sub: pushSub, vapid: storedVapid()?.secret });
+  }
 
   async function togglePush() {
     pushNote = null;
@@ -237,15 +416,16 @@
         : "This browser can't receive notifications.";
       return;
     }
-    if (link !== "online") {
-      pushNote = `Connect to ${host} first.`;
-      return;
-    }
     push = "busy";
     try {
-      if ((await reg.pushManager.getSubscription()) && Notification.permission === "granted") {
+      if (pushSub) {
         await (await reg.pushManager.getSubscription())?.unsubscribe();
-        await askMac("push-off", {});
+        // Hosts offline now find out on their next push (the push service
+        // answers "gone", and they forget it).
+        for (const l of links.values()) l.send({ t: "push-off" });
+        pushSub = null;
+        pushSynced.clear();
+        pushOld = [];
         push = "off";
         return;
       }
@@ -254,14 +434,18 @@
         push = "off";
         return;
       }
-      const k = await askMac("push-key", {});
-      if (!k?.key) throw new Error(`No answer from ${host}`);
-      // A key from a different Mac (or an old one) can't be reused: start over.
-      await (await reg.pushManager.getSubscription())?.unsubscribe();
-      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: k.key });
-      const st = await askMac("push-sub", { sub: sub.toJSON() });
-      if (!st?.on) throw new Error(`${Host} didn't accept it`);
+      const v = vapidKey();
+      let sub = await reg.pushManager.getSubscription();
+      // One made with another key (an older app's, from one host) can't be reused.
+      if (sub && !madeWithOurKey(sub)) {
+        await sub.unsubscribe();
+        sub = null;
+      }
+      sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: v.public });
+      pushSub = sub.toJSON();
       push = "on";
+      pushSynced.clear();
+      for (const id of Object.keys(info)) syncPush(id);
     } catch (e) {
       pushNote = String(e instanceof Error ? e.message : e);
       push = "off";
@@ -271,14 +455,18 @@
   /** A notification tap names a claude ("handle.id"): open it once the view
    *  has arrived. From the URL on a fresh start, by message when already open. */
   let pendingOpen: string | null = new URLSearchParams(location.search).get("open");
-  if (pendingOpen) history.replaceState(null, "", location.pathname);
+  /** A summary notification names its host: show that one. */
+  const tappedHost = new URLSearchParams(location.search).get("host");
+  if (pendingOpen || tappedHost) history.replaceState(null, "", location.pathname);
+  if (tappedHost) saveActive(tappedHost);
   navigator.serviceWorker?.addEventListener("message", (e) => {
     if (e.data?.open) {
       pendingOpen = e.data.open;
       openPending();
-    } else if (e.data?.home && (chat || term)) {
-      // The summary was tapped: back to the list, where every project shows.
-      history.back();
+    } else if (e.data?.home) {
+      // The summary was tapped: back to that host's list.
+      if (chat || term || boardScreen) history.back();
+      if (typeof e.data.host === "string") setTimeout(() => switchHost(e.data.host), chat || term || boardScreen ? 300 : 0);
     }
   });
   function openPending() {
@@ -374,7 +562,7 @@
   // terminal pushed: the first Back would pop it and do nothing visible. Drop it.
   if (history.state?.chat || history.state?.term || history.state?.board || history.state?.card) history.back();
   document.addEventListener("visibilitychange", () => {
-    conn.send({ t: "visible", on: document.visibilityState === "visible" });
+    for (const l of links.values()) l.send({ t: "visible", on: document.visibilityState === "visible" });
     clearNotifications();
   });
 
@@ -394,10 +582,6 @@
     chat ? view?.projects.find((p) => p.handle === chat!.handle)?.sessions.find((s) => s.id === chat!.id) : null,
   );
 
-  const refusals = $derived<Record<string, string>>({
-    "not paired": `This phone isn't paired with ${host}.`,
-    revoked: `This phone was removed on ${host}.`,
-  });
   /** The tab the phone is looking at; follows the Mac until the user picks one. */
   let picked = $state<number | null>(null);
 
@@ -480,19 +664,32 @@
   function statusWord(r: Row): string {
     if (r.failed) return "failed";
     if (r.kind === "shell") return r.exited ? "exited" : "";
-    return r.status === "needs" ? "needs you" : (r.status ?? "");
+    return r.status === "needs" || r.questions?.length ? "needs you" : (r.status ?? "");
   }
 
-  // The desktop tab's two badges: red = needs you, green = idle. Working is
-  // left unbadged, and muted claudes never count.
+  // The desktop tab's two badges: red = needs you (an open dialog, or an open
+  // async question — as the desktop counts it), green = idle. Working is left
+  // unbadged, and muted claudes never count.
+  const needsYou = (s: Row) => !s.muted && (s.status === "needs" || !!s.questions?.length);
   function needsCount(p: Project): number {
-    return p.sessions.filter((s) => s.status === "needs" && !s.muted).length;
+    return p.sessions.filter(needsYou).length;
   }
 
-  /** Claudes that need you in the projects not on screen — with many tabs,
-   *  the one badge that matters can be scrolled out of sight. */
+  /** Every (host, project) in chip and tab order, starting with the active
+   *  host — what the "needs you" pill counts and cycles through. */
+  const everywhere = $derived(
+    pairings
+      .map((p) => p.host)
+      .sort((a, b) => (a === activeHost ? -1 : b === activeHost ? 1 : 0))
+      .flatMap((h) => (info[h]?.state === "online" ? (info[h]?.view?.projects ?? []) : []).map((p) => ({ host: h, p }))),
+  );
+
+  /** Claudes that need you in the projects not on screen, on any host — with
+   *  many tabs, the one badge that matters can be scrolled out of sight. */
   const elsewhere = $derived(
-    view ? view.projects.filter((p) => p.handle !== shown?.handle).reduce((n, p) => n + needsCount(p), 0) : 0,
+    everywhere
+      .filter((x) => !(x.host === activeHost && x.p.handle === shown?.handle))
+      .reduce((n, x) => n + needsCount(x.p), 0),
   );
 
   /** Swipe left/right on the main screen: the next/previous tab, stopping at
@@ -519,34 +716,84 @@
   /** Jump to the next project, in tab order after this one, with a claude
    *  that needs you; tapping again cycles through them. */
   function nextNeeds() {
-    if (!view) return;
-    const ps = view.projects;
-    const at = ps.findIndex((p) => p.handle === shown?.handle);
+    const ps = everywhere;
+    const here = (x: { host: string; p: Project }) => x.host === activeHost && x.p.handle === shown?.handle;
+    const at = ps.findIndex(here);
     for (let k = 1; k <= ps.length; k++) {
-      const p = ps[(at + k) % ps.length];
-      if (p.handle !== shown?.handle && needsCount(p) > 0) {
-        picked = p.handle;
-        showTab(p.handle);
+      const x = ps[(at + k) % ps.length];
+      if (!here(x) && needsCount(x.p) > 0) {
+        switchHost(x.host);
+        picked = x.p.handle;
+        showTab(x.p.handle);
         return;
       }
     }
   }
 
   function readyCount(p: Project): number {
-    return p.sessions.filter((s) => s.status === "waiting" && !s.muted).length;
+    return p.sessions.filter((s) => s.status === "waiting" && !s.muted && !s.questions?.length).length;
   }
+
+  /** The host chips: each host's badges summed over its projects. */
+  const chips = $derived<Chip[]>(
+    pairings.map((p) => {
+      const v = info[p.host]?.view;
+      return {
+        id: p.host,
+        title: hostTitle(p),
+        state: info[p.host]?.state ?? "connecting",
+        needs: v ? v.projects.reduce((n, x) => n + needsCount(x), 0) : 0,
+        ready: v ? v.projects.reduce((n, x) => n + readyCount(x), 0) : 0,
+      };
+    }),
+  );
+
+  /** The open async questions of a project (or of one claude in it). */
+  function asksOf(p: Project | null | undefined, id: number | null = null): AskRow[] {
+    if (!p) return [];
+    return p.sessions
+      .filter((s) => id == null || s.id === id)
+      .flatMap((s) => (s.questions ?? []).map((ask) => ({ id: s.id, who: label(s), ask })));
+  }
+
+  // Last, once everything the links call back into exists: connect to every
+  // host, and show the one just paired, else the one last looked at.
+  untrack(() => {
+    for (const p of pairings) startLink(p, fresh?.host === p.host ? fresh.secret : null);
+    const want = fresh?.host ?? loadActive();
+    const first = pairings.find((p) => p.host === want)?.host ?? pairings[0]?.host ?? null;
+    if (first) switchHost(first);
+  });
 
 </script>
 
+{#snippet chatAsks()}
+  {#if chat}
+    {@const p = view?.projects.find((x) => x.handle === chat!.handle)}
+    <AskList place="chat" handle={chat.handle} asks={asksOf(p, chat.id)} req={request} max="50vh" />
+  {/if}
+{/snippet}
+
+{#snippet boardAsks()}
+  {#if boardScreen}
+    {@const p = view?.projects.find((x) => x.handle === boardScreen!.handle)}
+    <AskList place="board" handle={boardScreen.handle} asks={asksOf(p)} req={request} />
+  {/if}
+{/snippet}
+
 <main>
-  {#if link === "unpaired"}
+  {#if pairings.length === 0}
     <div class="empty">
-      {#if refusal}<p class="refusal">{refusals[refusal] ?? refusal}</p>{/if}
-      Open Remote Control in Mulpex (⌘⇧O, or Super+Shift+O on Linux) and scan its QR code.
+      {#if notice}<p class="refusal" dir="auto">{notice}</p>{/if}
+      Open Remote Control in Mulpex (⌘⇧O, or Super+Shift+O on Linux) and scan its QR code — or press its
+      <b>Copy link</b> and paste it with <b>+</b> below.
     </div>
+    <HostChips hosts={[]} active={null} onpick={() => {}} onadd={addHost} onrename={() => {}} onremove={() => {}} />
   {:else if boardScreen}
     {@const fp = view?.projects.find((p) => p.handle === boardScreen!.handle)}
+    {@const fpAsks = asksOf(fp)}
     <BoardView
+      asks={fpAsks.length ? boardAsks : undefined}
       handle={boardScreen.handle}
       claudes={ordered(fp?.sessions ?? []).filter((r) => r.row.kind === "claude").map((r) => ({ id: r.row.id, name: r.row.name ?? r.row.task }))}
       board={boardScreen.board}
@@ -587,6 +834,7 @@
       onanswer={sendAnswer}
       board={chatRow?.board_open ?? 0}
       onboard={() => chat && openBoard(chat.handle, chat.id)}
+      asks={chatRow?.questions?.length ? chatAsks : undefined}
     />
   {:else}
     <header>
@@ -613,7 +861,24 @@
         </button>
       {/if}
     </header>
+    <HostChips
+      hosts={chips}
+      active={activeHost}
+      onpick={switchHost}
+      onadd={addHost}
+      onrename={renameHost}
+      onremove={removeHost}
+    />
+    {#if notice}
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="pushnote" dir="auto" onclick={() => (notice = null)}>{notice}</div>
+    {/if}
     {#if pushNote}<div class="pushnote" dir="auto">{pushNote}</div>{/if}
+    {#if push === "on" && pushOld.length}
+      <div class="pushnote" dir="auto">
+        Update Mulpex on {pushOld.join(", ")} to get {pushOld.length === 1 ? "its" : "their"} notifications.
+      </div>
+    {/if}
 
     {#if view}
       <nav class="tabs" use:dragSort={{ selector: ".tab", canDrop: () => true, onDrop: dropTab }}>
@@ -659,7 +924,10 @@
               <div class="text">
                 <div class="top">
                   <span class="id">{label(row)}</span>
-                  <span class="st {row.status ?? ''}">{statusWord(row)}</span>
+                  <span class="st {row.questions?.length ? 'needs' : (row.status ?? '')}">{statusWord(row)}</span>
+                  {#if row.questions?.length}
+                    <span class="asks" aria-label="Open questions">? {row.questions.length}</span>
+                  {/if}
                   {#if row.board_open || row.board_unread}
                     <button
                       class="cards"
@@ -936,6 +1204,14 @@
   }
   .st.needs {
     color: var(--red);
+  }
+  .asks {
+    padding: 0.05rem 0.5rem;
+    border-radius: 999px;
+    background: var(--red);
+    color: var(--on-red);
+    font-size: 0.75rem;
+    font-weight: 700;
   }
   .cards {
     padding: 0.05rem 0.5rem;

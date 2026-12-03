@@ -965,6 +965,8 @@ the point: the model is trained on its 1–4 questions / 2–4 options shape and
   Cards die with the instance (`forget_session_files`).
 - The answer reaches an idle claude through the normal listener wake. Measured end to end on
   2026-11-26 (verification-log).
+- **The phone** shows and answers them too (row pill, chat, Board strip; counted in its push
+  summary) → [remote-control.md](remote-control.md) "Async questions on the phone".
 
 ## Codex instances
 

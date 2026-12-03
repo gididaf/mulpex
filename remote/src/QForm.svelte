@@ -76,13 +76,17 @@
       other: d.otherOn ? d.other : undefined,
       notes: d.notes.trim() || undefined,
     }));
-    if (await onanswer(answers)) drafts.delete(draftKey);
+    // Read before the await: the card (and the screen holding it) can be
+    // gone by the time the answer comes back, and then so are its props.
+    const key = draftKey;
+    if (await onanswer(answers)) drafts.delete(key);
     busy = false;
   }
   async function dismiss() {
+    const key = draftKey;
     busy = true;
     await ondismiss();
-    drafts.delete(draftKey);
+    drafts.delete(key);
     busy = false;
   }
 

@@ -43,17 +43,23 @@ self.addEventListener("push", (e) => {
         // re-pops the banner only when something new arrived (`alert`), and a
         // smaller number replaces it quietly. iOS ignores `silent` — there the
         // sound is switched off in Settings → Notifications → Mulpex.
+        //
+        // One summary PER HOST: a phone paired with several computers keeps
+        // each one's, tagged by its relay room (`host_id`) and titled with its
+        // name. An older host sends neither and shares the plain tag.
+        const tag = n.host_id ? `mulpex-summary-${n.host_id}` : "mulpex-summary";
         for (const old of await self.registration.getNotifications()) {
-          if (old.tag !== "mulpex-summary") old.close();
+          if (!old.tag.startsWith("mulpex-summary")) old.close();
         }
-        await self.registration.showNotification(n.title || "Mulpex", {
+        const title = n.title || "Mulpex";
+        await self.registration.showNotification(n.host ? `${n.host} · ${title}` : title, {
           body: n.body || "",
           icon: "/icons/icon-192.png",
           badge: "/icons/icon-192.png",
-          tag: "mulpex-summary",
+          tag,
           renotify: !!n.alert,
           silent: true,
-          data: {},
+          data: { host: n.host_id || null },
         });
         return;
       }
@@ -76,17 +82,17 @@ self.addEventListener("push", (e) => {
 // main screen (the summary): in the app if it's already open, else fresh.
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
-  const { handle, id } = e.notification.data || {};
+  const { handle, id, host } = e.notification.data || {};
   const open = handle != null ? `${handle}.${id}` : "";
   e.waitUntil(
     (async () => {
       const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       if (wins.length) {
         await wins[0].focus();
-        wins[0].postMessage(open ? { open } : { home: true });
+        wins[0].postMessage(open ? { open } : { home: true, host: host || null });
         return;
       }
-      await self.clients.openWindow(open ? `/?open=${open}` : "/");
+      await self.clients.openWindow(open ? `/?open=${open}` : host ? `/?host=${encodeURIComponent(host)}` : "/");
     })(),
   );
 });
