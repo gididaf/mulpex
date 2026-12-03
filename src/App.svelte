@@ -115,7 +115,7 @@
   import { dropBoard, loadBoard, takeDrop } from "./lib/board";
   import { dropQuestions, loadQuestions, showQuestion } from "./lib/questions";
   import { autoCompactTick, dropCompact, toggleCompact } from "./lib/compact";
-  import { applyExplainProgress, dropExplains, focusExplain } from "./lib/explain";
+  import { applyExplainProgress, dropExplains, focusExplain, setPromptTyper } from "./lib/explain";
   import { initAttention } from "./lib/attention";
 
   import ProjectPicker from "./lib/components/ProjectPicker.svelte";
@@ -1068,23 +1068,39 @@
    *  exact, newlines and Hebrew included. */
   type RemoteTypeEvent = { handle: ProjectHandle; id: number; text: string; rid: string };
   function remoteType({ handle, id, text, rid }: RemoteTypeEvent) {
-    const p = get(projects).get(handle);
-    const s = p?.sessions.find((x) => x.id === id);
-    let why: string | null = null;
-    if (!p || !s || s.kind === "shell" || s.exited || s.failed) why = "That claude isn't running";
-    else if (saveStatusOf(handle, id)) why = "That claude was handed off and stopped";
-    else if (dialogOpen(handle, id)) why = "Answer the open question first";
-    else {
-      const box = terminals.promptBox(handle, id);
-      if (box === "draft") why = "There's unsent text in this claude's prompt on the Mac";
-      else if (box === "none") why = noPromptWhy(handle, id, "phone");
-    }
-    // Control characters out: an ESC inside could end the paste early (`ESC[201~`)
-    // and turn the rest of the message into keystrokes.
-    const clean = text.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
-    if (!why) sendBytes(handle, id, new TextEncoder().encode(`\x1b[200~${clean}\x1b[201~\r`));
+    const why = promptBlocked(handle, id, "phone", "There's unsent text in this claude's prompt on the Mac");
+    if (!why) typePrompt(handle, id, text);
     remoteReply(rid, why == null, why);
   }
+
+  /** Why a prompt can't be typed into instance#id right now, or null. Never
+   *  onto a draft or into an open dialog. A busy claude is fine: Claude Code
+   *  queues what is typed while it works. */
+  function promptBlocked(handle: ProjectHandle, id: number, via: string, draftWhy: string): string | null {
+    const p = get(projects).get(handle);
+    const s = p?.sessions.find((x) => x.id === id);
+    if (!p || !s || s.kind === "shell" || s.exited || s.failed) return "That claude isn't running";
+    if (saveStatusOf(handle, id)) return "That claude was handed off and stopped";
+    if (dialogOpen(handle, id)) return "Answer the open question first";
+    const box = terminals.promptBox(handle, id);
+    if (box === "draft") return draftWhy;
+    if (box === "none") return noPromptWhy(handle, id, via);
+    return null;
+  }
+
+  /** One bracketed paste plus Enter, in one write: measured to arrive exact,
+   *  newlines and Hebrew included. Control characters out: an ESC inside could
+   *  end the paste early (`ESC[201~`) and turn the rest into keystrokes. */
+  function typePrompt(handle: ProjectHandle, id: number, text: string) {
+    const clean = text.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+    sendBytes(handle, id, new TextEncoder().encode(`\x1b[200~${clean}\x1b[201~\r`));
+  }
+
+  // Explain's "Send to claude" card (`lib/explain.ts::sendToClaude`).
+  setPromptTyper({
+    check: (h, id) => promptBlocked(h, id, "explain", "There's unsent text in this claude's prompt"),
+    type: typePrompt,
+  });
 
   /** Remote Control: a phone answering claude#id's open question or plan. The
    *  keys were worked out in `remote/dialog.rs` (measured against a real

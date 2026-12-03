@@ -106,10 +106,34 @@ fn prompt_for(question: &str) -> String {
 fn followup_prompt(question: &str) -> String {
     format!(
         "The user asks a follow-up question in the same side panel. \
-Answer it by the same rules: simple Hebrew, key terms explained, no tools, short.\n\n\
+Answer it by the same rules: simple Hebrew, key terms explained, no tools, short. \
+If it is a decision or a request to do something, end with one ```for-claude block \
+holding the English prompt for the main conversation, as before.\n\n\
 <user_question>\n{}\n</user_question>\n",
         question.trim()
     )
+}
+
+/// The most a "Send to claude" prompt is typed into the input box; longer ones
+/// go through a file. Same limit as Remote Control (`remote/mod.rs::MAX_TYPED`):
+/// typing into the TUI silently truncated at about 1 KB (root CLAUDE.md).
+pub const MAX_TYPED: usize = 900;
+
+/// A "Send to claude" prompt too long to type: kept in
+/// `<mulpex home>/explain/<uuid>.md` (0600, outside any repo), and the line
+/// to type instead, naming it.
+pub fn long_prompt_line(text: &str) -> Result<String, String> {
+    long_prompt_line_in(&mulpex_core::mulpex_home().join("explain"), text)
+}
+
+fn long_prompt_line_in(dir: &Path, text: &str) -> Result<String, String> {
+    crate::secrets::private_dir(dir)?;
+    let path = dir.join(format!("{}.md", mulpex_core::persist::new_uuid()));
+    crate::secrets::write_private(&path, text)?;
+    Ok(format!(
+        "My message is in {} (too long to type here). Read it and treat it as my prompt.",
+        path.display()
+    ))
 }
 
 /// Delete a fork's transcript (and the sidecar dir Claude Code may keep beside
@@ -473,6 +497,30 @@ mod tests {
         let p = prompt_for("  מה זה idempotent teardown? \n");
         assert!(p.contains("<user_question>\nמה זה idempotent teardown?\n</user_question>"));
         assert!(!p.contains("{{QUESTION}}"));
+    }
+
+    /// The panel's "Send to claude" card is found by this fence
+    /// (`src/lib/explainSplit.ts`); both prompts must name it.
+    #[test]
+    fn prompts_name_the_send_block() {
+        assert!(prompt_for("x").contains("```for-claude\n"));
+        assert!(followup_prompt("x").contains("```for-claude"));
+    }
+
+    #[test]
+    fn a_long_prompt_goes_through_a_private_file() {
+        let home = std::env::temp_dir().join(format!("mpx-explain-test-{}", std::process::id()));
+        let text = "x".repeat(MAX_TYPED + 1);
+        let line = long_prompt_line_in(&home.join("explain"), &text).unwrap();
+        assert!(line.len() < 300);
+        let path = line.split(' ').find(|w| w.ends_with(".md")).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Lines measured 2026-10-21 from `codex exec --json`.

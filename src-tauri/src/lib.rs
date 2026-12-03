@@ -217,6 +217,7 @@ pub fn run() {
             commands::explain_start,
             commands::explain_followup,
             commands::explain_close,
+            commands::explain_prompt_line,
             commands::list_saves,
             commands::delete_save,
             commands::load_save,

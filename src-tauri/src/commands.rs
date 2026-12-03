@@ -871,6 +871,18 @@ pub fn explain_followup(
     crate::explain::followup(app, project_handle, id, req_id, question)
 }
 
+/// Explain's "Send to claude": the line to type for `text`. Short text comes
+/// back as is; longer text is written to a private file and the line names it
+/// (`explain::long_prompt_line`).
+#[tauri::command]
+pub fn explain_prompt_line(text: String) -> Result<String, String> {
+    let text = text.trim().to_string();
+    if text.len() <= crate::explain::MAX_TYPED {
+        return Ok(text);
+    }
+    crate::explain::long_prompt_line(&text)
+}
+
 /// Claude#`id`'s explain panel closed (or its instance is gone): stop it and
 /// delete its fork.
 #[tauri::command]

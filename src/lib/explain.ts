@@ -9,7 +9,7 @@
 // discards the thread and deletes the fork.
 
 import { get, writable } from "svelte/store";
-import { explainClose, explainFollowup, explainStart, type ExplainProgressEvent } from "./ipc";
+import { explainClose, explainFollowup, explainPromptLine, explainStart, type ExplainProgressEvent } from "./ipc";
 
 export interface ExplainTurn {
   question: string;
@@ -18,6 +18,10 @@ export interface ExplainTurn {
   state: "streaming" | "done" | "error";
   /** On `error`: why. */
   error: string | null;
+  /** The "Send to claude" card's prompt as the user edited it; null = as drafted. */
+  edited?: string | null;
+  /** The card's outcome: sent, or why it was refused (the card stays usable). */
+  sent?: { ok: boolean; why: string | null } | null;
 }
 
 export interface Explain {
@@ -99,4 +103,46 @@ export function dropExplains(handle: number, id?: number) {
     const [h, i] = k.split(":").map(Number);
     if (h === handle && (id == null || i === id)) closeExplain(h, i);
   }
+}
+
+export { splitAnswer, type SplitAnswer } from "./explainSplit";
+
+/** Change turn `index` of `key`'s thread (any request). */
+export function editTurn(key: string, index: number, f: (t: ExplainTurn) => ExplainTurn) {
+  const cur = get(explains).get(key);
+  if (!cur || !cur.turns[index]) return;
+  const turns = cur.turns.slice();
+  turns[index] = f(turns[index]);
+  set(key, { ...cur, turns });
+}
+
+/** Types a prompt into instance#id's input box and submits it. `check` says
+ *  why it can't right now (an open question, unsent text, no prompt on
+ *  screen), or null. Registered by `App.svelte`, which owns the prompt checks
+ *  Remote Control uses too. */
+export interface PromptTyper {
+  check(handle: number, id: number): string | null;
+  type(handle: number, id: number, line: string): void;
+}
+let typer: PromptTyper | null = null;
+export const setPromptTyper = (f: PromptTyper) => (typer = f);
+
+/** The card's Send: `text` into claude#id as a prompt (through a file when it
+ *  is long), recorded on turn `index`. A busy claude queues it itself. Checked
+ *  before the file is written and again right before typing. */
+export async function sendToClaude(handle: number, id: number, index: number, text: string) {
+  const key = explainKey(handle, id);
+  const t = text.trim();
+  if (!t) return;
+  let why: string | null = typer ? typer.check(handle, id) : "Not ready yet";
+  if (why == null) {
+    try {
+      const line = await explainPromptLine(handle, t);
+      why = typer!.check(handle, id);
+      if (why == null) typer!.type(handle, id, line);
+    } catch (err) {
+      why = String(err);
+    }
+  }
+  editTurn(key, index, (x) => ({ ...x, sent: { ok: why == null, why } }));
 }

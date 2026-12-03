@@ -694,6 +694,11 @@ export const explainFollowup = (
   question: string,
 ) => call<void>("explain_followup", { projectHandle, id, reqId, question });
 
+/** Explain's "Send to claude": the line to type for `text` — itself, or, over
+ *  900 bytes, a line naming a private file that holds it (`explain.rs`). */
+export const explainPromptLine = (projectHandle: ProjectHandle, text: string) =>
+  call<string>("explain_prompt_line", { projectHandle, text });
+
 /** Claude#id's panel closed: stop its explain and delete its fork. */
 export const explainClose = (projectHandle: ProjectHandle, id: number) =>
   call<void>("explain_close", { projectHandle, id });

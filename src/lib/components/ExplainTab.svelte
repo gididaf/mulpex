@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { explains, explainKey, closeExplain, askExplain, isStreaming, explainFocus } from "../explain";
+  import { explains, explainKey, closeExplain, askExplain, isStreaming, explainFocus, splitAnswer, editTurn, sendToClaude } from "../explain";
   import { terminals } from "../terminals";
   import { renderMarkdown } from "../markdown";
   import { activeProjectHandle, activeId, sessions } from "../stores";
@@ -59,6 +59,22 @@
     }
   }
 
+  /** The card's prompt: as the user edited it, else as drafted. */
+  const cardText = (t: { edited?: string | null }, drafted: string) => t.edited ?? drafted;
+  let sending: Record<string, boolean> = $state({});
+
+  async function send(i: number, text: string) {
+    if (handle == null || id == null) return;
+    const k = `${dkey}:${i}`;
+    if (sending[k]) return;
+    sending[k] = true;
+    try {
+      await sendToClaude(handle, id, i, text);
+    } finally {
+      sending[k] = false;
+    }
+  }
+
   function clear() {
     if (handle != null && id != null) closeExplain(handle, id);
     terminals.refocus();
@@ -89,8 +105,37 @@
       {:else}
         {#each ex.turns as t, i (i)}
           <div class="q" dir="auto">{t.question}</div>
+          {@const sp = splitAnswer(t.text, t.state === "streaming")}
           <!-- Sanitized in renderMarkdown. -->
-          {#if t.text}<div class="text">{@html renderMarkdown(t.text)}</div>{/if}
+          {#if sp.body}<div class="text">{@html renderMarkdown(sp.body)}</div>{/if}
+          {#if sp.pending}
+            <div class="wait">מכין הודעה ל־<bdi>{who}</bdi>…</div>
+          {:else if sp.prompt}
+            {@const text = cardText(t, sp.prompt)}
+            {@const done = t.sent?.ok === true}
+            <div class="card" class:done>
+              <div class="card-head">{done ? "✓ נשלח ל־" : "הודעה ל־"}<bdi>{who}</bdi></div>
+              <textarea
+                class="card-text"
+                dir="ltr"
+                rows={Math.min(8, Math.max(2, Math.ceil(text.length / 48) + text.split("\n").length - 1))}
+                readonly={done}
+                value={text}
+                oninput={(e) => editTurn(dkey, i, (x) => ({ ...x, edited: e.currentTarget.value, sent: null }))}
+              ></textarea>
+              {#if !done}
+                <div class="card-foot">
+                  {#if t.sent && !t.sent.ok}<span class="card-why" dir="auto">{t.sent.why}</span>{/if}
+                  <button
+                    class="send"
+                    disabled={!text.trim() || sending[`${dkey}:${i}`]}
+                    onclick={() => send(i, text)}
+                    title="Type it into {who}'s prompt and submit">שלח ל־<bdi>{who}</bdi></button
+                  >
+                </div>
+              {/if}
+            </div>
+          {/if}
           {#if t.state === "streaming" && !t.text}
             <div class="wait">{i === 0 ? "קורא את השיחה…" : "חושב…"}</div>
           {/if}
@@ -267,6 +312,46 @@
   }
   .send:not(:disabled):hover {
     background: var(--border);
+  }
+  .card {
+    margin: 0.2rem 0 0.9rem;
+    padding: 0.5rem 0.6rem;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    background: var(--bg);
+  }
+  .card.done {
+    border-color: var(--border);
+    opacity: 0.75;
+  }
+  .card-head {
+    margin-bottom: 0.35rem;
+    color: var(--accent);
+    font-size: 0.8rem;
+  }
+  .card.done .card-head {
+    color: var(--text-dim);
+  }
+  .card-text {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    text-align: left;
+    font-size: 0.84rem;
+    line-height: 1.45;
+  }
+  .card-foot {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    justify-content: flex-start;
+    margin-top: 0.4rem;
+  }
+  .card-why {
+    flex: 1;
+    color: var(--warn, #e0a34a);
+    font-size: 0.78rem;
+    overflow-wrap: anywhere;
   }
   .wait {
     color: var(--dot-working);

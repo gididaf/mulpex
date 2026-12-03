@@ -71,6 +71,31 @@ instance (a question asked before any turn finished), instance exit, project clo
 replaced request's late `init` line is deleted instead of recorded (`note_fork`). A crash can leave
 one stray fork. That is the known residue.
 
+## Send to claude (2026-12-03)
+
+The chat can hand a prompt to the real claude. The user asked for it after Explain told them "I
+can't make changes here, go type 'yes, add it' in the main conversation".
+
+- **Explain drafts it, the user sends it.** When the user's message is a decision or a request
+  ("כן תוסיף"), the prompt (`explain_prompt.md`, and the follow-up wrapper) has the fork end its
+  Hebrew answer with one ` ```for-claude ` block: an English, first-person, self-contained prompt.
+  Plain questions get none (measured on Sonnet with both kinds of message). `lib/explainSplit.ts`
+  cuts the block off the answer (hidden while it streams in, half-typed fences included) and the
+  panel shows it as a card: editable, with a **שלח ל־claude#N** button. Nothing is sent without
+  that click.
+- **Typed like a phone message.** `App.svelte::promptBlocked` + `typePrompt` are the checks and
+  the one-write bracketed paste + Enter Remote Control uses (`remoteType` now calls them): refused,
+  with the reason on the card, onto a draft, into an open dialog, or with no prompt on screen. A
+  **busy** claude is fine — Claude Code queues what is typed while it works.
+- **Over 900 bytes it goes through a file**: `explain_prompt_line` writes it to
+  `<mulpex home>/explain/<uuid>.md` (0600) and the typed line names it, as Remote Control does —
+  typing truncated at ~1 KB once (root CLAUDE.md). Checked before the file is written and again
+  right before typing.
+- **After Send** the card reads ✓ נשלח and is read-only; focus stays in the panel. Editing a
+  refused card clears its reason. Claudes and codexes alike.
+- The address in Hebrew text is wrapped in `<bdi>`: without it "ל-claude#7" renders as
+  "claude#7-ל" (seen in headless Chrome).
+
 ## The panel (`ExplainTab.svelte`)
 
 - **A tab of the side panel** ([frontend.md](frontend.md)), since 2026-10-13. It was an overlay so
