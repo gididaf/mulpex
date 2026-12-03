@@ -363,17 +363,38 @@ fn daemon_stats() -> Value {
 
 /// The env a spawned claude gets on top of its usual one, or `None` when this
 /// machine has no Token Manager (then nothing about the spawn changes).
+///
+/// It also carries `CLAUDE_CODE_OAUTH_TOKEN` read from the token file right
+/// now, when that file holds a token. The login env it would otherwise come
+/// from is re-probed only every 10 minutes (`claude_bin::ENV_REFRESH_INTERVAL`),
+/// and a probe taken while Token Manager's installer was rewriting `.bashrc`
+/// cached an env with no token at all: every claude opened for the next ten
+/// minutes said "Not logged in · Please run /login" (afaf-dev-mulpex,
+/// 2026-12-03). The proxy fixes inference, but bootstrap and `/api/oauth/*` use
+/// the env token directly. A bad file falls back to the login env's copy.
 pub fn spawn_env() -> Option<Vec<(String, String)>> {
     if !enabled() {
         return None;
     }
-    let (port, secret) = PROXY.lock().unwrap().clone()?;
-    let mut env = vec![("ANTHROPIC_BASE_URL".to_string(), format!("http://127.0.0.1:{port}/{secret}"))];
-    // Keep ToolSearch as it is against the real API, unless the user chose.
-    if !claude_bin::forwarded_env().iter().any(|(k, _)| k == "ENABLE_TOOL_SEARCH") {
-        env.push(("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()));
+    let mut env = Vec::new();
+    if let Some(token) = std::fs::read_to_string(token_file()).ok().as_deref().and_then(usable_token) {
+        env.push(("CLAUDE_CODE_OAUTH_TOKEN".to_string(), token));
     }
-    Some(env)
+    if let Some((port, secret)) = PROXY.lock().unwrap().clone() {
+        env.push(("ANTHROPIC_BASE_URL".to_string(), format!("http://127.0.0.1:{port}/{secret}")));
+        // Keep ToolSearch as it is against the real API, unless the user chose.
+        if !claude_bin::forwarded_env().iter().any(|(k, _)| k == "ENABLE_TOOL_SEARCH") {
+            env.push(("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()));
+        }
+    }
+    (!env.is_empty()).then_some(env)
+}
+
+/// The token file's content when it is a token: one `sk-ant-…` line, nothing
+/// else. Anything else (empty, mid-write, an error page) is not used.
+fn usable_token(text: &str) -> Option<String> {
+    let t = text.trim();
+    (t.starts_with("sk-ant-") && !t.contains(char::is_whitespace)).then(|| t.to_string())
 }
 
 /// Push the config to the daemon. Called from `setup()` before any project
@@ -419,6 +440,15 @@ mod tests {
         assert!(c.contains("trap 'rm -f \"$T\"' EXIT"));
         assert!(c.contains("-name 'token.mulpex.*' -mmin +1"));
         assert!(c.contains("mv -f \"$T\" \"$D/token\""));
+    }
+
+    #[test]
+    fn only_a_real_token_overrides_the_login_env() {
+        assert_eq!(usable_token("sk-ant-oat01-abc\n").as_deref(), Some("sk-ant-oat01-abc"));
+        assert_eq!(usable_token(""), None);
+        assert_eq!(usable_token("  \n"), None);
+        assert_eq!(usable_token("<html>502</html>"), None);
+        assert_eq!(usable_token("sk-ant-a\nsk-ant-b"), None);
     }
 
     #[test]

@@ -44,7 +44,13 @@ updates constantly.
   says where the proxy listens. The daemon's own behaviour did not change for Token Manager.
 - **Every claude Mulpex spawns** (interactive, and the hidden `-p` runs: ⌘⌥S, ⌘⇧E, Ask All) gets
   - `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>/<secret>`;
-  - `ENABLE_TOOL_SEARCH=true`, unless the user's own env already sets it.
+  - `ENABLE_TOOL_SEARCH=true`, unless the user's own env already sets it;
+  - `CLAUDE_CODE_OAUTH_TOKEN` read from the token file at that moment (since 2026-12-03), when
+    it holds one `sk-ant-…` token; otherwise the login env's copy stays. The login env is
+    re-probed only every 10 minutes, and on afaf-dev-mulpex a probe taken while Token Manager's
+    installer rewrote `.bashrc` cached an env with no token: every new claude opened on
+    "Not logged in · Please run /login" until the next probe. The proxy alone can't cover that,
+    since bootstrap and `/api/oauth/*` use the env token directly.
 - **On each request**, the proxy reads the token file again, but only when its mtime or size has
   changed. It replaces `Authorization: Bearer …` with that token and forwards the request to the real
   API: the user's own `ANTHROPIC_BASE_URL` if they set one, else `api.anthropic.com`. The response

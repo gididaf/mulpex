@@ -6619,6 +6619,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A new claude gets the token FILE's token, not the login env's cached
+    /// copy, which can be up to 10 minutes old — or missing (afaf-dev-mulpex,
+    /// 2026-12-03: every new claude said "Not logged in"). A bad file adds
+    /// nothing, so the login env's token stays.
+    #[test]
+    fn a_new_claude_gets_the_token_files_current_token() {
+        let _env = env_guard();
+        let old_home = std::env::var_os("HOME");
+        let home = std::env::temp_dir().join(format!("mulpex-ctm-{}", persist::new_uuid()));
+        let ctm = home.join(".claude-token-manager");
+        std::fs::create_dir_all(&ctm).unwrap();
+        std::env::set_var("HOME", &home);
+        let token_of = || {
+            crate::live_token::spawn_env()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|(k, _)| k == "CLAUDE_CODE_OAUTH_TOKEN")
+                .map(|(_, v)| v)
+        };
+
+        std::fs::write(ctm.join("token"), "sk-ant-oat01-first\n").unwrap();
+        assert_eq!(token_of(), None, "no curlcfg = no Token Manager = nothing changes");
+
+        std::fs::write(ctm.join("curlcfg"), "header = \"Authorization: Bearer s\"\n").unwrap();
+        assert_eq!(token_of().as_deref(), Some("sk-ant-oat01-first"));
+        std::fs::write(ctm.join("token"), "sk-ant-oat01-second\n").unwrap();
+        assert_eq!(token_of().as_deref(), Some("sk-ant-oat01-second"), "read at spawn, not cached");
+        std::fs::write(ctm.join("token"), "").unwrap();
+        assert_eq!(token_of(), None, "an empty file must not override the login env");
+
+        match old_home {
+            Some(h) => std::env::set_var("HOME", h),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// END-TO-END, against a real `claude`: when the transcript moves under a
     /// live process, the store follows it.
     ///
