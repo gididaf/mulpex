@@ -213,6 +213,7 @@ pub fn run() {
             commands::get_hub_snapshot,
             commands::save_check,
             commands::save_session,
+            commands::suggest_session_name,
             commands::explain_start,
             commands::explain_followup,
             commands::explain_close,

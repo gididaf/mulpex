@@ -721,6 +721,14 @@ export const rename = writable<{
   value: string;
 } | null>(null);
 
+/** The open ⌘S name box: which row is being saved, and its name now (the
+ *  box's placeholder; an empty box saves under it). */
+export const saveName = writable<{
+  handle: ProjectHandle;
+  id: number;
+  current: string;
+} | null>(null);
+
 /** A transient status-strip notice (e.g. "✓ copied 42 chars"). */
 export const notice = writable<string | null>(null);
 

@@ -54,6 +54,7 @@ pub const ALLOWED: &[&str] = &[
     "get_hub_snapshot",
     "save_check",
     "save_session",
+    "suggest_session_name",
     "continue_in_other_agent",
     "explain_start",
     "explain_followup",
@@ -243,6 +244,7 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
         "get_hub_snapshot" => out(c::get_hub_snapshot(st(), h()?)),
         "save_check" => out(c::save_check(st(), h()?, id()?)),
         "save_session" => out(c::save_session(st(), h()?, id()?)?),
+        "suggest_session_name" => out(c::suggest_session_name_blocking(&st(), h()?, id()?)?),
         "continue_in_other_agent" => out(crate::handoff::continue_in_other_agent(app.clone(), st(), h()?, id()?)?),
         "explain_start" => out(c::explain_start(
             app.clone(),

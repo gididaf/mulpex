@@ -670,6 +670,11 @@ export const saveCheck = (projectHandle: ProjectHandle, id: number) =>
 export const saveSession = (projectHandle: ProjectHandle, id: number) =>
   call<SavedSession>("save_session", { projectHandle, id });
 
+/** ⌘S name box ▸ Suggest: Sonnet reads claude#id's prompts and replies and
+ *  suggests a short name for the save (`saves::suggest_name`). Takes seconds. */
+export const suggestSessionName = (projectHandle: ProjectHandle, id: number) =>
+  call<string>("suggest_session_name", { projectHandle, id });
+
 /** ⌘⇧E Explain: the first `question` of claude#id's side chat, answered in a
  *  fresh fork of its conversation (`explain.rs`). Resolves once the fork is running;
  *  the answer streams as `explain-progress` events carrying `reqId`. Rejects

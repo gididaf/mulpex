@@ -26,7 +26,6 @@
     createTerminal,
     closeSession,
     restartSession,
-    saveSession,
     saveCheck,
     focusSession,
     getHubSnapshot,
@@ -62,6 +61,7 @@
     showMessages,
     showPalette,
     rename,
+    saveName,
     addProject,
     removeProject,
     setActiveProject,
@@ -136,6 +136,7 @@
   import MessageReader from "./lib/components/MessageReader.svelte";
   import CommandPalette from "./lib/components/CommandPalette.svelte";
   import RenameDialog from "./lib/components/RenameDialog.svelte";
+  import SaveNameDialog from "./lib/components/SaveNameDialog.svelte";
   import LoadDialog from "./lib/components/LoadDialog.svelte";
   import SecretsDialog from "./lib/components/SecretsDialog.svelte";
   import LiveTokenDialog from "./lib/components/LiveTokenDialog.svelte";
@@ -628,7 +629,7 @@
     chosen?.run?.();
     // Rename opens a dialog that wants the keyboard; everything else should hand
     // it straight back to the terminal, which the menu took focus from.
-    if (!get(rename)) terminals.refocus();
+    if (!get(rename) && !get(saveName)) terminals.refocus();
   }
 
   /**
@@ -1202,12 +1203,14 @@
   }
 
   /**
-   * ⌘S: copy this claude's conversation into the repo's `mulpex/sessions/`
-   * (`saves.rs`), named after its row, so ⌘L can continue it later even after
-   * Claude Code has deleted its own copy. Instant, no confirm, and the claude
-   * keeps running; a second ⌘S updates the copy.
+   * ⌘S: ask for a name (`SaveNameDialog`, the row's name as the placeholder,
+   * with a Sonnet Suggest button), then copy this claude's conversation into the
+   * repo's `mulpex/sessions/` (`saves.rs`) so ⌘L can continue it later even
+   * after Claude Code has deleted its own copy. The claude keeps running; a
+   * second ⌘S updates the copy. Sets the store before any await, so the context
+   * menu and the palette see the box open and leave focus with it.
    */
-  async function saveInstance(handle: ProjectHandle, id: number) {
+  function saveInstance(handle: ProjectHandle, id: number) {
     const p = get(projects).get(handle);
     const s = p?.sessions.find((x) => x.id === id);
     if (!p || !s) return;
@@ -1215,12 +1218,11 @@
       flashNotice(`term #${id} can't be saved — only a claude has a conversation.`, 4000);
       return;
     }
-    try {
-      const saved = await saveSession(handle, id);
-      flashToast(`Saved ✓ ${saved.title} — ⌘L to load it`);
-    } catch (e) {
-      flashNotice(`Could not save ${rowLabel(s.kind, id)}: ${e}`, 8000);
+    if (s.kind === "codex") {
+      flashNotice(`Could not save ${rowLabel(s.kind, id)}: saving a codex conversation isn't supported yet`, 8000);
+      return;
     }
+    saveName.set({ handle, id, current: s.name ?? addr(s.kind, id) });
   }
 
   /**
@@ -1470,7 +1472,7 @@
         break;
       case "save_session": {
         const cur = get(activeId);
-        if (h != null && cur != null) await saveInstance(h, cur);
+        if (h != null && cur != null) saveInstance(h, cur);
         break;
       }
       case "rename": {
@@ -1590,7 +1592,7 @@
    * `messages` open their own focus-taking UI, and `open_project` opens a native
    * folder dialog. Refocusing the terminal after those would fight them.
    */
-  const PALETTE_KEEPS_FOCUS = new Set(["rename", "messages", "open_project", "remote_control", "connect_host", "ask_all"]);
+  const PALETTE_KEEPS_FOCUS = new Set(["rename", "save_session", "messages", "open_project", "remote_control", "connect_host", "ask_all"]);
   async function runPaletteAction(id: string) {
     showPalette.set(false);
     await handleMenu(id);
@@ -2048,6 +2050,9 @@
   {/if}
   {#if $rename}
     <RenameDialog />
+  {/if}
+  {#if $saveName}
+    <SaveNameDialog />
   {/if}
   {#if pickerHost != null}
     <RemoteProjectPicker

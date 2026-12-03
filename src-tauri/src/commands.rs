@@ -810,6 +810,34 @@ pub fn save_session(
     crate::saves::save(&dir, &uuid, &title, agent)
 }
 
+/// ⌘S name box ▸ Suggest: Sonnet reads claude#`id`'s conversation and names it
+/// (`saves::suggest_name`). Takes seconds, so it runs off the main thread.
+#[tauri::command]
+pub async fn suggest_session_name(app: AppHandle, project_handle: ProjectHandle, id: usize) -> Result<String, String> {
+    use tauri::Manager as _;
+    tauri::async_runtime::spawn_blocking(move || {
+        suggest_session_name_blocking(&app.state::<AppState>(), project_handle, id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// [`suggest_session_name`] on the caller's thread (a remote host's RPC thread).
+pub fn suggest_session_name_blocking(state: &AppState, project_handle: ProjectHandle, id: usize) -> Result<String, String> {
+    let (dir, uuid) = {
+        let ws = state.ws.lock().unwrap();
+        let core = ws.project(project_handle).ok_or("no such project")?;
+        let s = core.sessions.iter().find(|s| s.id == id).ok_or(format!("#{id} is not open"))?;
+        match s.kind.agent() {
+            Some(mulpex_core::agent::Agent::Claude | mulpex_core::agent::Agent::Local) => {}
+            Some(_) => return Err("naming a codex conversation isn't supported yet".into()),
+            None => return Err(format!("term#{id} is a terminal — only a claude can be saved")),
+        }
+        (core.project_dir.clone(), s.session_id.clone())
+    };
+    crate::saves::suggest_name(&dir, &uuid)
+}
+
 /// ⌘⇧E Explain: the first `question` of claude#`id`'s side chat
 /// (`explain.rs`), answered in a fresh fork that replaces the panel's last one. The
 /// answer streams as `explain-progress` events tagged with the caller's `req_id`.

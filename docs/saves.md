@@ -23,10 +23,21 @@ repos untouched; ⌘L no longer lists them.
 - **Copies** `<uuid>.jsonl` and its sidecar folder `<uuid>/` (subagent transcripts, large tool
   results) from Claude Code's project folder (`agent_transcript::claude_path`) to
   `<git top-level>/mulpex/sessions/`, plus `<uuid>.json` with what ⌘L shows.
-- **Instant, no confirm, the claude keeps running.** The copy is cut back to its last complete line
-  (the claude may be mid-write; a half line would break `--resume`) and lands by temp + rename.
+- **A name box first** (`SaveNameDialog.svelte`, since 2026-12-03). The row's current name
+  (`claude#N` if unnamed) is the grey placeholder; Enter on an empty box saves under it. A typed
+  name **renames the row too** (user-owned, like ⌘R), then saves. Esc cancels the save.
+- **✨ Suggest (⌘G in the box):** Sonnet reads the whole conversation and fills the box; the user
+  edits or presses Enter. It reads a digest, not a fork (the user's choice: cheap and fast): every
+  typed prompt (≤2 000 chars) and every reply's text (≤1 200), no tool calls or results, and a long
+  one keeps its first 20 k and last 60 k characters (`saves::digest`). `claude -p --model sonnet
+  --tools ""`, no session saved. 3–6 words, in the language the user mostly writes in. Always
+  Sonnet, a local coder's conversation too (user's choice). Measured on three real transcripts and
+  a Hebrew one: 3–4 s each, e.g. "Fix Mulpex new claude missing token" where the first prompt was
+  `"afaf-dev-mulpex.local" have a mess with claude oauth…`.
+- **The copy itself is instant and the claude keeps running.** It is cut back to its last complete
+  line (the claude may be mid-write; a half line would break `--resume`) and lands by temp + rename.
 - **A second ⌘S overwrites the same files** — they are named by the conversation id.
-- **Named after the row's sidebar name** at that moment (`claude#N` if unnamed).
+- **Named after the row's sidebar name** at that moment — which the box just set, if typed in.
 - **Claudes only.** A codex keeps its rollouts elsewhere; ⌘S on one says it isn't supported yet.
   A terminal has no conversation.
 - **Never committed:** the folder holds its own `.gitignore` (`*`), so git never lists it and the
