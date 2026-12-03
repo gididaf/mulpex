@@ -485,8 +485,9 @@ view while the conversation scrolls. Many pins per instance, oldest on top; each
 / ✕, and the tab has **Clear all**. Claudes only — a shell's row is never restored, so its pin
 could not outlive the app (the tab says so on a shell).
 
-- **Pins wrap** to the panel's width (`pre-wrap`, collapsed ones clip to one line) — they come off
-  a terminal much wider than the column.
+- **Pins never wrap; each pin scrolls sideways** (`pre`, `overflow-x: auto` on the pin's body;
+  collapsed ones clip to one line). They come off a terminal much wider than the column, and
+  wrapping scattered every table's borders (changed 2026-12-03, was `pre-wrap`).
 - **Captured cell by cell** off the xterm buffer (`pins.ts::captureSelection`), not
   `getSelection()`, so claude's colors survive. Colors resolve to CSS at capture time (bold 0–7 →
   bright, like xterm), so a pin is self-contained. `getSelectionPosition()` is **0-based with

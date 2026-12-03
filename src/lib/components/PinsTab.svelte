@@ -1,8 +1,8 @@
 <script lang="ts">
   // The side panel's Pins tab (⌘⇧P): the active instance's pins, oldest first.
   // Each pin is styled as the terminal itself — same font, size, background and
-  // claude's colors — so it reads like the lines it was lifted from, but wrapped
-  // to the panel's width. The column itself is `RightPanel.svelte`.
+  // claude's colors — so it reads like the lines it was lifted from, but never
+  // wrapped: each pin scrolls sideways. The column itself is `RightPanel.svelte`.
   import { tick } from "svelte";
   import { activeProjectHandle, activeId, sessions, flashToast } from "../stores";
   import { pins, pinKey, removePin, togglePin, clearPins } from "../pins";
@@ -154,13 +154,16 @@
   .pin + .pin {
     border-top: 1px dashed var(--border);
   }
-  /* Wrapped to the panel, and the same two RTL rules as the terminal rows
+  /* One line per terminal row, never wrapped (tables keep their columns); each
+     pin scrolls sideways. And the same two RTL rules as the terminal rows
      (docs/rendering.md): a per-line base direction, and inline spans so the
      browser orders words in a run. */
   .line {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+    white-space: pre;
     unicode-bidi: plaintext;
+  }
+  .body {
+    overflow-x: auto;
   }
   .line.clip {
     white-space: pre;
