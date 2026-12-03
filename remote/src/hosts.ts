@@ -75,8 +75,44 @@ export function saveActive(host: string | null) {
  *  this phone's own key for it). Returns its id and the one-time secret. */
 export function readFragment(list: Pairing[]): { host: string; secret: Uint8Array } | null {
   if (!location.hash.startsWith("#p=")) return null;
+  const hash = location.hash;
   history.replaceState(null, "", location.pathname + location.search);
-  return addFromFragment(location.hash, list);
+  return addFromFragment(hash, list);
+}
+
+// The QR code's one-time secret, kept until the host accepts us. In memory
+// alone it was lost to any reload in between — and a new `sw.js` reloads the
+// page once when it takes over, which is exactly the first open after a
+// deploy (2026-12-03: scanning showed nothing but "Open Remote Control…").
+// sessionStorage survives a reload of this tab and nothing longer.
+const SECRETS = "mulpex.pairSecrets";
+
+function secrets(): Record<string, string> {
+  try {
+    return JSON.parse(sessionStorage.getItem(SECRETS) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function keepSecret(host: string, secret: string | null) {
+  const all = secrets();
+  if (secret) all[host] = secret;
+  else delete all[host];
+  try {
+    sessionStorage.setItem(SECRETS, JSON.stringify(all));
+  } catch {}
+}
+
+/** The one-time secret of a pairing still in flight, if this tab has it. */
+export function pendingSecret(host: string): Uint8Array | null {
+  const s = secrets()[host];
+  return s ? unb64(s) : null;
+}
+
+/** Pairing finished (or was refused): the secret is spent. */
+export function forgetSecret(host: string) {
+  keepSecret(host, null);
 }
 
 /** A pairing link pasted into the app (an installed app on iOS never sees a
@@ -115,6 +151,7 @@ function addFromFragment(hash: string, list: Pairing[]): { host: string; secret:
   if (i >= 0) list[i] = next;
   else list.push(next);
   saveHosts(list);
+  keepSecret(host, secret);
   return { host, secret: unb64(secret) };
 }
 

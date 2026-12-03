@@ -32,6 +32,9 @@ export class Link {
   private eph: Uint8Array | null = null;
   private retry = 1000;
   private closed = false;
+  /** Why the pair request was refused, while a handshake checks whether
+   *  the host took us anyway. */
+  private pairRefusal: string | null = null;
 
   /**
    * @param pairing this host's keys; mutated (`paired`) and saved through `onSave`
@@ -135,6 +138,12 @@ export class Link {
         this.begin();
         break;
       case "hs":
+        if (!p.paired) {
+          // Accepted on an earlier try: the handshake is the proof.
+          p.paired = true;
+          this.pairRefusal = null;
+          this.onSave();
+        }
         this.ch = phoneHandshake(this.eph!, unb64(p.devSecret), unb64(p.hostPub), unb64(d.eh));
         this.eph = null;
         this.retry = 1000;
@@ -157,6 +166,17 @@ export class Link {
           this.ws?.close();
           return;
         }
+        // Our pair request was refused, but the host may already have taken
+        // this phone on an earlier try (a reload landed between its "paired"
+        // and our hearing it, so the secret was spent). Our key is the same:
+        // try a normal handshake once before giving up.
+        if (this.oneTime) {
+          this.oneTime = null;
+          this.pairRefusal = d.why;
+          this.begin();
+          return;
+        }
+        if (this.pairRefusal && d.why === "not paired") d.why = this.pairRefusal;
         // Not paired, removed on the host, or a stale QR code: the app
         // forgets this host (and only this one).
         this.refusal = d.why;

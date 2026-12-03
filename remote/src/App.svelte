@@ -14,6 +14,8 @@
     loadHosts,
     readFragment,
     readPastedLink,
+    pendingSecret,
+    forgetSecret,
     saveActive,
     saveHosts,
     storedVapid,
@@ -164,6 +166,7 @@
     const h = info[l.host];
     if (!h) return;
     h.state = l.state;
+    if (l.state === "online" || l.state === "unpaired") forgetSecret(l.host);
     if (l.state === "unpaired") {
       forgetHost(l.host, l.refusal);
       return;
@@ -759,10 +762,40 @@
   // Last, once everything the links call back into exists: connect to every
   // host, and show the one just paired, else the one last looked at.
   untrack(() => {
-    for (const p of pairings) startLink(p, fresh?.host === p.host ? fresh.secret : null);
+    // A pairing never accepted, whose secret this tab no longer has, can only
+    // be refused: drop it quietly rather than show "isn't paired".
+    const dead = pairings.filter((p) => !p.paired && fresh?.host !== p.host && !pendingSecret(p.host));
+    if (dead.length) {
+      pairings = pairings.filter((p) => !dead.includes(p));
+      savePairings();
+    }
+    for (const p of pairings) startLink(p, fresh?.host === p.host ? fresh.secret : pendingSecret(p.host));
     const want = fresh?.host ?? loadActive();
     const first = pairings.find((p) => p.host === want)?.host ?? pairings[0]?.host ?? null;
     if (first) switchHost(first);
+  });
+
+  // A QR code scanned while the app is already open (an installed app that
+  // captures its own links) changes only the fragment: no reload, so pair here.
+  // The service worker's first activation navigates this window back to the
+  // URL it opened with — the same link again, as a fragment change. A host
+  // that already has a live link (pairing, or paired) is not scanned again:
+  // its one-time secret would be spent twice and the second try refused.
+  window.addEventListener("hashchange", () => {
+    if (!location.hash.startsWith("#p=")) return;
+    const host = location.hash.slice(3).split(".")[0];
+    const live = links.get(host);
+    if (live && live.state !== "unpaired") {
+      history.replaceState(null, "", location.pathname + location.search);
+      return;
+    }
+    const r = readFragment(pairings);
+    if (!r) return;
+    const p = pairings.find((x) => x.host === r.host)!;
+    links.get(r.host)?.close();
+    startLink(p, r.secret);
+    notice = null;
+    switchHost(r.host);
   });
 
 </script>
