@@ -2,7 +2,7 @@
   // One claude's conversation, from its transcript (the Mac's `remote/chat.rs`
   // decides what is shown). Tool calls are one line each; tap to see the input
   // and the result, which arrives as a separate item and is joined by id here.
-  import { tick } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import { render } from "./markdown";
   import Dialog, { type DialogView } from "./Dialog.svelte";
 
@@ -34,6 +34,7 @@
     oncompact,
     board = 0,
     onboard,
+    asks,
   }: {
     title: string;
     /** Which agent this row runs — only its word in the text here. */
@@ -63,6 +64,8 @@
     board?: number;
     /** Open the To Do screen for this claude. */
     onboard: () => void;
+    /** This claude's open async questions, drawn above the composer. */
+    asks?: Snippet;
   } = $props();
 
   let draft = $state("");
@@ -246,6 +249,7 @@
     {/each}
   </div>
 
+  {#if asks && !gone}{@render asks()}{/if}
   {#if dialog && !gone}
     <Dialog {dialog} {onanswer} />
   {/if}

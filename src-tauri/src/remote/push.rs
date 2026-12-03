@@ -53,6 +53,13 @@ pub fn vapid_key(stored: &str) -> (SecretKey, bool) {
     }
 }
 
+/// A VAPID key a phone made and gave us (its P-256 scalar, base64url) —
+/// `None` if it isn't one. Never replaced by a fresh key: a key the phone's
+/// subscription wasn't made with would be refused by the push service.
+pub fn vapid_key_from(phone: &str) -> Option<SecretKey> {
+    unb64(phone).and_then(|b| SecretKey::from_slice(&b).ok())
+}
+
 pub fn vapid_secret_b64(k: &SecretKey) -> String {
     b64(&k.to_bytes())
 }
@@ -203,6 +210,23 @@ pub(crate) mod tests {
         let vk = VerifyingKey::from_sec1_bytes(&k).unwrap();
         let sig = Signature::from_slice(&unb64(sig).unwrap()).unwrap();
         assert!(vk.verify(unsigned.as_bytes(), &sig).is_ok());
+    }
+
+    /// Scalar 1..=32 and its public point, from `p256.getPublicKey(sk, false)`.
+    const PHONE_VAPID_SECRET: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA";
+    const PHONE_VAPID_PUBLIC: &str =
+        "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q";
+
+    /// The phone makes the VAPID key (`remote/src/hosts.ts::vapidKey`, with
+    /// @noble/curves) and subscribes with its public half; the host must derive
+    /// the very same public key from the scalar it is given. Vector produced
+    /// by the phone's code.
+    #[test]
+    fn a_phone_made_vapid_key_matches_what_the_phone_subscribed_with() {
+        assert!(vapid_key_from("").is_none());
+        assert!(vapid_key_from("not a key").is_none());
+        let k = vapid_key_from(PHONE_VAPID_SECRET).unwrap();
+        assert_eq!(vapid_public_b64(&k), PHONE_VAPID_PUBLIC);
     }
 
     #[test]

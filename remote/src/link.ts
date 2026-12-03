@@ -1,43 +1,10 @@
-// The phone's connection to its Mac: pairing, the per-connection handshake,
-// and sealed frames (`crypto.ts`; the Mac's side is `src-tauri/src/remote/`).
-//
-// The pairing link puts everything in the URL fragment —
-// `#p=<host id>.<Mac public key>.<one-time secret>` — which the browser never
-// sends to the relay. We read it once, strip it from the address bar, and keep
-// what lasts (host id, the Mac's public key, this phone's own key) in
-// localStorage. The one-time secret is used once and never stored.
+// The phone's connection to ONE paired host: pairing, the per-connection
+// handshake, and sealed frames (`crypto.ts`; the host's side is
+// `src-tauri/src/remote/`). The phone keeps one of these per host it is
+// paired with (`hosts.ts`), all connected at once.
 
 import { b64, newKey, pairProof, phoneHandshake, publicOf, unb64, type Channel } from "./crypto";
-
-type Pairing = {
-  host: string;
-  hostPub: string;
-  dev: string;
-  devSecret: string;
-  /** Set once the Mac accepted this phone. */
-  paired: boolean;
-  /** The computer's name, as its last view gave it (older hosts send none). */
-  name?: string;
-};
-
-const STORE = "mulpex.pairing";
-
-function load(): Pairing | null {
-  try {
-    return JSON.parse(localStorage.getItem(STORE) ?? "null");
-  } catch {
-    return null;
-  }
-}
-
-function save(p: Pairing | null) {
-  try {
-    if (p) localStorage.setItem(STORE, JSON.stringify(p));
-    else localStorage.removeItem(STORE);
-  } catch {
-    // Private mode: pairing then lasts only as long as this page.
-  }
-}
+import type { Pairing } from "./hosts";
 
 function deviceName(): string {
   const ua = navigator.userAgent;
@@ -48,67 +15,47 @@ function deviceName(): string {
 }
 
 export type LinkState =
-  | "unpaired" // no pairing: scan the QR code
+  | "unpaired" // the host refused us (removed, or a stale QR code): forget it
   | "connecting"
   | "pairing"
   | "online"
-  | "mac-offline"
+  | "mac-offline" // the host isn't in its relay room
   | "offline";
 
 export class Link {
   state: LinkState = "connecting";
-  /** Why the Mac refused us, if it did. */
+  /** Why the host refused us, if it did. */
   refusal: string | null = null;
 
-  private pairing: Pairing | null = load();
-  /** The QR code's one-time secret, while a pairing is in flight. */
-  private oneTime: Uint8Array | null = null;
   private ws: WebSocket | null = null;
   private ch: Channel | null = null;
   private eph: Uint8Array | null = null;
   private retry = 1000;
+  private closed = false;
 
+  /**
+   * @param pairing this host's keys; mutated (`paired`) and saved through `onSave`
+   * @param oneTime the QR code's one-time secret, while a pairing is in flight
+   */
   constructor(
+    readonly pairing: Pairing,
+    private oneTime: Uint8Array | null,
     private onState: (link: Link) => void,
     private onMessage: (msg: any) => void,
+    private onSave: () => void,
   ) {
-    this.readFragment();
-    if (!this.pairing) {
-      this.state = "unpaired";
-      return;
-    }
     this.connect();
   }
 
-  /** A fresh QR scan: remember the Mac, keep this phone's key if we had one. */
-  private readFragment() {
-    const m = location.hash.match(/^#p=([A-Za-z0-9-]+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/);
-    if (!m) return;
-    history.replaceState(null, "", location.pathname + location.search);
-    const [, host, hostPub, secret] = m;
-    const prev = this.pairing?.host === host ? this.pairing : null;
-    this.pairing = {
-      host,
-      hostPub,
-      dev: prev?.dev ?? b64(newKey().slice(0, 12)),
-      devSecret: prev?.devSecret ?? b64(newKey()),
-      paired: false,
-      name: prev?.name,
-    };
-    this.oneTime = unb64(secret);
-    save(this.pairing);
+  get host(): string {
+    return this.pairing.host;
   }
 
-  /** The paired computer's name, if it ever said it. */
-  get hostName(): string | null {
-    return this.pairing?.name ?? null;
-  }
-
-  /** Remember the computer's name, so "<name> is offline" works before it answers. */
-  setHostName(name: string) {
-    if (!this.pairing || !name || this.pairing.name === name) return;
-    this.pairing.name = name;
-    save(this.pairing);
+  /** Stop for good: the host was removed from this phone. */
+  close() {
+    this.closed = true;
+    this.ch = null;
+    this.ws?.close();
   }
 
   private set(state: LinkState) {
@@ -120,15 +67,15 @@ export class Link {
     this.ws?.send(JSON.stringify({ data }));
   }
 
-  /** Send a request to the Mac, sealed. Dropped if not connected. */
+  /** Send a request to the host, sealed. Dropped if not connected. */
   send(msg: unknown) {
     if (!this.ch) return;
     this.raw({ t: "sealed", c: this.ch.seal(new TextEncoder().encode(JSON.stringify(msg))) });
   }
 
   private connect() {
+    if (this.closed) return;
     const p = this.pairing;
-    if (!p) return;
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     const ws = new WebSocket(`${scheme}://${location.host}/ws/client?host=${encodeURIComponent(p.host)}`);
     this.ws = ws;
@@ -150,7 +97,7 @@ export class Link {
       if (msg.data) this.onData(msg.data);
     };
     ws.onclose = () => {
-      if (this.ws !== ws) return;
+      if (this.ws !== ws || this.closed) return;
       this.ch = null;
       if (this.state === "unpaired") return;
       this.set("offline");
@@ -159,9 +106,9 @@ export class Link {
     };
   }
 
-  /** The Mac is reachable: pair first if we have a fresh QR, then handshake. */
+  /** The host is reachable: pair first if we have a fresh QR, then handshake. */
   private begin() {
-    const p = this.pairing!;
+    const p = this.pairing;
     if (!p.paired && this.oneTime) {
       this.set("pairing");
       const dp = publicOf(unb64(p.devSecret));
@@ -179,12 +126,12 @@ export class Link {
   }
 
   private onData(d: any) {
-    const p = this.pairing!;
+    const p = this.pairing;
     switch (d.t) {
       case "paired":
         p.paired = true;
         this.oneTime = null;
-        save(p);
+        this.onSave();
         this.begin();
         break;
       case "hs":
@@ -198,7 +145,7 @@ export class Link {
       case "sealed": {
         const plain = this.ch?.open(d.c);
         if (!plain) {
-          // Out of step with the Mac: start this connection over.
+          // Out of step with the host: start this connection over.
           this.ws?.close();
           return;
         }
@@ -210,11 +157,11 @@ export class Link {
           this.ws?.close();
           return;
         }
-        // Not paired, removed on the Mac, or a stale QR code.
+        // Not paired, removed on the host, or a stale QR code: the app
+        // forgets this host (and only this one).
         this.refusal = d.why;
         this.oneTime = null;
-        this.pairing = null;
-        save(null);
+        this.closed = true;
         this.set("unpaired");
         this.ws?.close();
         break;

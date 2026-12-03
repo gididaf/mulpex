@@ -101,6 +101,7 @@
   import { renderRich } from "./richmd";
   import QForm from "./QForm.svelte";
   import { dragSort } from "./order";
+  import type { Snippet } from "svelte";
 
   let {
     handle,
@@ -112,6 +113,7 @@
     onback,
     req,
     onrefresh,
+    asks,
   }: {
     handle: number;
     board: Board | null;
@@ -122,6 +124,8 @@
     onback: () => void;
     req: Req;
     onrefresh: () => void;
+    /** The project's open async questions, drawn above the columns. */
+    asks?: Snippet;
   } = $props();
 
   // svelte-ignore state_referenced_locally
@@ -357,6 +361,8 @@
         </div>
       {/if}
     </header>
+    <!-- The project's open async questions, as the desktop's strip on top of its Board. -->
+    {#if asks}{@render asks()}{/if}
     {#if loading && !board}
       <div class="empty">Loading…</div>
     {:else if !board || !board.columns?.length}

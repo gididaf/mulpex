@@ -100,6 +100,12 @@ pub struct Device {
     /// (`desktop.rs`). Older files have no field: they are phones.
     #[serde(default = "phone_kind")]
     pub kind: String,
+    /// The VAPID key this phone's push subscription was made with (P-256
+    /// scalar, base64url). The phone makes it and gives it to every host it
+    /// pairs, since a browser subscription takes exactly one key. `None`: an
+    /// older phone subscribed with this host's own key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vapid: Option<String>,
 }
 
 fn phone_kind() -> String {
@@ -445,6 +451,10 @@ fn summary_for(
     for p in view["projects"].as_array().into_iter().flatten() {
         for s in p["sessions"].as_array().into_iter().flatten() {
             let Some(status) = s["status"].as_str() else { continue };
+            // An open async question needs you as much as an open dialog,
+            // whatever the claude is doing meanwhile.
+            let asks = s["questions"].as_array().is_some_and(|q| !q.is_empty());
+            let status = if asks { "needs" } else { status };
             let key = format!("{}:{}", p["handle"], s["id"]);
             let before = prev.and_then(|m| m.get(&key)).map(String::as_str);
             now.insert(key.clone(), status.to_string());
@@ -500,6 +510,8 @@ fn summary_for(
     }
     let note = json!({
         "summary": true,
+        // Which computer: a phone paired with several keeps one summary each.
+        "host": view["host"],
         "title": title.join(" · "),
         "body": lines.join("\n"),
         "alert": alert,
@@ -511,20 +523,29 @@ fn summary_for(
 /// thread. Not to a phone with a chat open in front — it's looking (the service
 /// worker also skips any push while the app is in front). A subscription the
 /// push service says is gone is forgotten.
-fn notify(g: &Inner, note: Value) {
-    let targets: Vec<(String, push::Subscription)> = g
+fn notify(g: &Inner, mut note: Value) {
+    // The relay room, which is how the phone tells its hosts apart (the tag
+    // of the notification, and which host a tap opens).
+    note["host_id"] = json!(g.cfg.host_id);
+    let (host_key, _) = push::vapid_key(&g.cfg.vapid_secret);
+    // Each phone's pushes are signed with the key it gave us (one key per
+    // phone, shared with every host it pairs — a browser subscription takes
+    // exactly one), or ours for a phone from before that.
+    let targets: Vec<(String, push::Subscription, p256::SecretKey)> = g
         .devices
         .iter()
         .filter(|d| !g.viewing.iter().any(|(dev, _, _)| dev == &d.id))
-        .filter_map(|d| d.push.clone().map(|p| (d.id.clone(), p)))
+        .filter_map(|d| {
+            let key = d.vapid.as_deref().and_then(push::vapid_key_from).unwrap_or_else(|| host_key.clone());
+            d.push.clone().map(|p| (d.id.clone(), p, key))
+        })
         .collect();
     if targets.is_empty() {
         return;
     }
-    let (key, _) = push::vapid_key(&g.cfg.vapid_secret);
     std::thread::spawn(move || {
-        for (device, sub) in &targets {
-            let sent = push::send(&key, sub, note.to_string().as_bytes());
+        for (device, sub, key) in &targets {
+            let sent = push::send(key, sub, note.to_string().as_bytes());
             if let push::Sent::Failed(why) = &sent {
                 eprintln!("mulpex: push to a phone failed: {why}");
             }
@@ -548,9 +569,19 @@ pub fn project_view(
     snap: &HubSnapshot,
     board_rev: u64,
 ) -> Value {
+    // Open async questions (AskUserQuestion with `metadata.source: "async"`),
+    // oldest first — the phone draws them on the row, in the chat and on top
+    // of the Board, and counts them as "needs you" (docs/hub.md).
+    let mut cards = mulpex_core::questions::list(state_dir);
+    cards.sort_by(|a, b| (a.ts, &a.qid).cmp(&(b.ts, &b.qid)));
     let rows: Vec<Value> = sessions
         .iter()
         .map(|s| {
+            let questions: Vec<Value> = cards
+                .iter()
+                .filter(|c| c.instance == s.id)
+                .map(|c| json!({ "qid": c.qid, "rev": c.rev, "questions": c.questions }))
+                .collect();
             let st = snap.statuses.iter().find(|e| e.id == s.id);
             let claude = s.kind.is_agent();
             // The open question or plan, while the claude is waiting on it. A
@@ -584,6 +615,7 @@ pub fn project_view(
                 "board_open": s.board_open,
                 "board_unread": s.board_unread,
                 "board_urgent": s.board_urgent,
+                "questions": questions,
             })
         })
         .collect();
@@ -594,7 +626,18 @@ pub fn workspace_view(active: Option<ProjectHandle>, projects: Vec<Value>) -> Va
     // `files`: this host takes `file-put`, so the phone offers attaching.
     // `host`: what the phone calls this computer ("gidi-dev-mulpex is
     // offline"), which is not always a Mac.
-    json!({ "t": "state", "active": active, "projects": projects, "files": true, "host": desktop::hostname() })
+    // `push_vapid`: this host signs a phone's pushes with the key the phone
+    // gave it, so one phone can get notifications from several hosts.
+    // `questions`: rows carry open async questions and `question-*` answers.
+    json!({
+        "t": "state",
+        "active": active,
+        "projects": projects,
+        "files": true,
+        "host": desktop::hostname(),
+        "push_vapid": true,
+        "questions": true,
+    })
 }
 
 fn start_thread(g: &mut Inner) {
@@ -1256,11 +1299,17 @@ impl Server {
                 };
                 // Only an https endpoint is a push service; nothing else gets posted to.
                 let sub = sub.filter(|s| s.endpoint.starts_with("https://"));
+                // The phone's own VAPID key, when it subscribed with one
+                // (a phone paired with several hosts). A bad one refuses the
+                // subscription: signing with ours would only be refused later.
+                let vapid = req.get("vapid").and_then(Value::as_str).map(String::from);
+                let sub = sub.filter(|_| vapid.as_deref().map_or(true, |v| push::vapid_key_from(v).is_some()));
                 if let Some(device) = self.sessions.get(&cid).map(|s| s.device.clone()) {
                     {
                         let mut g = inner().lock().unwrap();
                         if let Some(d) = g.devices.iter_mut().find(|d| d.id == device) {
                             d.push = sub.clone();
+                            d.vapid = if sub.is_some() { vapid.clone() } else { None };
                         }
                         write_json("devices.json", &g.devices);
                     }
@@ -1405,6 +1454,34 @@ impl Server {
                 };
                 let msg = json!({"t": "typed", "rid": rid, "ok": ok, "why": why, "value": value});
                 self.send_sealed(ws, cid, &msg.to_string())?;
+            }
+            // An async question answered or dismissed on the phone: the same
+            // `Core` calls as the desktop's card (docs/hub.md "Async questions").
+            Some(t @ ("question-answer" | "question-dismiss")) => {
+                let rid = req.get("rid").and_then(Value::as_str).unwrap_or("").chars().take(64).collect::<String>();
+                let handle = req.get("handle").and_then(Value::as_u64).unwrap_or(0);
+                let id = req.get("id").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let qid = req.get("qid").and_then(Value::as_str).unwrap_or("").to_string();
+                let result = if t == "question-answer" {
+                    let rev = req.get("rev").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let answers = req.get("answers").and_then(Value::as_array).cloned().unwrap_or_default();
+                    with_core(handle, |c| c.question_answer(id, &qid, rev, &answers))
+                } else {
+                    with_core(handle, |c| c.question_dismiss(id, &qid))
+                }
+                .unwrap_or_else(|| Err("That project is closed".into()));
+                let msg = match result {
+                    Ok(()) => json!({"t": "typed", "rid": rid, "ok": true}),
+                    Err(why) => json!({"t": "typed", "rid": rid, "ok": false, "why": why}),
+                };
+                self.send_sealed(ws, cid, &msg.to_string())?;
+            }
+            // The phone removed this computer from its list: forget the phone
+            // too, as the dialog's Remove would. Only ever the asking device.
+            Some("unpair") => {
+                if let Some(device) = self.sessions.get(&cid).map(|s| s.device.clone()) {
+                    revoke(&device);
+                }
             }
             // A file attached to a chat message, in chunks (`files.rs`). The
             // phone types the finished paths into the message itself.
@@ -1639,6 +1716,7 @@ fn on_pair(data: &Value) -> Value {
             added,
             push: None,
             kind: if str_of("kind") == "desktop" { "desktop".into() } else { "phone".into() },
+            vapid: None,
         });
         write_json("devices.json", &g.devices);
     }
@@ -2156,5 +2234,45 @@ mod tests {
         assert_eq!((&v["sessions"][0]["kind"], &v["sessions"][0]["agent"]), (&json!("claude"), &json!("claude")));
         assert_eq!((&v["sessions"][3]["kind"], &v["sessions"][3]["agent"]), (&json!("claude"), &json!("codex")));
         assert!(v["sessions"][2]["agent"].is_null());
+        assert_eq!(v["sessions"][0]["questions"], json!([]));
+
+        // Open async questions ride on their claude's row, oldest first.
+        let dir = std::env::temp_dir().join(format!("mpx-view-q-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let q = json!([{"question": "Which?", "header": "H", "multiSelect": false,
+                        "options": [{"label": "A", "description": "a"}, {"label": "B", "description": "b"}]}]);
+        let c1 = mulpex_core::questions::create(&dir, 1, q.clone()).unwrap();
+        let c2 = mulpex_core::questions::create(&dir, 1, q.clone()).unwrap();
+        mulpex_core::questions::create(&dir, 4, q.clone()).unwrap();
+        let v = project_view(7, "p", &dir, &sessions, &snap, 0);
+        let qs = v["sessions"][0]["questions"].as_array().unwrap();
+        assert_eq!(qs.len(), 2);
+        assert_eq!((&qs[0]["qid"], &qs[1]["qid"]), (&json!(c1.qid), &json!(c2.qid)));
+        assert_eq!(qs[0]["rev"], c1.rev);
+        assert_eq!(qs[0]["questions"], q);
+        assert_eq!(v["sessions"][3]["questions"].as_array().unwrap().len(), 1);
+        assert_eq!(v["sessions"][2]["questions"], json!([]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An async question counts as "needs you" in the summary, whatever the
+    /// claude's own status, and a new one re-pops the banner.
+    #[test]
+    fn an_async_question_needs_you() {
+        let view = |qs: Value| {
+            json!({"host": "vm", "projects": [{"handle": 1, "name": "p", "sessions": [
+                {"id": 1, "status": "working", "muted": false, "parent": null, "name": "x", "questions": qs}
+            ]}]})
+        };
+        let mut sum = Summary::default();
+        let (s0, _) = summary_for(&view(json!([])), None, &mut sum);
+        let (s1, note) = summary_for(&view(json!([{"qid": "q1"}])), Some(&s0), &mut sum);
+        let note = note.expect("a question is news");
+        assert_eq!(note["title"], "1 needs you");
+        assert_eq!(note["alert"], true);
+        assert_eq!(note["host"], "vm");
+        // Answered: the claude is still working, nothing needs you, nothing sent.
+        let (_, note) = summary_for(&view(json!([])), Some(&s1), &mut sum);
+        assert!(note.is_none());
     }
 }

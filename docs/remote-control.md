@@ -154,6 +154,51 @@ Claudes run with `--dangerously-skip-permissions`, so this is full control of th
 - **Keep awake** — `caffeinate -i -w <mulpex pid>` while on: the Mac doesn't idle-sleep, the
   display still does, and a closed lid still sleeps.
 
+## Several hosts on one phone (2026-12-03)
+
+The phone pairs with **each** computer on its own — the Mac, a Linux VM, … — and keeps a
+connection to all of them at once. There is no forwarding through the Mac: a VM stays reachable
+while the Mac sleeps. Before this the phone kept one pairing (`mulpex.pairing`), and scanning a
+second QR replaced the first; that key is now deleted on load (the user chose to re-pair).
+
+- **Storage** — `remote/src/hosts.ts`: `mulpex.hosts` is a list of pairings (host id = the relay
+  room, the host's public key, this phone's key for it, `name` from the view, `label` = the
+  user's rename). `mulpex.activeHost` remembers the one in front.
+- **One `Link` per host** (`link.ts`). A `denied` forgets only that host. Screens (list, chat,
+  terminal, Board) always show the **active** host; chat/terminal/Board frames from any other
+  host are dropped, `typed` replies match by request id. `visible` goes to every host.
+- **Host chips** (`HostChips.svelte`) under the header: one per host with its badges (red needs
+  you, green idle) and a connection dot. Tap switches (each host remembers its last project
+  tab); long press / right-click → Rename (phone-only label) / Remove (sends `unpair`, which the
+  host handles like its dialog's Remove, best effort). `+` takes a **pasted pairing link** (the
+  host dialog's Copy link): an installed iOS app never sees a QR code's link, the camera opens
+  it in Safari. A link for another relay is refused — the app only talks to its own origin.
+- **The "needs you" pill** counts and cycles through every online host's projects, switching
+  host when the next one is elsewhere. Swipe stays within the host.
+- **Push** — a browser subscription takes exactly ONE VAPID key and every host had its own. Now
+  the **phone** makes the key (`hosts.ts::vapidKey`, P-256 via `@noble/curves`) and subscribes
+  with it once; each host gets `push-sub {sub, vapid}` (sealed) when its view says
+  `push_vapid: true`, stores the scalar on the device (`Device::vapid`) and signs that phone's
+  pushes with it (`push::vapid_key_from`; pinned by a vector from the phone's code). A host
+  without `push_vapid` is named in an "Update Mulpex on …" note and sent nothing — a
+  subscription signed with its own key would only be refused. A subscription made with an older
+  host's key is replaced when notifications are turned on. The summary payload carries `host`
+  (name) and `host_id`; `sw.js` keeps **one summary per host** (`mulpex-summary-<host_id>`),
+  titled `<host> · 2 need you`, and a tap opens that host.
+
+## Async questions on the phone (2026-12-03)
+
+Each claude row in the view carries `questions: [{qid, rev, questions}]`
+(`mulpex_core::questions::list`, oldest first) and the view says `questions: true`. The phone shows
+them in three places, all one component (`AskList.svelte`, built on the Board's `QForm`): a red
+`? N` pill on the row, a foldable list above that claude's chat composer, and a strip on top of
+the Board screen (one card expanded at a time, like the desktop). Submit/Dismiss send
+`question-answer {rid, handle, id, qid, rev, answers}` / `question-dismiss {rid, handle, id, qid}`
+→ `Core::question_answer` / `question_dismiss`, the desktop card's own calls (an edit meanwhile
+refuses the answer; the reason shows on the card). An open question counts as **needs you**
+everywhere: row word, tab and chip badges, and the push summary (`summary_for` treats a row with
+questions as `needs`).
+
 ## Another Mulpex as the client
 
 A second Mulpex can pair the same way (the dialog's **Copy link**) and drive this one as a remote
