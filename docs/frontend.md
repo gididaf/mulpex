@@ -181,7 +181,8 @@ widget — one level of submenu at most, no icons — and `App.svelte::openRowMe
   on the current one, which also shows as the item's hint. Five flat items read as noise (the user
   rejected them), so `ContextMenu` gained **one level** of submenu (`CtxItem.sub`): hover, → or
   Enter opens it, ← / Esc steps back out, and it flips left/up at the window edge. The row then shows a `⟳ 70%` badge after its
-  status word. This menu is the **only** way the rule is set; no model can turn it on. See
+  status word. A new claude / local row starts at 50% (codex: Off). This menu is the **only** way
+  the rule is changed; no model can turn it on. See
   [sessions.md](sessions.md#auto-compact-an-orchestrators-claudes).
 - **Copy address copies the hub's own written form** — `claude#3` / `term#5` — so it pastes straight
   into a `hub_send` or a prompt. There is no clipboard plugin (and adding one means another

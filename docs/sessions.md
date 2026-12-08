@@ -1013,7 +1013,12 @@ claude already over it goes at once. (Until 2026-10-20 the row itself was exclud
 only; the user asked for the orchestrator to compact itself too, and existing rules picked that up
 with no migration. Its own line reads `auto-compact: …`, without the `(claude#N)`.)
 
-- **The user is the only one who can turn it on.** There is no MCP tool and no `HUB_RULES` text: a
+- **On by default at 50% since 2026-12-08** (the user's call): every row *born* in
+  `Core::spawn_with_parent` — ⌘T, ⌘⌥L, `hub_spawn`, ⌘L resume — gets `DEFAULT_AUTO_COMPACT` if it
+  is a claude or a local coder (`default_auto_compact`); a codex starts off. It is silent (no
+  "the user enabled…" message). Restored and ⌘⇧R rows keep what the store holds, so rows from
+  before the change stayed off, and right-click ▸ Off is kept (an absent column = off).
+- **Only the user changes it.** There is no MCP tool and no `HUB_RULES` text: a
   model never decides to compact anything. The rule is a persisted column on the row
   (`SavedSession::auto_compact`, `Core::set_auto_compact`, which accepts only the menu's values).
 - **The orchestrator is told once per change**, by `Core::send_app_message` (sender "Mulpex"), so a

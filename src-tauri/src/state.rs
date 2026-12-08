@@ -1125,6 +1125,15 @@ impl Core {
         if focus {
             self.active = self.sessions.len() - 1;
         }
+        // Every NEW claude / local coder row starts with the auto-compact rule on
+        // (the user's call, 2026-12-08); right-click ▸ Off clears it and the store
+        // keeps it off. Silent: no "the user enabled…" message for the default.
+        // A codex compacts itself, so it starts off. Restored and restarted rows
+        // keep whatever they had — this is the only place a row is born.
+        let auto_compact = default_auto_compact(agent);
+        if let Some(pct) = auto_compact {
+            self.auto_compact.insert(id, pct);
+        }
         self.write_live_instances();
         Ok(SessionInfo {
             id,
@@ -1132,7 +1141,7 @@ impl Core {
             muted: false,
             parent: None,
             collapsed: false,
-            auto_compact: None,
+            auto_compact,
             kind: SessionKind::from(agent),
             exited: false,
             failed: None,
@@ -3728,6 +3737,18 @@ fn read_adopt_manifest(state_dir: &Path) -> Vec<AdoptRow> {
 /// The thresholds the context menu offers for auto-compact.
 pub const AUTO_COMPACT_CHOICES: [u8; 4] = [50, 60, 70, 80];
 
+/// The rule a newly created row starts with: 50% for a claude or a local
+/// coder, none for a codex (it compacts itself). Must be one of
+/// `AUTO_COMPACT_CHOICES` so the context menu shows it ticked.
+pub const DEFAULT_AUTO_COMPACT: u8 = 50;
+
+fn default_auto_compact(agent: Agent) -> Option<u8> {
+    match agent {
+        Agent::Claude | Agent::Local => Some(DEFAULT_AUTO_COMPACT),
+        Agent::Codex => None,
+    }
+}
+
 /// What the orchestrator is told when the user turns auto-compact on or off.
 /// Codex rows are skipped (`compact.ts::autoCompactTick`): codex compacts
 /// itself mid-turn near a full window, so a Mulpex compact only adds a stop —
@@ -6005,6 +6026,35 @@ mod tests {
         assert!(core.set_auto_compact(a, None));
         assert_eq!(mail(), 2);
         assert!(core.auto_compact.is_empty());
+
+        core.teardown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A new claude starts with the rule on at 50%, silently; an explicit Off
+    /// is what the store keeps. A codex starts with none.
+    #[test]
+    fn new_claude_starts_with_auto_compact_on() {
+        let (_env, root, mut core) = scratch_core("autocompactdefault");
+        let info = core.spawn_instance().unwrap();
+        let a = info.id;
+        assert_eq!(info.auto_compact, Some(DEFAULT_AUTO_COMPACT));
+        assert!(AUTO_COMPACT_CHOICES.contains(&DEFAULT_AUTO_COMPACT));
+        core.worked.insert(a);
+        let inbox = core.state_dir.join("inbox").join(a.to_string());
+        let mail = || std::fs::read_dir(&inbox).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(mail(), 0, "the default announces nothing");
+
+        core.persist_sessions();
+        let saved = core.store.load();
+        assert_eq!(saved.iter().find(|s| s.id == Some(a)).unwrap().auto_compact, Some(50));
+
+        assert!(core.set_auto_compact(a, None));
+        let saved = core.store.load();
+        assert_eq!(saved.iter().find(|s| s.id == Some(a)).unwrap().auto_compact, None);
+
+        assert_eq!(default_auto_compact(Agent::Codex), None);
+        assert_eq!(default_auto_compact(Agent::Local), Some(50));
 
         core.teardown();
         let _ = std::fs::remove_dir_all(&root);
