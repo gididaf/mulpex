@@ -58,6 +58,12 @@ const PROMPT: &str = include_str!("explain_prompt.md");
 /// Only catches a hung child: the measured answer took ~12 s.
 const TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
+/// A child that never started is retried this many times, this far apart: a
+/// Claude Code self-update leaves the binary unrunnable for ~1-4 s, and old
+/// claudes can trigger several in a row.
+const RETRIES: u32 = 3;
+const RETRY_DELAY: Duration = Duration::from_secs(3);
+
 /// `explain-progress` payload. `kind` is `delta` (`text` = the next piece),
 /// `done`, or `error` (`text` = the reason). `req_id` is the frontend's, so a
 /// late event from a replaced request is ignored there.
@@ -203,11 +209,11 @@ pub fn start(
         .unwrap_or_default();
     let fork = Fork { agent, dir: dir.clone(), req_id: req_id.clone(), uuid: None };
     FORKS.lock().unwrap().get_or_insert_with(HashMap::new).insert((handle, id), fork);
-    let resume: Vec<&str> = match agent {
-        Agent::Claude | Agent::Local => vec!["--resume", uuid.as_str(), "--fork-session"],
-        Agent::Codex => vec!["fork", uuid.as_str()],
+    let resume: Vec<String> = match agent {
+        Agent::Claude | Agent::Local => vec!["--resume".into(), uuid, "--fork-session".into()],
+        Agent::Codex => vec!["fork".into(), uuid],
     };
-    run(app, agent, handle, id, req_id, dir, &resume, true, prompt_for(&question))
+    run(app, agent, handle, id, req_id, dir, resume, true, prompt_for(&question), 0)
 }
 
 /// A follow-up in claude#id's panel: resume the panel's own fork, so the
@@ -228,11 +234,11 @@ pub fn followup(
     let Some((agent, dir, fork)) = fork else {
         return Err("Nothing to follow up on — press Clear and ask again".into());
     };
-    let resume: Vec<&str> = match agent {
-        Agent::Claude | Agent::Local => vec!["--resume", &fork],
-        Agent::Codex => vec!["resume", &fork],
+    let resume: Vec<String> = match agent {
+        Agent::Claude | Agent::Local => vec!["--resume".into(), fork],
+        Agent::Codex => vec!["resume".into(), fork],
     };
-    run(app, agent, handle, id, req_id, dir, &resume, false, followup_prompt(&question))
+    run(app, agent, handle, id, req_id, dir, resume, false, followup_prompt(&question), 0)
 }
 
 /// A codex `--json` event, as far as an explain cares.
@@ -259,7 +265,8 @@ pub(crate) fn codex_event(v: &serde_json::Value) -> Option<CodexEvent> {
 
 /// Spawn one headless child with `resume` args and stream its answer. `forks`:
 /// this child creates the panel's fork, so the uuid it reports is recorded.
-/// Returns once it is spawned; the answer arrives as events.
+/// Returns once it is spawned; the answer arrives as events. `attempt` counts
+/// the retries of a child that never started (see `never_started`).
 #[allow(clippy::too_many_arguments)]
 fn run(
     app: AppHandle,
@@ -268,9 +275,10 @@ fn run(
     id: usize,
     req_id: String,
     dir: PathBuf,
-    resume: &[&str],
+    resume: Vec<String>,
     forks: bool,
     prompt: String,
+    attempt: u32,
 ) -> Result<(), String> {
     cancel(handle, id);
     let mut cmd: Command = headless::command(agent, &dir)?;
@@ -290,10 +298,10 @@ fn run(
                 "--verbose",
                 "--include-partial-messages",
             ])
-            .args(resume),
+            .args(&resume),
         Agent::Codex => cmd
             .arg("exec")
-            .args(resume)
+            .args(&resume)
             .args(headless::codex_exec_opts(false))
             .args(["--json", "-"]),
     };
@@ -306,6 +314,8 @@ fn run(
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(prompt.as_bytes());
     }
+    // Kept for a retry: the closure below moves everything else.
+    let retry_args = (dir.clone(), resume, prompt);
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let child = Arc::new(Mutex::new(child));
@@ -348,12 +358,16 @@ fn run(
         // Lines that aren't JSON: `claude -p` prints its own failures as plain
         // text on stdout (saves.rs::failure_reason).
         let mut plain = String::new();
+        // Any JSON line at all means the CLI itself ran (and may have asked).
+        let mut saw_json = false;
         let mut result: Option<(bool, String)> = None;
         // Codex: the last agent message, sent whole once the run succeeds.
         let mut answer: Option<String> = None;
         if let Some(out) = stdout {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
-                match serde_json::from_str::<serde_json::Value>(&line) {
+                let parsed = serde_json::from_str::<serde_json::Value>(&line);
+                saw_json |= parsed.is_ok();
+                match parsed {
                     Ok(v) if agent == Agent::Codex => match codex_event(&v) {
                         Some(CodexEvent::Thread(sid)) if forks => note_fork(agent, handle, id, &req_id, &dir, &sid),
                         Some(CodexEvent::Message(t)) => answer = Some(t),
@@ -395,6 +409,19 @@ fn run(
             }
             return;
         }
+        if attempt < RETRIES && never_started(saw_json, status.and_then(|s| s.code())) {
+            // Wait first, then check the request is still ours: a cancel or a
+            // newer request during the wait removed the entry.
+            std::thread::sleep(RETRY_DELAY);
+            if take_if_ours(handle, id, &req_id) {
+                let (dir, resume, prompt) = retry_args;
+                let again = run(app.clone(), agent, handle, id, req_id.clone(), dir, resume, forks, prompt, attempt + 1);
+                if let Err(e) = again {
+                    emit("error", e);
+                }
+            }
+            return;
+        }
         // A cancel already removed the entry and wants silence.
         if !take_if_ours(handle, id, &req_id) {
             return;
@@ -419,6 +446,15 @@ fn run(
         }
     });
     Ok(())
+}
+
+/// A child that exited with an error before printing one JSON line never got
+/// as far as the CLI: measured 2026-12-08, `claude`'s binary being replaced by
+/// a Claude Code self-update (`PermissionError` from the user's launcher, exit
+/// 1). Nothing was asked, so running it again is safe. A kill (no code) is a
+/// cancel or the watchdog, never a retry.
+fn never_started(saw_json: bool, code: Option<i32>) -> bool {
+    !saw_json && matches!(code, Some(c) if c != 0)
 }
 
 /// Remove (handle, id)'s entry if it is still `req_id`'s; false when a cancel
@@ -476,6 +512,17 @@ pub(crate) fn text_delta(v: &serde_json::Value) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Only an error exit with no JSON at all is retried: a started CLI always
+    /// prints JSON first, and a kill is a cancel or the watchdog.
+    #[test]
+    fn only_a_child_that_never_started_is_retried() {
+        assert!(never_started(false, Some(1)), "launcher died before the CLI ran");
+        assert!(!never_started(true, Some(1)), "the CLI ran: it may have asked");
+        assert!(!never_started(false, Some(0)), "a clean exit is not a failure");
+        assert!(!never_started(false, None), "killed: cancel or timeout");
+    }
+
     use super::*;
 
     #[test]

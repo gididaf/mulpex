@@ -118,10 +118,22 @@ pub(crate) fn run_claude(
 /// more specific message when there is one, and fall back to stdout.
 pub(crate) fn failure_reason(code: Option<i32>, out: &str, err: &str) -> String {
     let code = code.map_or("killed".to_string(), |c| format!("exit {c}"));
-    match first_line(err).or_else(|| first_line(out)) {
+    match reason_line(err).or_else(|| reason_line(out)) {
         Some(reason) => format!("{code}: {reason}"),
         None => code,
     }
+}
+
+/// The line that says why: the first one, except in a Python traceback, whose
+/// first line is only "Traceback (most recent call last):" and whose last line
+/// is the error (measured 2026-12-08 from the user's Python `claude` launcher).
+fn reason_line(s: &str) -> Option<String> {
+    let first = first_line(s)?;
+    if !first.starts_with("Traceback (most recent call last)") {
+        return Some(first);
+    }
+    let last = s.lines().rev().find(|l| !l.trim().is_empty())?;
+    first_line(last)
 }
 
 /// First non-blank line of a child's output, trimmed and length-capped — an
@@ -458,6 +470,18 @@ mod tests {
         );
         assert_eq!(failure_reason(Some(1), "  \n", " \n"), "exit 1", "nothing to add, nothing said");
         assert_eq!(failure_reason(None, "", ""), "killed");
+    }
+
+    /// Measured 2026-12-08: the user's Python launcher in front of `claude`,
+    /// run while a Claude Code self-update was replacing the binary.
+    #[test]
+    fn a_traceback_reports_its_last_line() {
+        let tb = "Traceback (most recent call last):\n  File \"/home/u/.local/bin/claude\", line 67, in <module>\n    raise SystemExit(main())\n                     ^^^^^^\nPermissionError: [Errno 13] Permission denied: '/x/claude.exe'\n";
+        assert_eq!(
+            failure_reason(Some(1), "", tb),
+            "exit 1: PermissionError: [Errno 13] Permission denied: '/x/claude.exe'"
+        );
+        assert_eq!(failure_reason(Some(1), "", "Traceback (most recent call last):\n"), "exit 1: Traceback (most recent call last):");
     }
 
     fn draft(slug: &str) -> Draft {

@@ -41,6 +41,13 @@ fork's uuid is only known once its child reports it.
   becomes an `explain-progress {handle, id, reqId, kind: delta|done|error, text}` event. The
   frontend's `reqId` drops late events from a replaced request. **A resumed fork prints a stale
   `result` line first** (the old conversation's, `num_turns: 0`), so only the last one counts.
+- **A child that never started is retried** (3 times, 3 s apart): an error exit with no JSON line
+  at all. Measured 2026-12-08: old claudes on a VM kept re-running Claude Code's self-update, and
+  while `claude.exe` was being replaced the user's Python launcher died with `PermissionError`. A
+  CLI that did start always prints JSON first, even on failure (measured: an unknown `--resume`
+  id prints a `result` line), so a real error is never asked twice. A kill (cancel, watchdog) is
+  never retried. `handoff_doc::failure_reason` reports a Python traceback's last line, not its
+  `Traceback (most recent call last):` header.
 - **Gated on the transcript file**, not `worked`: `Core::explain_target` checks
   `saves::transcript_path(dir, session_id).is_file()`. A conversation opened with an in-TUI
   `/resume` has its whole history on disk before anyone prompts it, while `worked` only turns on at
