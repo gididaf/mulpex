@@ -1,19 +1,47 @@
 # System Text Replacements (`--replace OLD NEW`)
 
 Mulpex ▸ System Text Replacements… (`src-tauri/src/system_replace.rs`,
-`SystemReplaceDialog.svelte`) adds `--replace OLD NEW` pairs to every **interactive** `claude`
-Mulpex starts.
+`SystemReplaceDialog.svelte`) applies `--replace OLD NEW` pairs to every **interactive** `claude`
+Mulpex starts, through the private adapter in `src-tauri/src/replacement/`.
 
 ## What `--replace` is
 
-It is **not a Claude Code flag**. It comes from a launcher a user can put in front of `claude`.
-The launcher strips the pairs from argv, preloads a Bun hook that rewrites the `system` text of
-each model request at the `fetch` boundary, and then execs the real binary.
+It is **not a Claude Code flag**. Mulpex bundles the launcher and Bun hooks in its executable
+(`replacement.rs` uses `include_str!`). The launcher strips the pairs from argv, preloads a hook
+that rewrites the `system` text of each model request at the `fetch` boundary, and then execs
+the installed native Claude binary.
 
 - A plain `claude` rejects the flag and fails to start.
 - So the feature is **off by default**, and when off it adds **zero** arguments.
   `system_replace::tests::off_adds_nothing` guards that, because other people use Mulpex with a
-  plain `claude`.
+  plain `claude`. Disabled replacements do not install or run the adapter.
+
+## Updates and other hosts
+
+Update Mulpex **on each host** to get adapter fixes. No wrapper copying, shell symlink changes,
+or manual recovery command is needed. On the next flagged launch (or **Test**), Mulpex installs
+its embedded files into `<mulpex home>/system-replace/<content hash>/`. Missing or damaged files
+are repaired from the embedded copies. Writes are atomic and parallel launches share a lock.
+Older adapter directories stay available for instances that survive app updates.
+
+This applies only to instances Mulpex launches. The user's terminal `claude`, npm entry points,
+and native executable are never overwritten. Existing rules stay in `system-replace.json`.
+The launcher finds native Linux/macOS installations and npm's native package executable using
+the host's resolved Claude path and login PATH; no Node version or home path is hardcoded.
+It can bypass the old personal Python wrapper and its outdated compatibility guard.
+The managed launcher requires Python 3.8+ and a native Claude Code build supporting Bun preload.
+
+Each new executable/hook fingerprint must pass synthetic capture, ordered replacement, and
+no-match checks before it can launch. The checks use fake authentication, no user hooks/MCP,
+and blocked model dispatch; successful results are cached privately beside the adapter.
+Package updates may temporarily remove executable permission or replace a binary while checks
+run. Transient filesystem/process failures and changing fingerprints retry up to six attempts
+(five seconds of backoff). Stable incompatible builds stay blocked, with the failing stage,
+exit status, timeout or errno reported. Nothing reads stdin or starts a recovery agent.
+
+Rules are restricted to the launched process by a PID marker in the preload, so a plain Claude
+started by an instance's Bash tool does not inherit replacements. Authentication, other Bun
+options, task argv and the PTY are preserved.
 
 ## Behaviour
 
@@ -25,23 +53,21 @@ each model request at the `fetch` boundary, and then execs the real binary.
     writes that host's file.
 - **Which launches.** Only the Claude arm of `pty.rs::Session::spawn`, so: ⌘T, restore
   (`--resume`), `hub_spawn` children, ⌘⇧R and ⌘L.
-  - The pairs go right after the binary.
+  - Enabled pairs go to the private adapter before the ordinary Claude options.
   - Headless `-p` runs (explain, ⌘⇧D summary, handoff) never get them.
   - Codex never gets them.
 - **When it takes effect.** On the next launch. A running claude keeps the rules it started with,
   and nothing marks it ↻ outdated.
-- **Failure.** Mulpex does not probe at launch. If the launcher refuses, the row shows "failed to
-  start" with the launcher's own message.
-  - The launcher refuses, for example, when its pinned Claude Code hash no longer matches after
-  an update.
-  - The dialog's **Test** button runs `<claude> <the unsaved pairs> plugin list`. With no ticked
+- **Failure.** The private launcher runs compatibility checks in the child process. If it refuses,
+  the row shows "failed to start" with its diagnostic. Failed checks never approve a fingerprint.
+  - The dialog's **Test** button runs the same adapter with the unsaved pairs and `plugin list`. With no ticked
     pair it uses a dummy pair.
   - It is not `--version` or `--help`. A plain `claude` answers those before parsing options, so
     it would "accept" `--replace`. `plugin list` parses first, so a plain `claude` exits 1 with
     `unknown option '--replace'`. It is read-only and takes ~2 s through the launcher. (Measured
     on 2.1.326.)
-  - The Test run has no tty, so on a hash mismatch the launcher prints its manual-recovery hint
-    instead of offering an interactive repair.
+  - The Test run has no tty. Failures suggest updating Mulpex and report their cause; they never
+    prompt for repair or start another agent.
 - **argv.** The pairs are on argv, so they show in `ps` and every word is a `pkill -f` target.
   This is the same trade-off as spawn tasks (see the root CLAUDE.md).
 
@@ -67,3 +93,13 @@ returns the same 400 once `ANTHROPIC_BASE_URL` is unset.
 
 This is the launcher's limitation. Mulpex passes the pairs exactly as configured
 (`/proc/<pid>/cmdline` checked: order kept, unticked rules skipped, empty NEW kept, Hebrew intact).
+
+## Verification
+
+`python3 -I scripts/test-system-replace.py` covers update races, cache invalidation,
+concurrent checks, native discovery, legacy-wrapper bypass, whitespace in paths, fresh/cached
+launches, blocked incompatible hooks, preserved stdin/auth, and nested plain launches.
+Real-native cases skip when Claude is absent. `cargo test -p mulpex --lib replacement::tests`
+checks the app's fresh-host installation, literal argv, disabled behavior, parallel installation,
+and repair while retaining previous adapter versions. Native launch tests were run on Linux
+with Claude Code 2.1.337; macOS launch QA remains required.

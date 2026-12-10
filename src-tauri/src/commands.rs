@@ -970,7 +970,7 @@ pub fn system_replace_set(
     crate::system_replace::set_settings(settings)
 }
 
-/// System Text Replacements… Test: `claude --replace … --version` with the
+/// System Text Replacements… Test: the private adapter with `plugin list` and the
 /// dialog's (unsaved) rules. `async` so the run stays off the main thread.
 #[tauri::command(async)]
 pub fn system_replace_test(

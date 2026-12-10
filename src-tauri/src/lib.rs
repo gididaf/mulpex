@@ -12,6 +12,7 @@ mod instance;
 mod live_token;
 mod local_coder;
 mod system_replace;
+mod replacement;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod menu;
 mod project;

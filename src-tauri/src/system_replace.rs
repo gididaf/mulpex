@@ -1,10 +1,9 @@
 //! Mulpex ▸ System Text Replacements…: `--replace OLD NEW` pairs added to every
 //! interactive `claude` this Mulpex starts. See docs/system-replace.md.
 //!
-//! `--replace` is NOT a Claude Code flag. It belongs to a launcher some users put
-//! in front of `claude`, which rewrites the system text and then execs the real
-//! binary. A plain `claude` rejects it, so the feature is off unless switched on,
-//! and with it off not one argument changes.
+//! `--replace` is NOT a Claude Code flag. Mulpex ships a private adapter that
+//! rewrites system text and then execs the installed native CLI. The adapter is
+//! maintained per host by app updates. With the feature off, no argument changes.
 //!
 //! Only interactive claudes get the pairs (⌘T, restore, hub_spawn, ⌘⇧R, ⌘L) —
 //! the hidden `-p` runs (explain, ⌘⇧D summary, handoff) do not.
@@ -119,11 +118,10 @@ pub struct TestResult {
 /// quick (~2 s through the launcher).
 const TEST_SUBCOMMAND: [&str; 2] = ["plugin", "list"];
 
-/// Run `<claude> <the given pairs> plugin list` the way a spawn would find
-/// `claude`, and report whether it accepted them. Tests the dialog's UNSAVED
+/// Run the same private adapter as a spawn, with the given pairs and `plugin
+/// list`, and report whether it accepted them. Tests the dialog's UNSAVED
 /// rules (with at least one pair, ticked or not), so a user can check before
-/// saving. Not a tty: on a hash mismatch the launcher prints its manual-recovery
-/// hint instead of offering an interactive repair.
+/// saving. No tty, input prompt, or recovery agent is used.
 pub fn test(s: &Settings) -> Result<TestResult, String> {
     s.validate()?;
     let mut args = Settings { enabled: true, ..s.clone() }.args();
@@ -133,8 +131,11 @@ pub fn test(s: &Settings) -> Result<TestResult, String> {
     }
     let bin = crate::headless::binary(Agent::Claude)?;
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let mut cmd = crate::headless::command(Agent::Claude, &home)?;
-    cmd.args(&args).args(TEST_SUBCOMMAND);
+    let template = crate::headless::command(Agent::Claude, &home)?;
+    let launch = crate::replacement::launch(bin, &args)?;
+    let mut cmd = std::process::Command::new(&launch.program);
+    cmd.env_clear().envs(template.get_envs().filter_map(|(key, value)| value.map(|v| (key, v))))
+        .current_dir(&home).args(&launch.args).args(TEST_SUBCOMMAND);
     let command = format!(
         "{} --replace … ×{} {}",
         bin.display(),
@@ -189,6 +190,7 @@ mod tests {
     fn test_button_against_the_installed_claude() {
         let r = test(&Settings { enabled: false, rules: vec![rule("a", "b", false)] }).unwrap();
         eprintln!("ok={} command={}\n{}", r.ok, r.command, r.output);
+        assert!(r.ok, "the bundled adapter failed against the installed CLI: {}", r.output);
     }
 
     #[test]

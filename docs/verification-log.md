@@ -5,6 +5,35 @@ history: it records the evidence behind claims made elsewhere in the docs, so a 
 "verified live" from "compiles clean". Nothing here is a rule; the rules live in
 [CLAUDE.md](../CLAUDE.md) and the subsystem docs.
 
+- **Bundled System Text Replacements, measured 2026-12-10** (`docs/system-replace.md`),
+  Linux VM, Claude Code 2.1.337, isolated worktree and app home:
+  - `python3 -I scripts/test-system-replace.py`: 28 offline/native tests. Real capture,
+    ordered Unicode replacement/deletion and no-match dispatch witnesses; incompatible hooks
+    remain blocked; update races retry, including execute-permission and final exec failures;
+    parallel approval/cache use, legacy-wrapper bypass, spaces in paths, stdin/auth preservation,
+    and PID-gated plain nested launches.
+  - `cargo test -p mulpex --lib replace`: 8 passed, 2 live tests ignored. Fresh host installation,
+    atomic/parallel repair, retained old adapter versions, exact argv and disabled settings.
+    The ignored `system_replace::tests::test_button_against_the_installed_claude` was also run
+    separately: passed through the embedded adapter and the real native CLI.
+  - Built the actual app with `tauri/custom-protocol`, drove it under Xvfb via its debug queue:
+    a fresh app home with enabled rules installed/validated the embedded adapter and launched
+    native Claude on a real PTY. `/proc` confirmed the process-scoped rules and PID marker,
+    native argv without `--replace`, and the managed preload. The settings dialog's new text
+    rendered and its Test button succeeded; screenshot inspected. The personal terminal
+    wrapper's SHA-256 stayed unchanged. A second build with changed embedded adapter contents
+    was launched on the same profile: a new versioned adapter was installed automatically,
+    the previous launcher stayed byte-identical, and the real Claude launch and UI Test
+    passed again. Quit stopped the QA daemon.
+  - `npm run check` (0 errors/warnings), `npm run build`, `npm test` (31 passed), Python syntax
+    and `git diff --check`: passed.
+  - Broader Rust run, excluding the report that scans all local transcript history:
+    222 passed, 4 failed, 18 ignored. The wake acknowledgement failures and remote-watcher
+    daemon startup failures reproduce on unmodified `d0018fa` (218 passed, 4 failed, 18 ignored;
+    the fourth failure there was the existing terminal-prompt timing test). No related source
+    was changed. These are the same failure areas recorded in the auto-compact evidence below.
+  - **Not verified:** macOS runtime or installation on the user's second VM. No release yet.
+
 - **⌘⇧K / auto-compact never leaves a row stopped, measured 2026-10-25** (`docs/sessions.md`),
   headless (hidden-window build on Xvfb, `MULPEX_DEBUG_DUMP`, real codex 0.164.0 and claude 2.1.310):
   - codex, ⌘⇧K mid-turn and an auto-compact rule on a *hidden* row: checkpoint → `/compact` →

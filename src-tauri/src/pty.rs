@@ -734,16 +734,12 @@ impl Session {
                 // A local coder's env first: refuse before anything starts when
                 // it is not connected (the error is what the user sees).
                 let local_env = if local { Some(crate::local_coder::spawn_env().map_err(anyhow::Error::msg)?) } else { None };
-                let mut cmd = claude_command()?;
                 // Mulpex ▸ System Text Replacements…: `--replace OLD NEW` pairs
-                // for the user's own launcher in front of `claude`. Empty unless
+                // for the bundled private adapter. Empty unless
                 // switched on (`system_replace.rs`), and only here — interactive
                 // claudes — never in the headless `-p` runs, nor local coders.
-                if !local {
-                    for a in crate::system_replace::args() {
-                        cmd.arg(a);
-                    }
-                }
+                let replacements = if local { Vec::new() } else { crate::system_replace::args() };
+                let mut cmd = claude_command(&replacements)?;
                 cmd.arg("--dangerously-skip-permissions");
                 if local {
                     cmd.arg("--model");
@@ -1366,7 +1362,7 @@ fn codex_command(
     Ok(cmd)
 }
 
-fn claude_command() -> anyhow::Result<Cmd> {
+fn claude_command(replacements: &[String]) -> anyhow::Result<Cmd> {
     let bin = claude_bin::resolve_claude().ok_or_else(|| {
         anyhow::anyhow!(
             "Claude Code CLI not found. Mulpex launches your own `claude`, but no `claude` \
@@ -1375,8 +1371,12 @@ fn claude_command() -> anyhow::Result<Cmd> {
             claude_bin::merged_path()
         )
     })?;
-    let mut cmd = Cmd::new(bin);
+    let launch = crate::replacement::launch(bin, replacements).map_err(anyhow::Error::msg)?;
+    let mut cmd = Cmd::new(&launch.program);
     base_env(&mut cmd);
+    for arg in &launch.args {
+        cmd.arg(arg);
+    }
     Ok(cmd)
 }
 

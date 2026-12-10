@@ -8,8 +8,7 @@
   } from "../ipc";
 
   // Mulpex ▸ System Text Replacements… (`system_replace.rs`): `--replace OLD NEW`
-  // pairs added to every interactive claude this Mulpex starts, for a launcher in
-  // front of `claude` that understands them. Off by default. Saved on the machine
+  // pairs handled by Mulpex's private adapter for interactive claudes. Off by default. Saved on the machine
   // `host` names (0 = this one, else a remote host).
   let {
     host,
@@ -118,8 +117,8 @@
     <div class="label">System Text Replacements{hostLabel ? ` · ${hostLabel}` : ""}</div>
     <p class="about">
       Adds <code>--replace OLD NEW</code> for each ticked rule to every claude Mulpex starts (new, restored,
-      spawned, restarted). Your <code>claude</code> must be a launcher that understands
-      <code>--replace</code> — a plain <code>claude</code> refuses to start with it. Rules run in order;
+      spawned, restarted). Mulpex sets up replacement support automatically on this machine.
+      Rules run in order;
       text is literal and case-sensitive; an empty NEW deletes. Running claudes keep their rules until
       restarted (⌘⇧R).
     </p>
