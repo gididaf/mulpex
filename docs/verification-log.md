@@ -5,7 +5,13 @@ history: it records the evidence behind claims made elsewhere in the docs, so a 
 "verified live" from "compiles clean". Nothing here is a rule; the rules live in
 [CLAUDE.md](../CLAUDE.md) and the subsystem docs.
 
-- **Bundled System Text Replacements, measured 2026-12-10** (`docs/system-replace.md`),
+- **System Text Replacements moved to the daemon proxy, 2026-12-12**: Claude Code 2.1.346
+  ignores `BUN_OPTIONS` (no p.log from a probe preload; `BUN_BE_BUN=1` reports the build lacks
+  `BUN_OPTIONS` support), so the 0.65.1 adapter below could not work. The proxy path passed
+  `crates/mulpex-ptyd/tests/replace.rs` including a real `claude` 2.1.346 on macOS. NOT measured:
+  a live OAuth request against api.anthropic.com through the proxy with rules (Live Token already
+  proxies the same way), the dialog's counts in a real window, Linux.
+- **Bundled System Text Replacements, measured 2026-12-10** (superseded 2026-12-12, above) (`docs/system-replace.md`),
   Linux VM, Claude Code 2.1.337, isolated worktree and app home:
   - `python3 -I scripts/test-system-replace.py`: 28 offline/native tests. Real capture,
     ordered Unicode replacement/deletion and no-match dispatch witnesses; incompatible hooks

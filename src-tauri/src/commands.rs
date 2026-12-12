@@ -970,13 +970,11 @@ pub fn system_replace_set(
     crate::system_replace::set_settings(settings)
 }
 
-/// System Text Replacements… Test: the private adapter with `plugin list` and the
-/// dialog's (unsaved) rules. `async` so the run stays off the main thread.
-#[tauri::command(async)]
-pub fn system_replace_test(
-    settings: crate::system_replace::Settings,
-) -> Result<crate::system_replace::TestResult, String> {
-    crate::system_replace::test(&settings)
+/// System Text Replacements…: per rule, how many requests the daemon's proxy
+/// has changed and when last — from real claudes, since the daemon started.
+#[tauri::command]
+pub fn system_replace_stats() -> crate::system_replace::Stats {
+    crate::system_replace::stats()
 }
 
 /// Local Coder ▸ Connect…: what this Mulpex is connected to (host-scoped: a

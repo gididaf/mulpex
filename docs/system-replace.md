@@ -1,47 +1,40 @@
-# System Text Replacements (`--replace OLD NEW`)
+# System Text Replacements
 
 Mulpex ▸ System Text Replacements… (`src-tauri/src/system_replace.rs`,
-`SystemReplaceDialog.svelte`) applies `--replace OLD NEW` pairs to every **interactive** `claude`
-Mulpex starts, through the private adapter in `src-tauri/src/replacement/`.
+`SystemReplaceDialog.svelte`) replaces OLD with NEW in the `system` text of every model request
+an **interactive** `claude` Mulpex starts sends. The daemon's HTTP proxy does it
+(`crates/mulpex-ptyd/src/daemon/replace.rs`, inside the Live Token proxy).
 
-## What `--replace` is
+## How it works (since 2026-12-12)
 
-It is **not a Claude Code flag**. Mulpex bundles the launcher and Bun hooks in its executable
-(`replacement.rs` uses `include_str!`). The launcher strips the pairs from argv, preloads a hook
-that rewrites the `system` text of each model request at the `fetch` boundary, and then execs
-the installed native Claude binary.
+- At spawn, the app sends the ticked rules to the daemon (`system_replace` op). The daemon keeps
+  the set under a content-hash id for its whole life and starts its proxy if Live Token has not.
+- The claude gets `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>/<secret>/r/<set>` (after Live
+  Token's env, so it wins) and `ENABLE_TOOL_SEARCH=true` unless the user set it.
+- The proxy strips `/<secret>/r/<set>`, and for a POST to a model endpoint (`/v1/messages`,
+  `count_tokens`, Bedrock/Vertex shapes) applies the rules in order, literally, to `system` (a
+  string, or every `type: text` block). Nothing matched → the exact bytes go out. A body that is
+  not JSON, or is compressed, or names an unknown set → 502, **never sent as is**.
+- Auth is the claude's own (or Live Token's). The upstream is the user's own
+  `ANTHROPIC_BASE_URL`, else api.anthropic.com (`live_token::upstream_base`).
+- Per rule, the daemon counts how many requests it changed (`system_replace_stats`). The dialog
+  shows that under each rule instead of the old **Test** button.
+- **Off = nothing changes**: no daemon call, no env. `off_adds_nothing` guards it.
+- A nested `claude` started from an instance's Bash tool inherits the base URL, so it gets the
+  same rules (the Bun hook used to exclude it by PID).
+- **Old daemon.** The op is additive (no `PROTO` bump). A daemon from before 0.65.2 answers
+  "unknown op", and the launch fails with `system_replace::OLD_DAEMON` ("quit Mulpex fully once").
+  The daemon survives app updates, so a host needs one real quit after updating.
 
-- A plain `claude` rejects the flag and fails to start.
-- So the feature is **off by default**, and when off it adds **zero** arguments.
-  `system_replace::tests::off_adds_nothing` guards that, because other people use Mulpex with a
-  plain `claude`. Disabled replacements do not install or run the adapter.
+### Why not the Bun hook any more
 
-## Updates and other hosts
-
-Update Mulpex **on each host** to get adapter fixes. No wrapper copying, shell symlink changes,
-or manual recovery command is needed. On the next flagged launch (or **Test**), Mulpex installs
-its embedded files into `<mulpex home>/system-replace/<content hash>/`. Missing or damaged files
-are repaired from the embedded copies. Writes are atomic and parallel launches share a lock.
-Older adapter directories stay available for instances that survive app updates.
-
-This applies only to instances Mulpex launches. The user's terminal `claude`, npm entry points,
-and native executable are never overwritten. Existing rules stay in `system-replace.json`.
-The launcher finds native Linux/macOS installations and npm's native package executable using
-the host's resolved Claude path and login PATH; no Node version or home path is hardcoded.
-It can bypass the old personal Python wrapper and its outdated compatibility guard.
-The managed launcher requires Python 3.8+ and a native Claude Code build supporting Bun preload.
-
-Each new executable/hook fingerprint must pass synthetic capture, ordered replacement, and
-no-match checks before it can launch. The checks use fake authentication, no user hooks/MCP,
-and blocked model dispatch; successful results are cached privately beside the adapter.
-Package updates may temporarily remove executable permission or replace a binary while checks
-run. Transient filesystem/process failures and changing fingerprints retry up to six attempts
-(five seconds of backoff). Stable incompatible builds stay blocked, with the failing stage,
-exit status, timeout or errno reported. Nothing reads stdin or starts a recovery agent.
-
-Rules are restricted to the launched process by a PID marker in the preload, so a plain Claude
-started by an instance's Bash tool does not inherit replacements. Authentication, other Bun
-options, task argv and the PTY are preserved.
+0.65.1 bundled a Python launcher that preloaded a Bun hook via `BUN_OPTIONS`. Claude Code
+**2.1.346 is compiled without `BUN_OPTIONS` support** (measured 2026-12-12: `BUN_BE_BUN=1` prints
+"this executable doesn't include support for --compile-exec-argv and BUN_OPTIONS"; a
+`--preload=/nonexistent.cjs` is silently ignored, where 2.1.337 errors). The hook never loaded,
+the launcher's capture check exited 1 instead of 86, and every claude with rules failed to start.
+A proxy does not care how the CLI is built. The adapter, its compatibility checks and
+`scripts/test-system-replace.py` were deleted.
 
 ## Behaviour
 
@@ -53,27 +46,18 @@ options, task argv and the PTY are preserved.
     writes that host's file.
 - **Which launches.** Only the Claude arm of `pty.rs::Session::spawn`, so: ⌘T, restore
   (`--resume`), `hub_spawn` children, ⌘⇧R and ⌘L.
-  - Enabled pairs go to the private adapter before the ordinary Claude options.
+  - Each claude's rules are frozen at spawn (its `/r/<set>`).
   - Headless `-p` runs (explain, ⌘⇧D summary, handoff) never get them.
   - Codex never gets them.
 - **When it takes effect.** On the next launch. A running claude keeps the rules it started with,
   and nothing marks it ↻ outdated.
-- **Failure.** The private launcher runs compatibility checks in the child process. If it refuses,
-  the row shows "failed to start" with its diagnostic. Failed checks never approve a fingerprint.
-  - The dialog's **Test** button runs the same adapter with the unsaved pairs and `plugin list`. With no ticked
-    pair it uses a dummy pair.
-  - It is not `--version` or `--help`. A plain `claude` answers those before parsing options, so
-    it would "accept" `--replace`. `plugin list` parses first, so a plain `claude` exits 1 with
-    `unknown option '--replace'`. It is read-only and takes ~2 s through the launcher. (Measured
-    on 2.1.326.)
-  - The Test run has no tty. Failures suggest updating Mulpex and report their cause; they never
-    prompt for repair or start another agent.
-- **argv.** The pairs are on argv, so they show in `ps` and every word is a `pkill -f` target.
-  This is the same trade-off as spawn tasks (see the root CLAUDE.md).
+- **Failure.** Asked of the daemon before the claude starts; a refusal (old daemon, daemon down)
+  is the row's "failed to start" message. A claude never starts without its rules.
 
 ## Measured: editing the built-in prompt can 400 (2026-11-17, Claude Code 2.1.326)
 
-This was measured with the launcher and real claudes. Two things decide whether a rule works:
+This was measured with the old launcher and real claudes. Every claude with rules now goes
+through a base URL (the proxy), so the right-hand column is what applies. Two things decide whether a rule works:
 where OLD sits, and how claude reaches the API.
 
 | OLD is in | Direct to api.anthropic.com | Through a base URL (`ANTHROPIC_BASE_URL`, e.g. Live Token) |
@@ -91,15 +75,14 @@ returns the same 400 once `ANTHROPIC_BASE_URL` is unset.
   are the canonical text, so editing them is rejected.
 - **Through a base URL.** No block is global-scoped, so the edit goes through.
 
-This is the launcher's limitation. Mulpex passes the pairs exactly as configured
-(`/proc/<pid>/cmdline` checked: order kept, unticked rules skipped, empty NEW kept, Hebrew intact).
+Since the proxy, a rule on the built-in prompt works without Live Token too.
 
 ## Verification
 
-`python3 -I scripts/test-system-replace.py` covers update races, cache invalidation,
-concurrent checks, native discovery, legacy-wrapper bypass, whitespace in paths, fresh/cached
-launches, blocked incompatible hooks, preserved stdin/auth, and nested plain launches.
-Real-native cases skip when Claude is absent. `cargo test -p mulpex --lib replacement::tests`
-checks the app's fresh-host installation, literal argv, disabled behavior, parallel installation,
-and repair while retaining previous adapter versions. Native launch tests were run on Linux
-with Claude Code 2.1.337; macOS launch QA remains required.
+- `cargo test -p mulpex-ptyd replace`: the rewrite (ordered, literal, text blocks only, messages
+  untouched, unreadable body refused) and set ids.
+- `cargo test -p mulpex-ptyd --test replace -- --include-ignored`: a real daemon and client and
+  a fake upstream: system text rewritten, auth and path kept, content-length right, stats
+  counted, unknown set/non-JSON refused, non-model paths untouched; and the installed **real
+  `claude` 2.1.346** sending the replaced witness (passed on macOS, 2026-12-12).
+- `cargo test -p mulpex --lib system_replace`: off adds nothing, order, the base URL.

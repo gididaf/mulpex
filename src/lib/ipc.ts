@@ -585,16 +585,23 @@ export interface SystemReplaceSettings {
   enabled: boolean;
   rules: SystemReplaceRule[];
 }
-export interface SystemReplaceTestResult {
-  ok: boolean;
-  command: string;
-  output: string;
+/** One rule's use by the daemon's proxy since it started (real claudes). */
+export interface SystemReplaceRuleStat {
+  old: string;
+  new: string;
+  changed: number;
+  /** ms since the epoch */
+  at: number;
+}
+export interface SystemReplaceStats {
+  /** false = the running daemon is older than this feature: quit Mulpex once. */
+  supported: boolean;
+  rules: SystemReplaceRuleStat[];
 }
 export const systemReplaceGet = (host: number) => call<SystemReplaceSettings>("system_replace_get", {}, host);
 export const systemReplaceSet = (host: number, settings: SystemReplaceSettings) =>
   call<SystemReplaceSettings>("system_replace_set", { settings }, host);
-export const systemReplaceTest = (host: number, settings: SystemReplaceSettings) =>
-  call<SystemReplaceTestResult>("system_replace_test", { settings }, host);
+export const systemReplaceStats = (host: number) => call<SystemReplaceStats>("system_replace_stats", {}, host);
 
 /** Mulpex ▸ Live Token… (`live_token.rs`): this machine's Claude Token Manager
  *  accounts. `host` is the machine (0 = this one, else a remote host's slot). */
