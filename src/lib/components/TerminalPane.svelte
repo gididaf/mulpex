@@ -8,7 +8,8 @@
   import SaveOverlay from "./SaveOverlay.svelte";
   import { activeHost, activeHostOnline, geometryDriver, hostName, hosts } from "../hosts";
   import { claimHost } from "../remoteHosts";
-  import { geometryTakeBack } from "../ipc";
+  import { geometryTakeBack, cancelSelfClose } from "../ipc";
+  import Countdown from "./Countdown.svelte";
 
   let {
     onsaveclose,
@@ -36,6 +37,10 @@
         exited: s.exited,
       })),
     ),
+  );
+  // A claude that closed itself: shown for a few seconds first (state.rs SELF_CLOSE_GRACE).
+  const closingAt = $derived(
+    $activeId != null ? ($activeProject?.sessions.find((s) => s.id === $activeId)?.closing_at ?? null) : null,
   );
   const activeEmpty = $derived(($activeProject?.sessions.length ?? 0) === 0);
   // Remote Hosts: who sizes the panes in front, and whether their host is up.
@@ -98,6 +103,14 @@
         <button onclick={() => geometryTakeBack()}>Take back</button>
       </div>
     {/if}
+    {#if closingAt != null && $activeProject && $activeId != null}
+      {@const h = $activeProject.handle}
+      {@const id = $activeId}
+      <div class="banner closing" role="status">
+        This claude closed itself — closing in <Countdown at={closingAt} />…
+        <button onclick={() => cancelSelfClose(h, id)}>Keep open</button>
+      </div>
+    {/if}
     {#if $daemonLost}
       <div class="toast sticky" role="alert">
         <span>{$daemonLost}</span>
@@ -157,6 +170,13 @@
     font-size: 0.8rem;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
     white-space: nowrap;
+  }
+  /* Top, not bottom: the claude's last reply sits just above its input box. */
+  .banner.closing {
+    top: 0.6rem;
+    bottom: auto;
+    border-color: var(--border-focus);
+    color: var(--text);
   }
   .banner button {
     background: var(--bg);

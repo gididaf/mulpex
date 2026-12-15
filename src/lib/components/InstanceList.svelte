@@ -28,6 +28,7 @@
     showQuestion(h, (get(questions).get(h) ?? []).find((q) => q.instance === id));
   }
   import type { SessionInfo, Status, WakeMark } from "../ipc";
+  import Countdown from "./Countdown.svelte";
   import { rowLabel, runsClaudeCode } from "../agents";
   import { onMount } from "svelte";
   import { compactLines } from "../compact";
@@ -485,6 +486,10 @@
               onclick={() => openQuestionsOf(s.id)}>? {qopen(s.id)}</span
             >
           {/if}
+          {#if !shell && s.closing_at != null}
+            <!-- It closed itself; the row goes when this reaches 0 (Keep open is on the pane). -->
+            <span class="closing" title="Closing itself — open it to press Keep open">⏻ <Countdown at={s.closing_at} /></span>
+          {/if}
           {#if !shell && s.outdated && !s.failed}
             <!-- Started on an older build's hub rules/tools (spawnprint.rs).
                  Its own click: restarting must not also select the row. -->
@@ -809,6 +814,17 @@
     font-size: 0.7rem;
     line-height: 1.05rem;
     cursor: pointer;
+  }
+  .closing {
+    flex-shrink: 0;
+    margin-left: 0.3rem;
+    padding: 0 0.3rem;
+    border-radius: 0.6rem;
+    background: color-mix(in srgb, var(--dot-needs) 25%, transparent);
+    color: var(--text);
+    font-size: 0.7rem;
+    line-height: 1.05rem;
+    font-variant-numeric: tabular-nums;
   }
   .outdated:hover {
     background: color-mix(in srgb, var(--accent) 40%, transparent);

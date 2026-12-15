@@ -736,8 +736,13 @@ number or address; alone or in a list with others) only schedules it:
   while a close is pending (unread mail bounces to its senders on close, the user's chosen rule).
   Not on a codex turn that ends asking the user (`needs`); that turn ends after the answer.
   Background work does not hold it open: the instance asked to go, and the close takes it along.
-- **`Core::process_self_closes` (poll loop)** closes a `ready` row through `Core::close` — the ⌘W
-  path — skipping a row ⌘⌥S holds, and drops marks for rows that are not open.
+- **`Core::process_self_closes` (poll loop)** turns a `ready` mark into a **5-second countdown**
+  (`SELF_CLOSE_GRACE`, in memory in `self_closing`), so the user can read the last reply: the
+  pane shows "This claude closed itself — closing in N…" with **Keep open** (`cancel_self_close`),
+  the sidebar row a `⏻ N` timer (`SessionInfo.closing_at`, epoch ms; `Countdown.svelte` ticks only
+  while shown). When it runs out the row closes through `Core::close` — the ⌘W path — skipping a
+  row ⌘⌥S holds; marks for rows that are not open are dropped. `hub_close`'s description and
+  reply tell the claude about the countdown. Closing *another* instance stays instant.
 - **A real user prompt cancels it** (`userpromptsubmit`, the branch that knows the turn is the
   user's): if they interrupted that turn (no `Stop`) and then talk to it, they want it alive. Peer
   mail does not cancel. A ⌘⇧R restart and `forget_*_files` clear the mark too.

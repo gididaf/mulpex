@@ -184,6 +184,7 @@ pub fn run() {
             commands::reorder_sessions,
             commands::reparent_session,
             commands::rename_session,
+            commands::cancel_self_close,
             commands::set_compact_phase,
             commands::compact_give_up,
             commands::set_session_muted,

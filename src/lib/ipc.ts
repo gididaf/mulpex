@@ -66,6 +66,9 @@ export interface SessionInfo {
   outdated: boolean;
   /** It has taken a prompt: ⌘⇧R resumes it rather than starting it fresh. */
   worked: boolean;
+  /** It closed itself (`hub_close` "self") and will be closed at this moment
+   *  (epoch ms): the pane's countdown banner and the row's timer. */
+  closing_at: number | null;
 }
 export interface StatusEntry {
   id: number;
@@ -321,6 +324,10 @@ export const renameSession = (
   id: number,
   name: string,
 ) => call<void>("rename_session", { projectHandle, id, name });
+
+/** Keep open: stop the countdown of a claude that closed itself. */
+export const cancelSelfClose = (projectHandle: ProjectHandle, id: number) =>
+  call<void>("cancel_self_close", { projectHandle, id });
 
 /** Fold/unfold a row's `hub_spawn` family in the sidebar; persists. */
 export const setSessionCollapsed = (

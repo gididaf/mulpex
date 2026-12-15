@@ -133,6 +133,10 @@ pub struct SessionInfo {
     /// It has taken a prompt, so ⌘⇧R resumes its conversation; otherwise ⌘⇧R
     /// starts it fresh.
     pub worked: bool,
+    /// It closed itself (`hub_close` "self") and will be closed at this moment
+    /// (epoch ms): the pane's countdown banner and the row's timer. `None`
+    /// otherwise.
+    pub closing_at: Option<u64>,
 }
 
 /// A locked file → holder, for the hub panel's Locks view.

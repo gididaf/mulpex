@@ -203,7 +203,7 @@ pub(crate) fn tool_defs() -> Value {
         },
         {
             "name": "hub_close",
-            "description": "Close Claude instances in this project and remove their sidebar rows — the inverse of hub_spawn. Use it to clean up after fanning work out: once a worker has reported its result and gone idle, close it rather than leaving a dead row behind for the user to tidy. Only instances in YOUR OWN project can be closed, never one in another project. You may close YOURSELF (to: \"self\" or your own number) when the user asked you to wrap up: nothing happens mid-turn — your row closes once this turn ends, so send any report (hub_send) and finish your reply first; it is not undone by later mail. An instance that is mid-turn is REFUSED rather than killed under its own task — wait for it to go idle, or pass force: true if you genuinely mean to interrupt it. Closing releases the instance's file locks, and any mail it never read is bounced back to whoever sent it. Terminals are not instances: close those with hub_terminal_close. The reply lists what was closed and, for anything refused, why.",
+            "description": "Close Claude instances in this project and remove their sidebar rows — the inverse of hub_spawn. Use it to clean up after fanning work out: once a worker has reported its result and gone idle, close it rather than leaving a dead row behind for the user to tidy. Only instances in YOUR OWN project can be closed, never one in another project. You may close YOURSELF (to: \"self\" or your own number) when the user asked you to wrap up: nothing happens mid-turn — your row closes once this turn ends, after a 5-second on-screen countdown that lets the user read your last reply (they may press Keep open to cancel), so send any report (hub_send) and finish your reply first; it is not undone by later mail. An instance that is mid-turn is REFUSED rather than killed under its own task — wait for it to go idle, or pass force: true if you genuinely mean to interrupt it. Closing releases the instance's file locks, and any mail it never read is bounced back to whoever sent it. Terminals are not instances: close those with hub_terminal_close. The reply lists what was closed and, for anything refused, why.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1449,7 +1449,10 @@ fn hub_close(ctx: &Ctx, args: &Value) -> Result<String, String> {
     };
     const SELF_NOTE: &str = "You will be closed when this turn ends — your row goes away, \
         your locks release and unread mail bounces back to its senders. Nothing else happens \
-        mid-turn, so finish what you are doing: hub_send any report first, then end your reply.";
+        mid-turn, so finish what you are doing: hub_send any report first, then end your reply. \
+        Mulpex keeps your pane on screen for 5 seconds after the turn ends, with a countdown, \
+        so the user can read your last reply (and may press Keep open to stop the close) — \
+        so make that reply short and to the point.";
     if ids.is_empty() {
         schedule_self()?;
         return Ok(json!({

@@ -37,6 +37,7 @@ pub const ALLOWED: &[&str] = &[
     "reorder_sessions",
     "reparent_session",
     "rename_session",
+    "cancel_self_close",
     "set_session_muted",
     "get_pins",
     "set_pin",
@@ -213,6 +214,7 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
             out(c::reparent_session(st(), h()?, id()?, arg(args, "parent")?, arg(args, "ids")?))
         }
         "rename_session" => out(c::rename_session(st(), h()?, id()?, arg(args, "name")?)),
+        "cancel_self_close" => out(c::cancel_self_close(st(), h()?, id()?)),
         "set_session_muted" => out(c::set_session_muted(st(), h()?, id()?, arg(args, "muted")?)),
         "get_pins" => out(c::get_pins(st(), h()?)),
         "set_pin" => out(c::set_pin(st(), app.clone(), h()?, id()?, arg(args, "pin")?)),

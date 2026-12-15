@@ -2197,6 +2197,7 @@ mod tests {
             board_urgent: 0,
             outdated: false,
             worked: false,
+            closing_at: None,
         };
         let sessions = vec![
             mk(1, SessionKind::Claude, None),

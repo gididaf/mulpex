@@ -267,6 +267,14 @@ pub fn rename_session(
     }
 }
 
+/// Keep open: stop the countdown of a claude that closed itself.
+#[tauri::command]
+pub fn cancel_self_close(state: State<AppState>, project_handle: ProjectHandle, id: usize) {
+    if let Some(core) = state.ws.lock().unwrap().project_mut(project_handle) {
+        core.cancel_self_close(id);
+    }
+}
+
 /// ⌘⇧K: set or clear a claude's compact-request phase (`lib/compact.ts`).
 #[tauri::command]
 pub fn set_compact_phase(

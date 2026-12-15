@@ -488,6 +488,11 @@ pub struct Core {
     /// the user closes it: the save's progress, its result and its Retry live
     /// there. Out of the hub like a failed row. Released by `close`.
     saving: HashSet<usize>,
+    /// Claudes that closed THEMSELVES (`hub_close` "self") and whose turn has
+    /// ended: the row stays for `SELF_CLOSE_GRACE` so the user can read the last
+    /// reply, with a countdown and a Keep open button (`cancel_self_close`).
+    /// Value: when to close, and the same moment as epoch ms for the frontend.
+    self_closing: HashMap<usize, (Instant, u64)>,
     /// Remote terminals that have been given something and owe an answer.
     ///
     /// The idle backstop is meaningless without this. A remote claude sitting at
@@ -550,6 +555,11 @@ pub struct Core {
 /// start is heavy (node boot, MCP handshake, hook registration); firing a whole
 /// batch at once made them contend badly enough that none was ready to be typed
 /// into in time. Spacing them keeps each start fast enough to be usable.
+/// How long a claude that closed itself stays on screen first, so its last
+/// reply can be read (`Core::process_self_closes`). `hub_close` tells the
+/// claude about it (`mcp.rs` SELF_NOTE) — keep the two in step.
+const SELF_CLOSE_GRACE: Duration = Duration::from_secs(5);
+
 const SPAWN_STAGGER: Duration = Duration::from_millis(500);
 
 /// How long a codex's TUI takes to come up far enough to take a typed line or
@@ -853,6 +863,7 @@ impl Core {
             worked,
             closing: HashSet::new(),
             saving: HashSet::new(),
+            self_closing: HashMap::new(),
             remote_awaiting: HashSet::new(),
             restored,
             started,
@@ -919,6 +930,7 @@ impl Core {
                     board_urgent: board.urgent,
                     outdated: s.outdated(),
                     worked: self.worked.contains(&s.id),
+                    closing_at: self.self_closing.get(&s.id).map(|&(_, ms)| ms),
                 }
             })
             .collect()
@@ -1150,6 +1162,7 @@ impl Core {
             board_urgent: 0,
             outdated: false,
             worked: false,
+            closing_at: None,
         })
     }
 
@@ -1206,6 +1219,7 @@ impl Core {
             board_urgent: 0,
             outdated: false,
             worked: false,
+            closing_at: None,
         })
     }
 
@@ -1679,17 +1693,30 @@ impl Core {
     }
 
     /// Close the instances that asked to close THEMSELVES and whose calling turn
-    /// has ended (`closeself/<id>` = `ready`, written by `hook::stop`). Same
+    /// has ended (`closeself/<id>` = `ready`, written by `hook::stop`). A `ready`
+    /// mark first starts a `SELF_CLOSE_GRACE` countdown (`self_closing`, shown on
+    /// the pane and the row, cancelled by Keep open); once it runs out, the same
     /// `Core::close` as ⌘W and `hub_close`, so locks release and unread mail
     /// bounces; the next `reap_dead` removes the row. A `pending` mark is left
     /// alone (that turn is still running), and a row ⌘S holds is never closed
     /// from here. Returns whether anything was closed.
     pub fn process_self_closes(&mut self) -> bool {
+        let mut closed = false;
+        let now = Instant::now();
+        let due: Vec<usize> =
+            self.self_closing.iter().filter(|(_, &(at, _))| at <= now).map(|(&id, _)| id).collect();
+        for id in due {
+            self.self_closing.remove(&id);
+            let open = self.sessions.iter().any(|s| s.id == id);
+            if open && !self.closing.contains(&id) && !self.saving.contains(&id) {
+                self.close(id);
+                closed = true;
+            }
+        }
         let dir = self.state_dir.join(mulpex_core::CLOSESELF_DIR);
         let Ok(entries) = std::fs::read_dir(&dir) else {
-            return false;
+            return closed;
         };
-        let mut closed = false;
         for entry in entries.flatten() {
             let path = entry.path();
             let Some(id) = path.file_name().and_then(|s| s.to_str()).and_then(|s| s.parse::<usize>().ok())
@@ -1709,10 +1736,23 @@ impl Core {
             if self.saving.contains(&id) {
                 continue;
             }
-            self.close(id);
-            closed = true;
+            self.start_self_close_countdown(id);
         }
         closed
+    }
+
+    fn start_self_close_countdown(&mut self, id: usize) {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| (d + SELF_CLOSE_GRACE).as_millis() as u64)
+            .unwrap_or(0);
+        self.self_closing.insert(id, (Instant::now() + SELF_CLOSE_GRACE, ms));
+    }
+
+    /// Keep open: the user stopped a self-close countdown. The claude stays as
+    /// it is; it may call `hub_close` on itself again later.
+    pub fn cancel_self_close(&mut self, id: usize) {
+        self.self_closing.remove(&id);
     }
 
     /// The label the sidebar shows for a row: the real name if there is one,
@@ -1996,6 +2036,7 @@ impl Core {
     /// it a terminal would be *kept* when its shell died, which is the whole
     /// point for a shell that exits on its own but exactly wrong here.
     pub fn close(&mut self, id: usize) {
+        self.self_closing.remove(&id);
         self.closing.insert(id);
         self.saving.remove(&id);
         if let Some(session) = self.session_mut(id) {
@@ -7239,13 +7280,27 @@ mod tests {
         assert!(!mulpex_core::closeself_path(&core.state_dir, 999).exists(), "a stale mark is cleaned");
 
         mark(me, "ready");
-        assert!(core.process_self_closes());
+        assert!(!core.process_self_closes(), "ready starts the countdown, it does not close yet");
         assert!(!mulpex_core::closeself_path(&core.state_dir, me).exists(), "the mark is consumed");
-        assert!(wait_until(|| {
-            core.reap_dead();
-            !core.sessions.iter().any(|s| s.id == me)
-        }));
-        assert!(core.sessions.iter().any(|s| s.id == other && s.is_alive()), "only the caller goes");
+        let info = |core: &Core| core.session_infos().into_iter().find(|s| s.id == me).unwrap();
+        assert!(info(&core).closing_at.is_some(), "the row shows the countdown");
+        assert!(info(&core).closing_at.unwrap() > 0);
+
+        // Keep open stops it.
+        core.cancel_self_close(me);
+        assert!(info(&core).closing_at.is_none());
+        std::thread::sleep(SELF_CLOSE_GRACE + Duration::from_millis(200));
+        assert!(!core.process_self_closes(), "a cancelled countdown never closes");
+        assert!(!core.closing.contains(&me));
+
+        // A countdown left alone closes the row once it runs out.
+        mark(me, "ready");
+        assert!(!core.process_self_closes());
+        assert!(!core.process_self_closes(), "not before the grace is over");
+        std::thread::sleep(SELF_CLOSE_GRACE + Duration::from_millis(200));
+        assert!(core.process_self_closes());
+        assert!(core.closing.contains(&me) && !core.closing.contains(&other), "only the caller goes");
+        assert!(info(&core).closing_at.is_none(), "the countdown is gone once closed");
 
         core.teardown();
         let _ = std::fs::remove_dir_all(&root);
