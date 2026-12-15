@@ -7,6 +7,7 @@
 //! `IDLE_EXIT`, the daemon exits by itself.
 
 pub mod live_token;
+pub mod replace;
 pub mod session;
 
 use std::collections::HashMap;
@@ -374,6 +375,17 @@ fn handle(server: &Arc<Server>, gen: u64, req: Value) {
             Err(e) => err(e),
         },
         "live_token_stats" => ok(live_token::stats()),
+        // System Text Replacements: register a claude's rules, get its URL
+        // parts. Additive op (an older daemon answers "unknown op", which the
+        // app reports as "quit Mulpex once") — not a PROTO bump.
+        "system_replace" => match replace::register(&req["rules"]).and_then(|sid| {
+            let (port, secret) = live_token::location()?;
+            Ok(json!({"set": sid, "port": port, "secret": secret}))
+        }) {
+            Ok(v) => ok(v),
+            Err(e) => err(e),
+        },
+        "system_replace_stats" => ok(replace::stats()),
         "detach" => ok(json!({})),
         other => err(format!("unknown op {other:?}")),
     };

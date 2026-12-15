@@ -1,21 +1,21 @@
-//! Mulpex ▸ System Text Replacements…: `--replace OLD NEW` pairs added to every
-//! interactive `claude` this Mulpex starts. See docs/system-replace.md.
+//! Mulpex ▸ System Text Replacements…: OLD → NEW rules applied to the system
+//! text of every interactive `claude` this Mulpex starts. See
+//! docs/system-replace.md.
 //!
-//! `--replace` is NOT a Claude Code flag. Mulpex ships a private adapter that
-//! rewrites system text and then execs the installed native CLI. The adapter is
-//! maintained per host by app updates. With the feature off, no argument changes.
+//! The daemon's proxy does the rewriting (`crates/mulpex-ptyd/src/daemon/replace.rs`):
+//! a claude with rules gets `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>/<secret>/r/<set>`.
+//! It was a Bun preload hook before; Claude Code 2.1.346 is built without
+//! `BUN_OPTIONS` support, so that can never load again. With the feature off,
+//! not one argument or variable changes.
 //!
-//! Only interactive claudes get the pairs (⌘T, restore, hub_spawn, ⌘⇧R, ⌘L) —
+//! Only interactive claudes get the rules (⌘T, restore, hub_spawn, ⌘⇧R, ⌘L) —
 //! the hidden `-p` runs (explain, ⌘⇧D summary, handoff) do not.
 //! A change applies on the next launch; running claudes keep what they started with.
 
 use std::path::PathBuf;
 use std::sync::RwLock;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-
-use mulpex_core::agent::Agent;
 
 /// One OLD → NEW pair. Literal and case-sensitive; an empty `new` deletes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -36,7 +36,7 @@ fn yes() -> bool {
 /// host's tab, the remote machine's).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
-    /// The master switch. Off (the default) = no `--replace` anywhere.
+    /// The master switch. Off (the default) = no replacements anywhere.
     #[serde(default)]
     pub enabled: bool,
     /// Applied in this order.
@@ -45,15 +45,15 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// The extra argv, in order. Empty unless switched on.
-    pub fn args(&self) -> Vec<String> {
+    /// The pairs a claude launched now gets, in order. Empty unless switched on.
+    pub fn pairs(&self) -> Vec<(String, String)> {
         if !self.enabled {
             return Vec::new();
         }
         self.rules
             .iter()
             .filter(|r| r.enabled && !r.old.is_empty())
-            .flat_map(|r| ["--replace".to_string(), r.old.clone(), r.new.clone()])
+            .map(|r| (r.old.clone(), r.new.clone()))
             .collect()
     }
 
@@ -96,58 +96,70 @@ pub fn set_settings(s: Settings) -> Result<Settings, String> {
     Ok(s)
 }
 
-/// What an interactive claude spawn adds right after the binary.
-pub fn args() -> Vec<String> {
-    settings().args()
+/// What an older daemon (one from before this feature moved into it) makes a
+/// launch say. It keeps running across app updates, so only a real quit
+/// replaces it.
+pub const OLD_DAEMON: &str = "System Text Replacements need Mulpex's background process to restart. \
+    Quit Mulpex fully (⌘Q, or Mulpex ▸ Quit) and open it again once — your claudes will be restored.";
+
+/// The env an interactive claude spawn adds: `None` with the feature off (or no
+/// ticked rule). An error refuses the launch — a claude never starts without
+/// the rules the user asked for.
+pub fn spawn_env() -> Result<Option<Vec<(String, String)>>, String> {
+    let pairs = settings().pairs();
+    if pairs.is_empty() {
+        return Ok(None);
+    }
+    let r = crate::ptyd::system_replace(&pairs).map_err(|e| {
+        if e.contains("unknown op") {
+            OLD_DAEMON.to_string()
+        } else {
+            format!("System Text Replacements: {e}")
+        }
+    })?;
+    let (Some(id), Some(port), Some(secret)) = (r["set"].as_str(), r["port"].as_u64(), r["secret"].as_str()) else {
+        return Err(format!("System Text Replacements: unexpected daemon reply {r}"));
+    };
+    Ok(Some(env_for(port, secret, id, &crate::claude_bin::forwarded_env())))
 }
 
-/// The dialog's Test result.
-#[derive(Debug, Clone, Serialize)]
-pub struct TestResult {
-    pub ok: bool,
-    /// The argv tested, OLD/NEW shown only as their lengths.
-    pub command: String,
-    /// stdout + stderr, trimmed.
-    pub output: String,
+fn env_for(port: u64, secret: &str, id: &str, forwarded: &[(String, String)]) -> Vec<(String, String)> {
+    let mut env = vec![("ANTHROPIC_BASE_URL".to_string(), format!("http://127.0.0.1:{port}/{secret}/r/{id}"))];
+    // A base URL that is not api.anthropic.com turns ToolSearch off; keep it as
+    // it is against the real API unless the user chose (same as Live Token).
+    if !forwarded.iter().any(|(k, _)| k == "ENABLE_TOOL_SEARCH") {
+        env.push(("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()));
+    }
+    env
 }
 
-/// The subcommand Test runs behind the pairs. Not `--version` or `--help`: a
-/// plain `claude` answers those before it parses options, so it would "accept"
-/// `--replace` (measured, 2.1.326). `plugin list` parses them first — a plain
-/// `claude` exits 1 with `unknown option '--replace'` — and is read-only and
-/// quick (~2 s through the launcher).
-const TEST_SUBCOMMAND: [&str; 2] = ["plugin", "list"];
+/// One rule's use since the daemon started, for the dialog.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RuleStat {
+    pub old: String,
+    pub new: String,
+    /// Requests this rule changed.
+    pub changed: u64,
+    /// When it last did (ms since the epoch).
+    pub at: u64,
+}
 
-/// Run the same private adapter as a spawn, with the given pairs and `plugin
-/// list`, and report whether it accepted them. Tests the dialog's UNSAVED
-/// rules (with at least one pair, ticked or not), so a user can check before
-/// saving. No tty, input prompt, or recovery agent is used.
-pub fn test(s: &Settings) -> Result<TestResult, String> {
-    s.validate()?;
-    let mut args = Settings { enabled: true, ..s.clone() }.args();
-    if args.is_empty() {
-        // Nothing ticked: still find out whether this `claude` takes the flag.
-        args = ["--replace", "mulpex-test-old", "mulpex-test-new"].map(String::from).to_vec();
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Stats {
+    /// Whether the running daemon does replacements at all (false = an older
+    /// one: quit Mulpex once).
+    pub supported: bool,
+    pub rules: Vec<RuleStat>,
+}
+
+pub fn stats() -> Stats {
+    match crate::ptyd::system_replace_stats() {
+        Ok(v) => Stats {
+            supported: true,
+            rules: serde_json::from_value(v["rules"].clone()).unwrap_or_default(),
+        },
+        Err(_) => Stats { supported: false, rules: Vec::new() },
     }
-    let bin = crate::headless::binary(Agent::Claude)?;
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let template = crate::headless::command(Agent::Claude, &home)?;
-    let launch = crate::replacement::launch(bin, &args)?;
-    let mut cmd = std::process::Command::new(&launch.program);
-    cmd.env_clear().envs(template.get_envs().filter_map(|(key, value)| value.map(|v| (key, v))))
-        .current_dir(&home).args(&launch.args).args(TEST_SUBCOMMAND);
-    let command = format!(
-        "{} --replace … ×{} {}",
-        bin.display(),
-        args.len() / 3,
-        TEST_SUBCOMMAND.join(" ")
-    );
-    let (status, out, err) = crate::headless::run_child(cmd, "", Duration::from_secs(60))?;
-    if status.success() {
-        return Ok(TestResult { ok: true, command, output: "claude accepted --replace.".into() });
-    }
-    let output = [out.trim(), err.trim()].iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join("\n");
-    Ok(TestResult { ok: false, command, output: if output.is_empty() { format!("{status}") } else { output } })
 }
 
 #[cfg(test)]
@@ -166,12 +178,12 @@ mod tests {
     }
 
     /// The coworker case: nothing configured, or configured and switched off,
-    /// adds not one argument to their `claude`.
+    /// changes nothing about their `claude` (and asks the daemon nothing).
     #[test]
     fn off_adds_nothing() {
-        assert!(Settings::default().args().is_empty());
+        assert!(Settings::default().pairs().is_empty());
         let s = Settings { enabled: false, rules: vec![rule("a", "b", true)] };
-        assert!(s.args().is_empty());
+        assert!(s.pairs().is_empty());
     }
 
     #[test]
@@ -180,17 +192,17 @@ mod tests {
             enabled: true,
             rules: vec![rule("a", "b", true), rule("skip", "x", false), rule("c\nd", "", true)],
         };
-        assert_eq!(s.args(), ["--replace", "a", "b", "--replace", "c\nd", ""]);
+        let want: Vec<(String, String)> = vec![("a".into(), "b".into()), ("c\nd".into(), "".into())];
+        assert_eq!(s.pairs(), want);
     }
 
-    /// Runs the real `claude` on this machine: `--ignored` only. Prints what the
-    /// dialog's Test would show.
     #[test]
-    #[ignore]
-    fn test_button_against_the_installed_claude() {
-        let r = test(&Settings { enabled: false, rules: vec![rule("a", "b", false)] }).unwrap();
-        eprintln!("ok={} command={}\n{}", r.ok, r.command, r.output);
-        assert!(r.ok, "the bundled adapter failed against the installed CLI: {}", r.output);
+    fn the_base_url_names_the_set_and_tool_search_stays_on() {
+        let env = env_for(4242, "s3cr3t", "abc", &[]);
+        assert_eq!(env[0], ("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:4242/s3cr3t/r/abc".into()));
+        assert_eq!(env[1], ("ENABLE_TOOL_SEARCH".into(), "true".into()));
+        let mine = env_for(1, "s", "i", &[("ENABLE_TOOL_SEARCH".into(), "false".into())]);
+        assert_eq!(mine.len(), 1, "the user's own choice wins");
     }
 
     #[test]

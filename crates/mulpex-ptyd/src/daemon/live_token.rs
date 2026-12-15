@@ -171,6 +171,15 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
+/// Where the proxy listens: `{"port", "secret"}`, starting it if needed. For
+/// System Text Replacements (`replace.rs`), which need the proxy whether or
+/// not Live Token is on.
+pub fn location() -> Result<(u16, String), String> {
+    ensure_started()?;
+    let p = PROXY.get().ok_or("proxy did not start")?;
+    Ok((p.port, p.secret.clone()))
+}
+
 /// Bind the listener (synchronously, so the port is known before the reply)
 /// and start serving + the refresh loop. Idempotent.
 fn ensure_started() -> Result<(), String> {
@@ -414,14 +423,41 @@ async fn handle(req: Request<Incoming>) -> Result<Response<Body>, std::convert::
     let Some(rest) = strip_secret(&pq, &p.secret) else {
         return Ok(plain(StatusCode::FORBIDDEN, "not a Mulpex claude"));
     };
+    // System Text Replacements: `/r/<set>` names the rules this claude was
+    // started with (`replace.rs`). An unknown set is refused, never sent as is.
+    let (set, rest) = super::replace::split_set(rest);
+    let rules = match set {
+        Some(id) => match super::replace::rules(id) {
+            Some(r) => Some(r),
+            None => return Ok(plain(StatusCode::BAD_GATEWAY, "System Text Replacements: this claude's rules are gone; restart it (⌘⇧R)")),
+        },
+        None => None,
+    };
     let (route, rest) = split_route(rest);
     let route = route.map(str::to_string);
     let url = format!("{}{}", upstream_base(), rest);
-    let (parts, body) = req.into_parts();
-    let body = match body.collect().await {
+    let (mut parts, body) = req.into_parts();
+    let mut body = match body.collect().await {
         Ok(b) => b.to_bytes(),
         Err(e) => return Ok(plain(StatusCode::BAD_REQUEST, &format!("read body: {e}"))),
     };
+    if let Some(rules) = rules.as_ref() {
+        if parts.method == hyper::Method::POST && super::replace::model_endpoint(rest) {
+            if parts.headers.contains_key(hyper::header::CONTENT_ENCODING) {
+                return Ok(plain(StatusCode::BAD_GATEWAY, "System Text Replacements: the model request is compressed; it was not sent"));
+            }
+            match super::replace::rewrite(&body, rules) {
+                Ok(super::replace::Outcome::Changed(b)) => {
+                    body = Bytes::from(b);
+                    // `send` drops content-length (hop-by-hop list); reqwest
+                    // sets the new one from the body.
+                    parts.headers.remove(hyper::header::CONTENT_LENGTH);
+                }
+                Ok(super::replace::Outcome::Unchanged) => {}
+                Err(e) => return Ok(plain(StatusCode::BAD_GATEWAY, &e)),
+            }
+        }
+    }
     // Only a request that already carries a bearer token (the OAuth path) is
     // rewritten; anything else (an API key, no auth) passes through as sent.
     let rewrite = parts.headers.contains_key(hyper::header::AUTHORIZATION);

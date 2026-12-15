@@ -2,14 +2,15 @@
   import {
     systemReplaceGet,
     systemReplaceSet,
-    systemReplaceTest,
+    systemReplaceStats,
     type SystemReplaceRule,
-    type SystemReplaceTestResult,
+    type SystemReplaceStats,
   } from "../ipc";
 
-  // Mulpex ▸ System Text Replacements… (`system_replace.rs`): `--replace OLD NEW`
-  // pairs handled by Mulpex's private adapter for interactive claudes. Off by default. Saved on the machine
-  // `host` names (0 = this one, else a remote host).
+  // Mulpex ▸ System Text Replacements… (`system_replace.rs`): OLD → NEW rules the
+  // daemon's proxy applies to the system text of interactive claudes. Off by
+  // default. Saved on the machine `host` names (0 = this one, else a remote host).
+  // Each rule shows how many real requests it changed since the daemon started.
   let {
     host,
     hostLabel,
@@ -26,8 +27,8 @@
   let error = $state("");
   let busy = $state(false);
   let saved = $state(false);
-  let testing = $state(false);
-  let test = $state<SystemReplaceTestResult | null>(null);
+  let stats = $state<SystemReplaceStats | null>(null);
+  let now = $state(Date.now());
 
   $effect(() => {
     systemReplaceGet(host)
@@ -39,10 +40,36 @@
       .catch((e) => (error = String(e)));
   });
 
-  // Any edit makes "Saved" and the last test result stale.
+  // Live use, refreshed while the dialog is open.
+  $effect(() => {
+    const load = () => {
+      now = Date.now();
+      systemReplaceStats(host)
+        .then((s) => (stats = s))
+        .catch(() => {});
+    };
+    load();
+    const t = setInterval(load, 3000);
+    return () => clearInterval(t);
+  });
+
+  function ago(ms: number): string {
+    const s = Math.max(0, Math.round((now - ms) / 1000));
+    if (s < 60) return `${s}s ago`;
+    if (s < 3600) return `${Math.round(s / 60)}m ago`;
+    if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+    return `${Math.round(s / 86400)}d ago`;
+  }
+
+  function use(r: SystemReplaceRule): string {
+    const hit = stats?.rules.find((x) => x.old === r.old && x.new === r.new);
+    if (!hit) return "Changed no request yet";
+    return `Changed ${hit.changed} request${hit.changed === 1 ? "" : "s"} · last ${ago(hit.at)}`;
+  }
+
+  // Any edit makes "Saved" stale.
   function touched() {
     saved = false;
-    test = null;
   }
 
   const current = () => ({ enabled, rules: rules.map((r) => ({ ...r })) });
@@ -81,20 +108,6 @@
     }
   }
 
-  async function runTest() {
-    if (testing || !loaded) return;
-    testing = true;
-    error = "";
-    test = null;
-    try {
-      test = await systemReplaceTest(host, current());
-    } catch (e) {
-      error = String(e);
-    } finally {
-      testing = false;
-    }
-  }
-
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -116,11 +129,10 @@
   >
     <div class="label">System Text Replacements{hostLabel ? ` · ${hostLabel}` : ""}</div>
     <p class="about">
-      Adds <code>--replace OLD NEW</code> for each ticked rule to every claude Mulpex starts (new, restored,
-      spawned, restarted). Mulpex sets up replacement support automatically on this machine.
-      Rules run in order;
-      text is literal and case-sensitive; an empty NEW deletes. Running claudes keep their rules until
-      restarted (⌘⇧R).
+      Replaces OLD with NEW in the system prompt of every claude Mulpex starts (new, restored, spawned,
+      restarted). Mulpex's background process does it on each request, so any Claude Code version works.
+      Rules run in order; text is literal and case-sensitive; an empty NEW deletes. Running claudes keep
+      their rules until restarted (⌘⇧R).
     </p>
 
     <label class="switch">
@@ -164,6 +176,11 @@
               oninput={touched}
             ></textarea>
           </div>
+          {#if stats?.supported && enabled && rule.enabled && rule.old !== ""}
+            <div class="use" class:never={!stats.rules.some((x) => x.old === rule.old && x.new === rule.new)}>
+              {use(rule)}
+            </div>
+          {/if}
         </div>
       {/each}
       <button class="plain addrule" onclick={add}>+ Add rule</button>
@@ -175,17 +192,14 @@
     {#if error}
       <div class="error">{error}</div>
     {/if}
-    {#if test}
-      <div class="test" class:good={test.ok}>
-        <div class="mono cmd">{test.ok ? "✓" : "✕"} {test.command}</div>
-        <pre class="mono">{test.output}</pre>
+    {#if stats && !stats.supported}
+      <div class="error">
+        Mulpex's background process on this machine is too old for replacements. Quit Mulpex fully (⌘Q) and open it
+        again once — your claudes are restored. Until then, claudes with rules fail to start.
       </div>
     {/if}
 
     <div class="actions">
-      <button class="plain" disabled={testing || !loaded || emptyOld >= 0} onclick={runTest}>
-        {testing ? "Testing…" : "Test"}
-      </button>
       <span class="hint">{saved ? "Saved · used from the next launch" : "Esc to close"}</span>
       <div class="end">
         <button class="plain" onclick={onclose}>Cancel</button>
@@ -326,25 +340,12 @@
     color: #e5534b;
     font-size: 0.8rem;
   }
-  .test {
-    margin-top: 0.7rem;
-    padding: 0.45rem 0.6rem;
-    border: 1px solid #e5534b;
-    border-radius: 6px;
-    font-size: 0.8rem;
+  .use {
+    margin: 0.35rem 0 0 3.1rem;
+    color: #3fb950;
+    font-size: 0.74rem;
   }
-  .test.good {
-    border-color: #3fb950;
-  }
-  .test .cmd {
-    word-break: break-all;
-  }
-  .test pre {
-    margin: 0.35rem 0 0;
-    white-space: pre-wrap;
-    word-break: break-word;
-    max-height: 12rem;
-    overflow-y: auto;
+  .use.never {
     color: var(--text-faint);
   }
   .actions {

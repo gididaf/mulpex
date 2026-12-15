@@ -423,6 +423,17 @@ pub fn live_token_stats() -> Result<Value, String> {
     client()?.request(json!({"op": "live_token_stats"}))
 }
 
+/// System Text Replacements: register a claude's rules with the daemon's
+/// proxy. Replies `{set, port, secret}`; an older daemon answers "unknown op".
+pub fn system_replace(rules: &[(String, String)]) -> Result<Value, String> {
+    client()?.request(json!({"op": "system_replace", "rules": rules}))
+}
+
+/// Which rules the proxy has applied since the daemon started.
+pub fn system_replace_stats() -> Result<Value, String> {
+    client()?.request(json!({"op": "system_replace_stats"}))
+}
+
 /// The project's directory name under the state root: stable across app
 /// restarts, unlike a project handle, so a surviving claude's
 /// `MULPEX_STATE_DIR` still names its project's dir after the next launch.
