@@ -5,12 +5,16 @@
     systemReplaceStats,
     type SystemReplaceRule,
     type SystemReplaceStats,
+    type SystemReplaceLastSent,
   } from "../ipc";
+  import SystemReplaceDiff from "./SystemReplaceDiff.svelte";
 
   // Mulpex ▸ System Text Replacements… (`system_replace.rs`): OLD → NEW rules the
-  // daemon's proxy applies to the system text of interactive claudes. Off by
-  // default. Saved on the machine `host` names (0 = this one, else a remote host).
-  // Each rule shows how many real requests it changed since the daemon started.
+  // daemon's proxy applies to the system text of interactive claudes and codexes,
+  // each rule ticked per agent. Off by default. Saved on the machine `host` names
+  // (0 = this one, else a remote host). Each rule shows how many real requests it
+  // changed since the daemon started, and "Last sent" shows the system text each
+  // agent's last request carried, as it went out (the proof).
   let {
     host,
     hostLabel,
@@ -34,7 +38,7 @@
     systemReplaceGet(host)
       .then((s) => {
         enabled = s.enabled;
-        rules = s.rules.map((r) => ({ ...r }));
+        rules = s.rules.map(normalize);
         loaded = true;
       })
       .catch((e) => (error = String(e)));
@@ -61,11 +65,31 @@
     return `${Math.round(s / 86400)}d ago`;
   }
 
-  function use(r: SystemReplaceRule): string {
-    const hit = stats?.rules.find((x) => x.old === r.old && x.new === r.new);
-    if (!hit) return "Changed no request yet";
-    return `Changed ${hit.changed} request${hit.changed === 1 ? "" : "s"} · last ${ago(hit.at)}`;
+  // An older host's file has no ticks: Claude on, Codex off (as the backend reads it).
+  function normalize(r: SystemReplaceRule): SystemReplaceRule {
+    return { ...r, claude: r.claude ?? true, codex: r.codex ?? false };
   }
+
+  const AGENTS = [
+    { key: "claude", label: "Claude" },
+    { key: "codex", label: "Codex" },
+  ] as const;
+
+  function hitOf(r: SystemReplaceRule, agent: string) {
+    return stats?.rules.find((x) => (x.agent ?? "claude") === agent && x.old === r.old && x.new === r.new);
+  }
+
+  function use(r: SystemReplaceRule, agent: string): string {
+    const hit = hitOf(r, agent);
+    if (!hit) return "changed no request yet";
+    return `changed ${hit.changed} request${hit.changed === 1 ? "" : "s"} · last ${ago(hit.at)}`;
+  }
+
+  const ticked = (r: SystemReplaceRule, agent: string) => (agent === "codex" ? r.codex : r.claude);
+  const codexWanted = $derived(enabled && rules.some((r) => r.enabled && r.codex));
+
+  // View diff: which agent's last request the popup shows (null = closed).
+  let diffFor = $state<{ label: string; sent: SystemReplaceLastSent } | null>(null);
 
   // Any edit makes "Saved" stale.
   function touched() {
@@ -76,7 +100,7 @@
   const emptyOld = $derived(rules.findIndex((r) => r.old === ""));
 
   function add() {
-    rules.push({ old: "", new: "", enabled: true });
+    rules.push({ old: "", new: "", enabled: true, claude: true, codex: false });
     touched();
   }
 
@@ -99,7 +123,7 @@
     try {
       const s = await systemReplaceSet(host, current());
       enabled = s.enabled;
-      rules = s.rules.map((r) => ({ ...r }));
+      rules = s.rules.map(normalize);
       saved = true;
     } catch (e) {
       error = String(e);
@@ -109,7 +133,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && !diffFor) {
       e.preventDefault();
       onclose();
     }
@@ -129,10 +153,11 @@
   >
     <div class="label">System Text Replacements{hostLabel ? ` · ${hostLabel}` : ""}</div>
     <p class="about">
-      Replaces OLD with NEW in the system prompt of every claude Mulpex starts (new, restored, spawned,
-      restarted). Mulpex's background process does it on each request, so any Claude Code version works.
-      Rules run in order; text is literal and case-sensitive; an empty NEW deletes. Running claudes keep
-      their rules until restarted (⌘⇧R).
+      Replaces OLD with NEW in the system prompt of every claude and codex Mulpex starts (new, restored,
+      spawned, restarted) — tick which agents each rule is for. For a codex that is its instructions and
+      developer messages. Mulpex's background process does it on each request, so any version works. Rules
+      run in order; text is literal and case-sensitive; an empty NEW deletes. Running agents keep their
+      rules until restarted (⌘⇧R).
     </p>
 
     <label class="switch">
@@ -144,10 +169,20 @@
       {#each rules as rule, i (i)}
         <div class="rule">
           <div class="head">
-            <label class="tick">
-              <input type="checkbox" bind:checked={rule.enabled} onchange={touched} />
-              {i + 1}
-            </label>
+            <div class="who">
+              <label class="tick">
+                <input type="checkbox" bind:checked={rule.enabled} onchange={touched} />
+                {i + 1}
+              </label>
+              <label class="tick agent" class:dim={!rule.enabled}>
+                <input type="checkbox" bind:checked={rule.claude} onchange={touched} />
+                Claude
+              </label>
+              <label class="tick agent" class:dim={!rule.enabled}>
+                <input type="checkbox" bind:checked={rule.codex} onchange={touched} />
+                Codex
+              </label>
+            </div>
             <div class="btns">
               <button class="icon" title="Move up" disabled={i === 0} onclick={() => move(i, -1)}>↑</button>
               <button class="icon" title="Move down" disabled={i === rules.length - 1} onclick={() => move(i, 1)}
@@ -177,9 +212,14 @@
             ></textarea>
           </div>
           {#if stats?.supported && enabled && rule.enabled && rule.old !== ""}
-            <div class="use" class:never={!stats.rules.some((x) => x.old === rule.old && x.new === rule.new)}>
-              {use(rule)}
-            </div>
+            {#each AGENTS as a (a.key)}
+              {#if ticked(rule, a.key)}
+                <div class="use" class:never={!hitOf(rule, a.key)}>{a.label}: {use(rule, a.key)}</div>
+              {/if}
+            {/each}
+          {/if}
+          {#if !rule.claude && !rule.codex && rule.enabled}
+            <div class="use never">Ticked for no agent — it does nothing.</div>
           {/if}
         </div>
       {/each}
@@ -191,6 +231,31 @@
     {/if}
     {#if error}
       <div class="error">{error}</div>
+    {/if}
+    {#if stats?.supported && stats.last && Object.keys(stats.last).length > 0}
+      <div class="sent">
+        <div class="k">LAST SENT</div>
+        {#each AGENTS as a (a.key)}
+          {@const sent = stats.last[a.key]}
+          {#if sent}
+            <div class="sentrow">
+              <span>
+                {a.label} · {ago(sent.at)} · {sent.via} ·
+                {sent.changed_by.length > 0
+                  ? `changed by ${sent.changed_by.length} rule${sent.changed_by.length === 1 ? "" : "s"}`
+                  : "no rule matched"}
+              </span>
+              <button class="plain small" onclick={() => (diffFor = { label: a.label, sent })}>View diff</button>
+            </div>
+          {/if}
+        {/each}
+      </div>
+    {/if}
+    {#if stats?.supported && stats.codex !== true && codexWanted}
+      <div class="error">
+        Mulpex's background process on this machine is too old for Codex replacements. Quit Mulpex fully (⌘Q) and open
+        it again once. Until then, codexes with rules fail to start.
+      </div>
     {/if}
     {#if stats && !stats.supported}
       <div class="error">
@@ -208,6 +273,10 @@
     </div>
   </div>
 </div>
+
+{#if diffFor}
+  <SystemReplaceDiff agent={diffFor.label} sent={diffFor.sent} onclose={() => (diffFor = null)} />
+{/if}
 
 <style>
   .backdrop {
@@ -347,6 +416,35 @@
   }
   .use.never {
     color: var(--text-faint);
+  }
+  .who {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+  }
+  .agent {
+    font-size: 0.78rem;
+    color: var(--text-faint);
+  }
+  .dim {
+    opacity: 0.5;
+  }
+  .sent {
+    margin-top: 0.9rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+  }
+  .sentrow {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 0.8rem;
+  }
+  .small {
+    padding: 0.2rem 0.7rem;
+    font-size: 0.78rem;
   }
   .actions {
     display: flex;

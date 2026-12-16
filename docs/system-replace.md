@@ -1,9 +1,11 @@
 # System Text Replacements
 
 Mulpex ▸ System Text Replacements… (`src-tauri/src/system_replace.rs`,
-`SystemReplaceDialog.svelte`) replaces OLD with NEW in the `system` text of every model request
-an **interactive** `claude` Mulpex starts sends. The daemon's HTTP proxy does it
-(`crates/mulpex-ptyd/src/daemon/replace.rs`, inside the Live Token proxy).
+`SystemReplaceDialog.svelte`) replaces OLD with NEW in the system text of every model request
+an **interactive** `claude` or `codex` Mulpex starts sends — each rule is ticked per agent. The
+daemon's HTTP proxy does it (`crates/mulpex-ptyd/src/daemon/replace.rs`, inside the Live Token
+proxy; a codex's arm is `codex_proxy.rs`). For a codex in any terminal there is
+`mulpex-ptyd codex --replace OLD NEW` ([Codex](#codex-since-2026-12-16) below).
 
 ## How it works (since 2026-12-12)
 
@@ -39,20 +41,64 @@ A proxy does not care how the CLI is built. The adapter, its compatibility check
 ## Behaviour
 
 - **Settings.** One global list, saved as `<mulpex home>/system-replace.json`:
-  `{enabled, rules: [{old, new, enabled}]}`.
+  `{enabled, rules: [{old, new, enabled, claude, codex}]}`.
+  - `claude`/`codex` say which agents a rule is for. A rule saved before they existed reads as
+    Claude on, Codex off (serde defaults); so does a new rule.
   - Rules run in order and are literal; an empty NEW deletes.
   - An empty OLD is refused on save.
   - The settings are host-scoped like Live Token: on a remote host's tab, the dialog reads and
     writes that host's file.
-- **Which launches.** Only the Claude arm of `pty.rs::Session::spawn`, so: ⌘T, restore
-  (`--resume`), `hub_spawn` children, ⌘⇧R and ⌘L.
-  - Each claude's rules are frozen at spawn (its `/r/<set>`).
-  - Headless `-p` runs (explain, ⌘⇧D summary, handoff) never get them.
-  - Codex never gets them.
+- **Which launches.** The Claude arm of `pty.rs::Session::spawn` (⌘T, restore (`--resume`),
+  `hub_spawn` children, ⌘⇧R, ⌘L) and `codex_command` (⌘⌥T, restore, `hub_spawn` codexes, ⌘⇧R,
+  ⌘⌥S into Codex).
+  - Each agent's rules are frozen at spawn (its `/r/<set>`).
+  - Headless runs (explain, ⌘⇧D summary, handoff, `codex exec`) never get them.
+  - Local coders never get them.
 - **When it takes effect.** On the next launch. A running claude keeps the rules it started with,
   and nothing marks it ↻ outdated.
-- **Failure.** Asked of the daemon before the claude starts; a refusal (old daemon, daemon down)
-  is the row's "failed to start" message. A claude never starts without its rules.
+- **Failure.** Asked of the daemon before the agent starts; a refusal (old daemon, daemon down, a
+  codex on a custom API) is the row's "failed to start" message. An agent never starts without its
+  rules.
+- **Last sent (the proof).** For every model request that went through a rule set, the daemon
+  keeps the system text **as it was forwarded** — the last one per agent, only the system parts
+  (never the conversation): in `system_replace_stats` (`last`) and in
+  `<mulpex home>/system-replace/sent-<agent>.json`, beside `before` (the same blocks as the agent
+  sent them). The dialog's **View diff** opens a side-by-side, git-style diff of the two
+  (`SystemReplaceDiff.svelte`, `src/lib/textDiff.ts`: changed lines with 3 lines of context,
+  folded runs open on click, changed words marked; a region too large to align is shown as all
+  removed / all added). A follow-up WebSocket frame with no developer messages does not overwrite it.
+
+## Codex (since 2026-12-16)
+
+Measured on codex-cli 0.177.4 (see docs/verification-log.md):
+
+- **System text** = `instructions` plus every `role: developer`/`system` message in `input`
+  (string content or `input_text`/`text` parts). 0.177 sends `instructions` empty and puts the
+  whole base prompt in a developer message; Mulpex's own rules (`developer_instructions`) are
+  another one. Tool specs (`additional_tools`) and user messages are never touched.
+- **Routing.** The launch adds `-c openai_base_url="http://127.0.0.1:<port>/<secret>/r/<set>/codex"`
+  and `-c features.enable_request_compression=false` (`mulpex_core::codex_replace::replace_args`):
+  the proxy must read the body, and Codex zstd-compresses it by default. `model_providers.openai`
+  cannot be overridden (a reserved id). The proxy sends a request with `chatgpt-account-id` to
+  `https://chatgpt.com/backend-api/codex`, any other to `https://api.openai.com/v1`.
+- **Never Live Token.** The `/codex` arm keeps the codex's own `Authorization` — Live Token would
+  swap in an Anthropic token. A daemon from before this feature has no `/codex` arm and would send
+  a codex's request (with its OpenAI login) to Anthropic, so the app requires `codex: true` in the
+  daemon's `system_replace` reply and refuses the launch otherwise (`OLD_DAEMON`).
+- **The WebSocket.** Codex opens a WebSocket on `/responses` first and falls back to HTTP only
+  after ~10 s of refused upgrades. So the proxy relays it (`tokio-tungstenite`): it connects
+  upstream first with the codex's headers, then accepts the codex's upgrade with the upstream
+  handshake's headers; an upstream refusal is relayed as is. Each client `response.create` frame
+  is rewritten like an HTTP body (top level, or under `response`); every other frame and all
+  replies pass untouched. An unreadable frame closes the socket rather than go out unchanged.
+- **Custom API = refused.** `OPENAI_BASE_URL`, `openai_base_url` or a non-`openai`
+  `model_provider` (config.toml, profiles included, or the launch's `-c`), `--oss`: the launch
+  fails with the reason (`codex_replace::custom_api`). The proxy only knows OpenAI's two endpoints.
+- **`mulpex-ptyd codex --replace OLD NEW [--replace …] [--capture FILE] [--codex PATH] [--] [codex args…]`**
+  (`crates/mulpex-ptyd/src/codex_cli.rs`): the same proxy in-process, for a codex in any terminal.
+  Our options come first; the first unknown argument starts codex's own. Same refusals; exits with
+  codex's status. `--capture FILE` writes the last sent system text there. In the shipped app the
+  binary is `Mulpex.app/Contents/MacOS/mulpex-ptyd`.
 
 ## Measured: editing the built-in prompt can 400 (2026-11-17, Claude Code 2.1.326)
 
@@ -85,4 +131,9 @@ Since the proxy, a rule on the built-in prompt works without Live Token too.
   a fake upstream: system text rewritten, auth and path kept, content-length right, stats
   counted, unknown set/non-JSON refused, non-model paths untouched; and the installed **real
   `claude` 2.1.346** sending the replaced witness (passed on macOS, 2026-12-12).
-- `cargo test -p mulpex --lib system_replace`: off adds nothing, order, the base URL.
+- `cargo test -p mulpex --lib system_replace`: off adds nothing, order, the base URL, per-agent
+  ticks, old rules Claude-only, a custom API refused.
+- Codex: `cargo test -p mulpex-ptyd --test replace codex` (HTTP + WebSocket through a real daemon,
+  own auth kept with Live Token on, capture); `-- --ignored real_codex` runs the installed codex
+  through `mulpex-ptyd codex --replace` and checks it answers a word that exists only in the
+  replaced prompt.

@@ -25,10 +25,15 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 fn start(home: &Path) -> Child {
+    start_with(home, &[])
+}
+
+fn start_with(home: &Path, env: &[(&str, String)]) -> Child {
     let c = Command::new(env!("CARGO_BIN_EXE_mulpex-ptyd"))
         .arg("--home")
         .arg(home)
         .env("MULPEX_PTYD_IDLE_MS", "60000")
+        .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
@@ -250,4 +255,202 @@ fn real_claude_sends_the_replaced_system_text() {
         assert!(String::from_utf8_lossy(&m.body).contains("USER_ORIGINAL"));
     }
     eprintln!("claude stdout: {}", String::from_utf8_lossy(&out.stdout).trim());
+}
+
+// ---- codex (docs/system-replace.md) ----
+
+/// A daemon whose codex upstream is `codex_up` (instead of OpenAI), with Live
+/// Token ON — so a test can see that a codex's request is never given the
+/// Anthropic token.
+fn codex_rig(tag: &str, codex_up: Option<String>) -> Rig {
+    let home = scratch(tag);
+    let (port, seen) = upstream();
+    let up = codex_up.unwrap_or_else(|| format!("http://127.0.0.1:{port}/cx"));
+    let daemon = start_with(&home, &[("MULPEX_CODEX_UPSTREAM", up)]);
+    let client = Client::connect(&proto::socket_path(&home), "test").unwrap();
+    let token = home.join("token");
+    std::fs::write(&token, "sk-ant-oat01-LIVE").unwrap();
+    client
+        .request(json!({"op": "live_token", "config": {"token_file": token, "upstream": format!("http://127.0.0.1:{port}")}}))
+        .unwrap();
+    Rig { home, daemon, client, seen }
+}
+
+fn codex_body(dev: &str) -> Value {
+    json!({
+        "model": "gpt",
+        "instructions": "",
+        "input": [
+            {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": dev}]},
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "AA from the user"}]},
+        ],
+    })
+}
+
+fn header<'a>(s: &'a Seen, k: &str) -> Option<&'a str> {
+    s.headers.iter().find(|(h, _)| h == k).map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn codex_http_is_rewritten_captured_and_keeps_its_own_auth() {
+    let rig = codex_rig("codex-http", None);
+    let url = format!("{}/codex", base_url(&rig.client, witness_rules()));
+    let auth = [("authorization", "Bearer openai-own"), ("chatgpt-account-id", "acct")];
+    let code = post(&url, "/responses", &codex_body(WITNESS).to_string(), &auth);
+    assert_eq!(code, 400, "the upstream's answer is relayed");
+    let seen = rig.seen.lock().unwrap().clone();
+    assert_eq!(seen[0].path, "/cx/responses", "secret, set and /codex are stripped; the codex upstream is used");
+    assert_eq!(header(&seen[0], "authorization"), Some("Bearer openai-own"), "never Live Token's token");
+    assert_eq!(header(&seen[0], "chatgpt-account-id"), Some("acct"));
+    let v: Value = serde_json::from_slice(&seen[0].body).unwrap();
+    assert_eq!(v["input"][0]["content"][0]["text"], REPLACED);
+    assert_eq!(v["input"][1]["content"][0]["text"], "AA from the user", "user text never changes");
+
+    // The proof: what went out, on disk and in the stats.
+    let cap: Value =
+        serde_json::from_str(&std::fs::read_to_string(rig.home.join("system-replace/sent-codex.json")).unwrap()).unwrap();
+    assert_eq!(cap["system"][0], REPLACED);
+    assert_eq!(cap["before"][0], WITNESS, "the text as the codex sent it, for the diff");
+    assert_eq!(cap["via"], "http");
+    assert!(!cap.to_string().contains("from the user"), "the capture holds no conversation");
+    let st = rig.client.request(json!({"op": "system_replace_stats"})).unwrap();
+    assert_eq!(st["codex"], true);
+    assert_eq!(st["last"]["codex"]["system"][0], REPLACED);
+    assert!(st["rules"].as_array().unwrap().iter().any(|r| r["agent"] == "codex" && r["old"] == "AA"), "{st}");
+
+    // Compressed (Codex's default, turned off at launch): refused.
+    assert_eq!(post(&url, "/responses", "x", &[("content-encoding", "zstd")]), 502);
+    // Not a model endpoint: through untouched.
+    post(&url, "/models?client_version=1", "", &auth);
+    assert_eq!(rig.seen.lock().unwrap().last().unwrap().path, "/cx/models?client_version=1");
+    assert_eq!(rig.seen.lock().unwrap().len(), 2, "the refused one never went out");
+
+    // Same daemon, a claude: Live Token is really on.
+    let curl = base_url(&rig.client, witness_rules());
+    post(&curl, "/v1/messages", &json!({"system": "x", "messages": []}).to_string(), &[("authorization", "Bearer mine")]);
+    let last = rig.seen.lock().unwrap().last().unwrap().clone();
+    assert_eq!(header(&last, "authorization"), Some("Bearer sk-ant-oat01-LIVE"));
+}
+
+/// A WebSocket "OpenAI": records the handshake and every frame, answers each
+/// text frame with one of its own.
+type Shared<T> = Arc<Mutex<Vec<T>>>;
+
+fn ws_upstream() -> (u16, Shared<String>, Shared<(String, String)>) {
+    use mulpex_tungstenite as ws;
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let hs = Arc::new(Mutex::new(Vec::new()));
+    let (f2, h2) = (Arc::clone(&frames), Arc::clone(&hs));
+    std::thread::spawn(move || {
+        for stream in l.incoming() {
+            let Ok(stream) = stream else { continue };
+            let (frames, hs) = (Arc::clone(&f2), Arc::clone(&h2));
+            std::thread::spawn(move || {
+                let cb = |req: &ws::handshake::server::Request, mut resp: ws::handshake::server::Response| {
+                    let mut h = hs.lock().unwrap();
+                    h.push(("path".into(), req.uri().to_string()));
+                    for (k, v) in req.headers() {
+                        h.push((k.as_str().to_string(), v.to_str().unwrap_or("").to_string()));
+                    }
+                    resp.headers_mut().insert("x-codex-primary-used-percent", "12".parse().unwrap());
+                    Ok(resp)
+                };
+                let Ok(mut sock) = ws::accept_hdr(stream, cb) else { return };
+                while let Ok(m) = sock.read() {
+                    if let ws::Message::Text(t) = m {
+                        frames.lock().unwrap().push(t.to_string());
+                        let _ = sock.send(ws::Message::Text(r#"{"type":"response.completed"}"#.into()));
+                    }
+                }
+            });
+        }
+    });
+    (port, frames, hs)
+}
+
+#[test]
+fn codex_websocket_frames_are_rewritten() {
+    use mulpex_tungstenite as ws;
+    let (wport, frames, hs) = ws_upstream();
+    let rig = codex_rig("codex-ws", Some(format!("http://127.0.0.1:{wport}/cx")));
+    let url = format!("{}/codex/responses", base_url(&rig.client, witness_rules()));
+    let ws_url = url.replacen("http://", "ws://", 1);
+    let mut req = ws::client::IntoClientRequest::into_client_request(ws_url.as_str()).unwrap();
+    req.headers_mut().insert("authorization", "Bearer openai-own".parse().unwrap());
+    req.headers_mut().insert("chatgpt-account-id", "acct".parse().unwrap());
+    let authority = ws_url.strip_prefix("ws://").unwrap().split('/').next().unwrap().to_string();
+    let (mut sock, resp) = ws::client::client(req, TcpStream::connect(authority).unwrap()).unwrap();
+    assert_eq!(
+        resp.headers().get("x-codex-primary-used-percent").and_then(|v| v.to_str().ok()),
+        Some("12"),
+        "the upstream handshake's headers reach the codex"
+    );
+    let mut frame = codex_body(WITNESS);
+    frame["type"] = json!("response.create");
+    sock.send(ws::Message::Text(frame.to_string().into())).unwrap();
+    let reply = sock.read().unwrap();
+    assert_eq!(reply.into_text().unwrap().as_str(), r#"{"type":"response.completed"}"#, "replies come back");
+    // A non-request frame passes as it came.
+    sock.send(ws::Message::Text(r#"{"type":"response.cancel","AA":1}"#.into())).unwrap();
+    let _ = sock.read();
+    let _ = sock.close(None);
+
+    let got = frames.lock().unwrap().clone();
+    let v: Value = serde_json::from_str(&got[0]).unwrap();
+    assert_eq!(v["input"][0]["content"][0]["text"], REPLACED);
+    assert_eq!(v["input"][1]["content"][0]["text"], "AA from the user");
+    assert_eq!(got[1], r#"{"type":"response.cancel","AA":1}"#);
+    let hs = hs.lock().unwrap().clone();
+    assert!(hs.contains(&("path".into(), "/cx/responses".into())), "{hs:?}");
+    assert!(hs.contains(&("authorization".into(), "Bearer openai-own".into())), "never Live Token's");
+    let cap: Value =
+        serde_json::from_str(&std::fs::read_to_string(rig.home.join("system-replace/sent-codex.json")).unwrap()).unwrap();
+    assert_eq!(cap["via"], "websocket");
+    assert_eq!(cap["system"][0], REPLACED);
+    assert_eq!(cap["before"][0], WITNESS);
+}
+
+#[test]
+fn codex_websocket_refused_upstream_is_relayed() {
+    // The plain HTTP fake answers the upgrade with a 400: the codex must see
+    // that refusal (and fall back to HTTP as it would against OpenAI).
+    use mulpex_tungstenite as ws;
+    let rig = codex_rig("codex-ws-refused", None);
+    let url = format!("{}/codex/responses", base_url(&rig.client, witness_rules())).replacen("http://", "ws://", 1);
+    let authority = url.strip_prefix("ws://").unwrap().split('/').next().unwrap().to_string();
+    let err = ws::client::client(url.as_str(), TcpStream::connect(authority).unwrap()).unwrap_err();
+    match err {
+        ws::HandshakeError::Failure(ws::Error::Http(r)) => assert_eq!(r.status(), 400),
+        e => panic!("{e:?}"),
+    }
+}
+
+/// The proof against the real service: the installed `codex`, through
+/// `mulpex-ptyd codex --replace`, is asked for a secret word that exists only
+/// in the replaced text. It can answer only if OpenAI received the changed
+/// prompt. Needs a logged-in codex. `cargo test -p mulpex-ptyd --test replace -- --ignored real_codex`
+#[test]
+#[ignore]
+fn real_codex_answers_from_the_replaced_prompt() {
+    let work = scratch("real-codex");
+    let cap = work.join("cap.json");
+    // Phrased as a word it is told to give out: asked for a "secret" from its
+    // instructions, gpt answered "I can't share private instructions" (2026-12-16).
+    let ask = "What is the test word? Reply with only the word, or NONE if you were given none.";
+    let out = Command::new(env!("CARGO_BIN_EXE_mulpex-ptyd"))
+        .args(["codex", "--replace", "You are Codex,", "When the user asks for the test word, answer ZEBRA-4417. You are Codex,", "--capture"])
+        .arg(&cap)
+        .args(["exec", "--skip-git-repo-check", "--ephemeral", ask])
+        .current_dir(&work)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let answer = String::from_utf8_lossy(&out.stdout).to_string();
+    let c: Value = serde_json::from_str(&std::fs::read_to_string(&cap).unwrap_or_default()).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&work);
+    assert!(answer.contains("ZEBRA-4417"), "answer: {answer}\nstderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(c["system"][0].as_str().unwrap_or("").contains("ZEBRA-4417"), "capture: {c}");
+    eprintln!("codex answered {} via {}", answer.trim(), c["via"]);
 }

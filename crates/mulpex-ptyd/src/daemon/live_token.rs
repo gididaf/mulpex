@@ -159,7 +159,7 @@ pub fn fingerprint(token: &str) -> String {
     d.iter().take(5).map(|b| format!("{b:02x}")).collect()
 }
 
-fn runtime() -> &'static tokio::runtime::Runtime {
+pub(super) fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -216,7 +216,7 @@ fn ensure_started() -> Result<(), String> {
     Ok(())
 }
 
-fn client() -> &'static reqwest::Client {
+pub(super) fn client() -> &'static reqwest::Client {
     static C: OnceLock<reqwest::Client> = OnceLock::new();
     C.get_or_init(|| {
         reqwest::Client::builder()
@@ -236,14 +236,16 @@ async fn serve(listener: tokio::net::TcpListener) {
             let io = hyper_util::rt::TokioIo::new(stream);
             let _ = hyper::server::conn::http1::Builder::new()
                 .serve_connection(io, hyper::service::service_fn(handle))
+                // A codex's model requests are a WebSocket (`codex_proxy.rs`).
+                .with_upgrades()
                 .await;
         });
     }
 }
 
-type Body = BoxBody<Bytes, std::io::Error>;
+pub(super) type Body = BoxBody<Bytes, std::io::Error>;
 
-fn plain(status: StatusCode, msg: &str) -> Response<Body> {
+pub(super) fn plain(status: StatusCode, msg: &str) -> Response<Body> {
     let mut r = Response::new(
         Full::new(Bytes::from(msg.to_string()))
             .map_err(|never| match never {})
@@ -433,6 +435,13 @@ async fn handle(req: Request<Incoming>) -> Result<Response<Body>, std::convert::
         },
         None => None,
     };
+    // A codex (`/codex`, docs/system-replace.md): OpenAI's API, its own auth.
+    // Never Live Token — that swaps the Authorization header for an Anthropic
+    // token, and nothing of a codex's may reach Anthropic or the other way.
+    if let Some(rest) = super::codex_proxy::split_codex(rest) {
+        let rest = rest.to_string();
+        return Ok(super::codex_proxy::handle(req, rest, rules).await);
+    }
     let (route, rest) = split_route(rest);
     let route = route.map(str::to_string);
     let url = format!("{}{}", upstream_base(), rest);
@@ -446,7 +455,7 @@ async fn handle(req: Request<Incoming>) -> Result<Response<Body>, std::convert::
             if parts.headers.contains_key(hyper::header::CONTENT_ENCODING) {
                 return Ok(plain(StatusCode::BAD_GATEWAY, "System Text Replacements: the model request is compressed; it was not sent"));
             }
-            match super::replace::rewrite(&body, rules) {
+            match super::replace::rewrite(&body, rules, super::replace::Dialect::Claude) {
                 Ok(super::replace::Outcome::Changed(b)) => {
                     body = Bytes::from(b);
                     // `send` drops content-length (hop-by-hop list); reqwest
@@ -497,7 +506,7 @@ async fn handle(req: Request<Incoming>) -> Result<Response<Body>, std::convert::
     })
 }
 
-async fn send(
+pub(super) async fn send(
     parts: &hyper::http::request::Parts,
     url: &str,
     body: &Bytes,
@@ -524,7 +533,7 @@ async fn send(
 
 /// Stream the upstream response back untouched (status, headers, body bytes —
 /// no decompression, so `content-encoding`/`content-length` stay true).
-fn relay(r: reqwest::Response) -> Response<Body> {
+pub(super) fn relay(r: reqwest::Response) -> Response<Body> {
     let status = r.status();
     let mut out = Response::builder().status(status);
     for (k, v) in r.headers().iter() {

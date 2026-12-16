@@ -6,6 +6,7 @@
 //! `shutdown` (a real ⌘Q) ends one. With no sessions and no app for
 //! `IDLE_EXIT`, the daemon exits by itself.
 
+pub mod codex_proxy;
 pub mod live_token;
 pub mod replace;
 pub mod session;
@@ -97,6 +98,8 @@ pub fn run(home: PathBuf) -> anyhow::Result<()> {
         }
     }
     std::fs::create_dir_all(proto::dir(&home))?;
+    // System Text Replacements: the last system text each agent sent (the proof).
+    replace::set_capture(replace::CaptureTo::Dir(home.join("system-replace")));
     let _ = std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700));
 
     // One daemon per Mulpex home. A second one exits quietly: an app that
@@ -380,7 +383,9 @@ fn handle(server: &Arc<Server>, gen: u64, req: Value) {
         // app reports as "quit Mulpex once") — not a PROTO bump.
         "system_replace" => match replace::register(&req["rules"]).and_then(|sid| {
             let (port, secret) = live_token::location()?;
-            Ok(json!({"set": sid, "port": port, "secret": secret}))
+            // `codex: true`: this daemon routes `/codex` (an older one would send a
+            // codex's request to Anthropic, so the app refuses without it).
+            Ok(json!({"set": sid, "port": port, "secret": secret, "codex": true}))
         }) {
             Ok(v) => ok(v),
             Err(e) => err(e),

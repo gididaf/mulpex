@@ -105,6 +105,13 @@ inbox is non-empty (codex only — a claude's listener announces its own).
   it out at most once per 30 s per request (`compactnote/<id>` mtime vs the `compactreq/<id>` mtime);
   a claude still gets it on every tool call.
 
+## System Text Replacements
+
+A codex row with rules ticked for Codex gets `-c openai_base_url=…/r/<set>/codex` and request
+compression off, and its model traffic (HTTP and the `/responses` WebSocket) goes through the
+daemon's proxy — never Live Token. Measured on 0.177.4, not 0.149.1; re-measure after a Codex
+update. → [system-replace.md](system-replace.md#codex-since-2026-12-16)
+
 ## Documented gaps
 No Read lock for codex (it reads through `Bash`, which the bash guard covers by path); no
 AskUserQuestion/plan dialogs — `needs` comes from the rules' `[waiting for you]` last line;

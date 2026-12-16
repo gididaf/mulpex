@@ -978,11 +978,14 @@ pub fn system_replace_set(
     crate::system_replace::set_settings(settings)
 }
 
-/// System Text Replacements…: per rule, how many requests the daemon's proxy
-/// has changed and when last — from real claudes, since the daemon started.
+/// System Text Replacements…: per rule and agent, how many requests the
+/// daemon's proxy has changed and when last, and the system text each agent
+/// last sent — from real claudes and codexes, since the daemon started.
+/// (The shape gained `codex` and `last` with codex support: a wire change, so
+/// a remote host updates before its dialog is read.)
 #[tauri::command]
 pub fn system_replace_stats() -> crate::system_replace::Stats {
-    crate::system_replace::stats()
+    crate::system_replace::Stats::read()
 }
 
 /// Local Coder ▸ Connect…: what this Mulpex is connected to (host-scoped: a

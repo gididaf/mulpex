@@ -14,6 +14,7 @@
 //! real quit. Anything changed here therefore reaches users late — keep it small.
 
 pub mod client;
+pub mod codex_cli;
 pub mod daemon;
 pub mod procs;
 pub mod proto;
