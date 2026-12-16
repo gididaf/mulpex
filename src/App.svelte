@@ -446,7 +446,7 @@
   /** ⌘⇧D: the Ask All Claudes popup is open (the round itself outlives it). */
   /** ⌘⇧D is open, for this host's claudes (0 = this Mulpex). */
   let askAllHost = $state<number | null>(null);
-  /** File ▸ Connect to Remote Mulpex…: the pairing dialog is open. */
+  /** Mulpex ▸ Connect to Remote Mulpex…: the pairing dialog is open. */
   let showConnect = $state(false);
   /** ⌘O on a remote host: the host whose folders the picker browses. */
   let pickerHost = $state<number | null>(null);

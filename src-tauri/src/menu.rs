@@ -53,12 +53,24 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     // Settings for `system_replace.rs` (off by default), same reasoning.
     let system_replace =
         MenuItemBuilder::with_id("system_replace", "System Text Replacements…").build(app)?;
+    // ⌘⇧O: the Remote Control dialog — turn it on/off and pair a phone
+    // (`remote.rs`). O for "outside". App-wide (every project), so it lives
+    // here with the other app settings, not in File.
+    let remote_control = MenuItemBuilder::with_id("remote_control", "Remote Control…")
+        .accelerator("Cmd+Shift+O")
+        .build(app)?;
+    // Remote Hosts (`remote/client.rs`): pair with another Mulpex from its
+    // ⌘⇧O link. App-wide too.
+    let connect_host = MenuItemBuilder::with_id("connect_host", "Connect to Remote Mulpex…").build(app)?;
     let app_menu = SubmenuBuilder::new(app, "Mulpex")
         .about(None)
         .item(&check_updates)
         .item(&full_disk_access)
         .item(&live_token)
         .item(&system_replace)
+        .separator()
+        .item(&remote_control)
+        .item(&connect_host)
         .separator()
         .services()
         .separator()
@@ -110,15 +122,9 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let close_session = MenuItemBuilder::with_id("close_session", "Close Session")
         .accelerator("Cmd+W")
         .build(app)?;
-    // ⌘⇧O: the Remote Control dialog — turn it on/off and pair a phone
-    // (`remote.rs`). O for "outside".
-    let remote_control = MenuItemBuilder::with_id("remote_control", "Remote Control…")
-        .accelerator("Cmd+Shift+O")
-        .build(app)?;
-    // Remote Hosts (`remote/client.rs`): pair with another Mulpex from its
-    // ⌘⇧O link, and walk the host switcher. ⌥ because ⌘⇧[ ⌘⇧] are projects and
-    // ⌘[ ⌘] instances; claimed in the webview too (App.svelte::onGlobalKey).
-    let connect_host = MenuItemBuilder::with_id("connect_host", "Connect to Remote Mulpex…").build(app)?;
+    // Walk the Remote Hosts switcher (`remote/client.rs`). ⌥ because ⌘⇧[ ⌘⇧]
+    // are projects and ⌘[ ⌘] instances; claimed in the webview too
+    // (App.svelte::onGlobalKey).
     let next_host = MenuItemBuilder::with_id("next_host", "Next Host")
         .accelerator("Cmd+Alt+]")
         .build(app)?;
@@ -149,9 +155,6 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&new_local_coder)
         .item(&new_terminal)
         .item(&close_session)
-        .separator()
-        .item(&remote_control)
-        .item(&connect_host)
         .separator()
         .item(&next_host)
         .item(&prev_host)
