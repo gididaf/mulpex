@@ -1453,9 +1453,42 @@ fn precompact(ctx: &Ctx) -> anyhow::Result<()> {
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| "manual".into());
-    let _ = std::fs::write(compacting_flag(ctx), trigger);
-    let _ = std::fs::write(ctx.state_dir.join(ctx.id_str()), "working");
+    begin_compaction(ctx, &trigger);
     Ok(())
+}
+
+/// `precompact` past its stdin. The flag keeps two lines: the `trigger`, and
+/// whether the instance was **idle** when the compaction began.
+///
+/// The second line exists because `auto` does not mean "mid-turn". Claude Code
+/// also compacts an instance that is sitting at its prompt ("Compacted while
+/// idle, before the prompt cache expired"), and reports that as `auto` too.
+/// No turn follows it, so no `Stop` ever arrives to correct a `working` written
+/// at its end. Measured on StockEm claude#1, 2026-12-16: turn done 11:34
+/// (`waiting`, no `bg/` flag), idle compaction 12:29:13 → `working`, and still
+/// `working` half an hour later with nothing running.
+///
+/// A flag that is already there keeps its own answer: the status under a
+/// second `PreCompact` is the `working` the first one wrote.
+fn begin_compaction(ctx: &Ctx, trigger: &str) {
+    let status_file = ctx.state_dir.join(ctx.id_str());
+    let before = match compaction_started_idle(ctx) {
+        Some(was) => was,
+        None => read_field_or_line(&status_file).unwrap_or_default(),
+    };
+    let before = match before.as_str() {
+        "waiting" | "needs" => before.as_str(),
+        _ => "working",
+    };
+    let _ = std::fs::write(compacting_flag(ctx), format!("{trigger}\n{before}"));
+    let _ = std::fs::write(status_file, "working");
+}
+
+/// The status the running compaction interrupted (the flag's second line), if
+/// the flag has one.
+fn compaction_started_idle(ctx: &Ctx) -> Option<String> {
+    let flag = std::fs::read_to_string(compacting_flag(ctx)).ok()?;
+    flag.lines().nth(1).map(|l| l.trim().to_owned()).filter(|l| !l.is_empty())
 }
 
 /// A session began. Only `source == "compact"` is ours: it is the event that
@@ -1526,7 +1559,8 @@ fn mark_compact_resume(ctx: &Ctx, manual: bool) {
 
 /// The running compaction's `trigger` (`precompact` keeps it in the flag).
 fn compaction_trigger(ctx: &Ctx) -> Option<String> {
-    std::fs::read_to_string(compacting_flag(ctx)).ok().map(|t| t.trim().to_owned())
+    let flag = std::fs::read_to_string(compacting_flag(ctx)).ok()?;
+    Some(flag.lines().next().unwrap_or_default().trim().to_owned())
 }
 
 /// `SessionStart` also fires for `startup`, `resume` and `clear`; only the
@@ -1538,11 +1572,17 @@ fn is_compaction_end(source: &str) -> bool {
 /// What the instance is doing the moment a compaction finishes. A manual
 /// `/compact` leaves it idle at the prompt; an automatic one interrupted a turn
 /// that now resumes, and reporting a green "ready" dot in the middle of that
-/// turn would be the same lie in the other direction.
+/// turn would be the same lie in the other direction. An automatic one that
+/// began while the instance was idle interrupted nothing, and puts back the
+/// status it found (`begin_compaction`).
 fn compaction_end_status(ctx: &Ctx) -> &'static str {
-    match std::fs::read_to_string(compacting_flag(ctx)).as_deref().map(str::trim) {
-        Ok("auto") => "working",
-        _ => "waiting",
+    if compaction_trigger(ctx).as_deref() != Some("auto") {
+        return "waiting";
+    }
+    match compaction_started_idle(ctx).as_deref() {
+        Some("waiting") => "waiting",
+        Some("needs") => "needs",
+        _ => "working",
     }
 }
 
@@ -3992,6 +4032,46 @@ assuming it completed.</summary>\n</task-notification>";
     /// `SessionStart` fires for startup, resume and clear as well as compaction,
     /// and only the compaction one is ours: the others must not overwrite a
     /// status the restore path has already set.
+    /// Claude Code compacts an idle instance too, and calls it `auto`. Nothing
+    /// follows that compaction, so its end must put back the status it found.
+    #[test]
+    fn an_idle_auto_compaction_does_not_leave_the_row_working() {
+        let dir = std::env::temp_dir().join(format!("mulpex-idlecompact-{}", crate::persist::new_uuid()));
+        std::fs::create_dir_all(dir.join("compacting")).unwrap();
+        std::fs::create_dir_all(dir.join("bg")).unwrap();
+        let ctx = test_ctx(&dir, 1);
+        let status = dir.join("1");
+        for before in ["waiting", "needs"] {
+            std::fs::write(&status, before).unwrap();
+            begin_compaction(&ctx, "auto");
+            assert_eq!(std::fs::read_to_string(&status).unwrap(), "working");
+            assert_eq!(notify_status(&ctx), "working", "mid-compaction is work");
+            end_compaction(&ctx);
+            assert_eq!(std::fs::read_to_string(&status).unwrap(), before);
+            assert!(!compacting_flag(&ctx).exists());
+        }
+        // Mid-turn: the turn carries on, so it is still working afterwards.
+        std::fs::write(&status, "working").unwrap();
+        begin_compaction(&ctx, "auto");
+        end_compaction(&ctx);
+        assert_eq!(std::fs::read_to_string(&status).unwrap(), "working");
+        // A second PreCompact over a live flag reads the first one's `working`,
+        // which is not what the instance was doing.
+        std::fs::write(&status, "waiting").unwrap();
+        begin_compaction(&ctx, "auto");
+        begin_compaction(&ctx, "auto");
+        end_compaction(&ctx);
+        assert_eq!(std::fs::read_to_string(&status).unwrap(), "waiting");
+        // A manual one still ends idle, and still reads as manual.
+        std::fs::write(&status, "working").unwrap();
+        begin_compaction(&ctx, "manual");
+        assert_eq!(compaction_trigger(&ctx).as_deref(), Some("manual"));
+        end_compaction(&ctx);
+        assert_eq!(std::fs::read_to_string(&status).unwrap(), "waiting");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn only_a_compaction_session_start_touches_the_status() {
         let dir = std::env::temp_dir().join(format!("mulpex-sstart-{}", crate::persist::new_uuid()));

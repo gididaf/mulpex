@@ -16,6 +16,7 @@
 
 pub mod agent;
 pub mod codex;
+pub mod codex_replace;
 pub mod config;
 pub mod hook;
 pub mod listen;

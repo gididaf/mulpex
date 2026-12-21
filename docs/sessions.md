@@ -446,6 +446,13 @@ needed:
 - **The `trigger` decides what the end means.** A manual `/compact` leaves the instance idle at its
   prompt → `waiting`. An **automatic** compaction interrupted a turn that then carries on → `working`,
   because a green "ready" dot in the middle of that turn is the same lie inverted.
+- **`auto` does not mean mid-turn.** Claude Code also compacts an instance sitting at its prompt
+  (*"Compacted while idle, before the prompt cache expired"*) and calls that `auto` too. No turn
+  follows, so no `Stop` corrects a `working` written at its end: StockEm claude#1 (2026-12-16)
+  ended its turn 11:34, was compacted 12:29:13 and stayed yellow with nothing running. So
+  `PreCompact` also keeps the status it found on the flag's second line (`auto\nwaiting`), and an
+  automatic compaction that began on `waiting`/`needs` puts that back (`begin_compaction`,
+  `an_idle_auto_compaction_does_not_leave_the_row_working`).
 - **`PreCompact` fires even when the compaction is then REFUSED** — "Not enough messages to compact",
   measured — and no `SessionStart` follows. So the flag is also cleared by `userpromptsubmit` and
   `stop`: any hook that proves the instance is doing something else. Worst case is one stale status

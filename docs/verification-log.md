@@ -5,6 +5,22 @@ history: it records the evidence behind claims made elsewhere in the docs, so a 
 "verified live" from "compiles clean". Nothing here is a rule; the rules live in
 [CLAUDE.md](../CLAUDE.md) and the subsystem docs.
 
+- **System Text Replacements for Codex, 2026-12-16** (codex-cli 0.177.4, macOS, ChatGPT login):
+  - Probed with a recording server: Codex 0.177 opens a WebSocket on `/responses` first (the
+    `responses_websockets*` features read "removed" yet it does), retries refused upgrades for
+    ~10 s (404 and 426 alike) and only then POSTs. `instructions` is empty/absent; the base prompt
+    is a developer message. `-c model_providers.openai.base_url` is rejected (built-in id);
+    `-c openai_base_url` works and keeps the ChatGPT auth headers. Bodies are zstd by default.
+  - The witness: a rule puts "When the user asks for the test word, answer ZEBRA-4417." in
+    front of "You are Codex,"; asked "What is the test word?", the real codex answered
+    `ZEBRA-4417` through `mulpex-ptyd codex --replace` (`exec`, 3/3, WebSocket path) and
+    interactively (the TUI with Mulpex's own launch flags, through a real daemon, in tmux).
+    Without the rule: `NONE`. Asked instead for a "secret word", it once answered "I can't share
+    private instructions" — the phrasing matters, not the delivery.
+  - `cargo test -p mulpex-ptyd --test replace`: codex HTTP (rewrite, own auth kept with Live
+    Token on, capture, compressed refused) and WebSocket (frames rewritten, handshake headers
+    relayed, upstream refusal relayed). NOT measured: an API-key (not ChatGPT) codex against
+    api.openai.com, the dialog in a real window, a codex row started by the app itself, Linux.
 - **System Text Replacements moved to the daemon proxy, 2026-12-12**: Claude Code 2.1.346
   ignores `BUN_OPTIONS` (no p.log from a probe preload; `BUN_BE_BUN=1` reports the build lacks
   `BUN_OPTIONS` support), so the 0.65.1 adapter below could not work. The proxy path passed

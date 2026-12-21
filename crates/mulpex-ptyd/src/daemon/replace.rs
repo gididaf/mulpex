@@ -1,6 +1,15 @@
 //! System Text Replacements (docs/system-replace.md), done in the daemon's
-//! proxy (`live_token.rs`): a claude whose base URL carries `/r/<id>` gets rule
-//! set `<id>` applied to the `system` text of every model request it sends.
+//! proxy (`live_token.rs`, `codex_proxy.rs`): an agent whose base URL carries
+//! `/r/<id>` gets rule set `<id>` applied to the system text of every model
+//! request it sends.
+//!
+//! Two dialects:
+//! - **Claude** (Messages API): the `system` field — a string, or every
+//!   `type: text` block.
+//! - **Codex** (Responses API): `instructions`, plus every `role: developer`
+//!   (or `system`) message in `input`. Codex 0.177 sends `instructions` empty and
+//!   puts its whole base prompt in a developer message (measured 2026-12-16).
+//!   The same shape rides a WebSocket frame (`response.create`).
 //!
 //! It used to be a Bun `--preload` hook in front of the native CLI. Claude Code
 //! 2.1.346 is built without `BUN_OPTIONS` support ("this executable doesn't
@@ -9,21 +18,44 @@
 //! how the CLI is built.
 //!
 //! A rule set is registered by the app at spawn (`register`) and kept for the
-//! daemon's lifetime, so a claude keeps the rules it started with even after
+//! daemon's lifetime, so an agent keeps the rules it started with even after
 //! the app saves new ones or restarts. Sets are tiny; nothing is ever removed.
+//!
+//! **Capture** (the proof): for every model request that went through a rule
+//! set, the system text as it was actually forwarded is kept — the last one
+//! per agent, in memory (`stats`) and in a file (`set_capture`). Only the
+//! system parts; never the conversation.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
 pub type Rules = Vec<(String, String)>;
 
+/// Which API shape a request is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Dialect {
+    Claude,
+    Codex,
+}
+
+impl Dialect {
+    pub fn word(self) -> &'static str {
+        match self {
+            Dialect::Claude => "claude",
+            Dialect::Codex => "codex",
+        }
+    }
+}
+
 static SETS: LazyLock<Mutex<HashMap<String, Rules>>> = LazyLock::new(Default::default);
 
-/// Per rule (OLD, NEW): how many requests it changed, and when last (ms).
-static HITS: LazyLock<Mutex<HashMap<(String, String), (u64, u64)>>> = LazyLock::new(Default::default);
+/// (agent, OLD, NEW) → (requests it changed, when last in ms).
+type Hits = HashMap<(Dialect, String, String), (u64, u64)>;
+static HITS: LazyLock<Mutex<Hits>> = LazyLock::new(Default::default);
 
 /// The id of a rule set: a hash of its content, so the same rules always map
 /// to the same id (and the same base URL).
@@ -84,8 +116,14 @@ pub fn model_endpoint(path: &str) -> bool {
         || path.ends_with(":streamRawPredict")
 }
 
-/// Apply `rules` in order to one string; returns the indexes of rules that
-/// changed something.
+/// A Codex request that carries a prompt: the Responses API, and its remote
+/// compaction (which sends the same instructions).
+pub fn codex_endpoint(path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or(path);
+    path.ends_with("/responses") || path.ends_with("/responses/compact")
+}
+
+/// Apply `rules` in order to one string, marking the rules that changed it.
 fn apply(text: &mut String, rules: &Rules, hit: &mut [bool]) {
     for (i, (old, new)) in rules.iter().enumerate() {
         if text.contains(old.as_str()) {
@@ -95,59 +133,246 @@ fn apply(text: &mut String, rules: &Rules, hit: &mut [bool]) {
     }
 }
 
+/// Every system string of a request, mutable, in order.
+fn system_texts_mut(v: &mut Value, d: Dialect) -> Vec<&mut String> {
+    let mut out = Vec::new();
+    match d {
+        Dialect::Claude => match v.get_mut("system") {
+            Some(Value::String(s)) => out.push(s),
+            Some(Value::Array(blocks)) => {
+                for b in blocks.iter_mut() {
+                    if b.get("type").and_then(Value::as_str) == Some("text") {
+                        if let Some(Value::String(t)) = b.get_mut("text") {
+                            out.push(t);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        },
+        Dialect::Codex => {
+            let Some(obj) = v.as_object_mut() else { return out };
+            // `instructions` first, then `input` — split borrows of one map.
+            let mut instructions = None;
+            let mut input = None;
+            for (k, val) in obj.iter_mut() {
+                match k.as_str() {
+                    "instructions" => instructions = Some(val),
+                    "input" => input = Some(val),
+                    _ => {}
+                }
+            }
+            if let Some(Value::String(s)) = instructions {
+                out.push(s);
+            }
+            if let Some(Value::Array(items)) = input {
+                for it in items.iter_mut() {
+                    let role = it.get("role").and_then(Value::as_str);
+                    let is_msg = it.get("type").and_then(Value::as_str).is_none_or(|t| t == "message");
+                    if !is_msg || !matches!(role, Some("developer" | "system")) {
+                        continue;
+                    }
+                    match it.get_mut("content") {
+                        Some(Value::String(s)) => out.push(s),
+                        Some(Value::Array(parts)) => {
+                            for p in parts.iter_mut() {
+                                if matches!(p.get("type").and_then(Value::as_str), Some("input_text" | "text")) {
+                                    if let Some(Value::String(t)) = p.get_mut("text") {
+                                        out.push(t);
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// What to do with a request body.
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    /// Send it as it came (no `system`, or nothing matched).
+    /// Send it as it came (no system text, or nothing matched).
     Unchanged,
     /// Send this instead.
     Changed(Vec<u8>),
 }
 
-/// Rewrite the `system` field of a model request. A body that is not JSON is
-/// refused (`Err`) rather than sent unchanged: the user asked for this text
-/// not to go out as written, and we cannot tell whether it would.
-pub fn rewrite(body: &[u8], rules: &Rules) -> Result<Outcome, String> {
-    let mut v: Value = serde_json::from_slice(body)
-        .map_err(|_| "System Text Replacements: could not read the model request; it was not sent".to_string())?;
+/// Rewrite the system text of a model request in place; the indexes of the
+/// rules that changed something.
+fn rewrite_value(v: &mut Value, rules: &Rules, d: Dialect) -> Vec<bool> {
     let mut hit = vec![false; rules.len()];
-    match v.get_mut("system") {
-        Some(Value::String(s)) => apply(s, rules, &mut hit),
-        Some(Value::Array(blocks)) => {
-            for b in blocks.iter_mut() {
-                if b.get("type").and_then(Value::as_str) == Some("text") {
-                    if let Some(Value::String(t)) = b.get_mut("text") {
-                        apply(t, rules, &mut hit);
-                    }
-                }
-            }
-        }
-        _ => return Ok(Outcome::Unchanged),
+    for t in system_texts_mut(v, d) {
+        apply(t, rules, &mut hit);
     }
+    hit
+}
+
+fn count_hits(rules: &Rules, hit: &[bool], d: Dialect) {
     if !hit.iter().any(|h| *h) {
-        return Ok(Outcome::Unchanged);
+        return;
     }
-    let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let at = now_ms();
     let mut hits = HITS.lock().unwrap();
-    for (i, r) in rules.iter().enumerate() {
+    for (i, (old, new)) in rules.iter().enumerate() {
         if hit[i] {
-            let e = hits.entry(r.clone()).or_default();
+            let e = hits.entry((d, old.clone(), new.clone())).or_default();
             e.0 += 1;
             e.1 = at;
         }
     }
-    serde_json::to_vec(&v).map(Outcome::Changed).map_err(|e| e.to_string())
+}
+
+/// Rewrite the system text of a model request. A body that is not JSON is
+/// refused (`Err`) rather than sent unchanged: the user asked for this text
+/// not to go out as written, and we cannot tell whether it would.
+///
+/// Whatever is sent (changed or not) is captured as the agent's last request.
+pub fn rewrite(body: &[u8], rules: &Rules, d: Dialect) -> Result<Outcome, String> {
+    let mut v: Value = serde_json::from_slice(body)
+        .map_err(|_| "System Text Replacements: could not read the model request; it was not sent".to_string())?;
+    let before = system_parts(&mut v, d);
+    let hit = rewrite_value(&mut v, rules, d);
+    let changed = hit.iter().any(|h| *h);
+    count_hits(rules, &hit, d);
+    let out = if changed {
+        let b = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
+        Outcome::Changed(b)
+    } else {
+        Outcome::Unchanged
+    };
+    // Captured from what will be sent: `v` IS the forwarded body (re-serialized
+    // when changed, identical to `body` when not).
+    capture(d, before, &mut v, rules, &hit);
+    Ok(out)
+}
+
+/// A client→server WebSocket text frame from a codex. A `response.create`
+/// carries the same fields as an HTTP body — at the top level, or (older
+/// shapes) under `response`. Anything else passes untouched. `None` = send the
+/// frame as it came.
+pub fn rewrite_ws_frame(text: &str, rules: &Rules) -> Result<Option<String>, String> {
+    let mut v: Value = serde_json::from_str(text)
+        .map_err(|_| "System Text Replacements: could not read a model request frame; it was not sent".to_string())?;
+    if v.get("type").and_then(Value::as_str) != Some("response.create") {
+        return Ok(None);
+    }
+    let mut before = system_parts(&mut v, Dialect::Codex);
+    if let Some(inner) = v.get_mut("response") {
+        before.extend(system_parts(inner, Dialect::Codex));
+    }
+    let mut hit = rewrite_value(&mut v, rules, Dialect::Codex);
+    if let Some(inner) = v.get_mut("response") {
+        for (i, h) in rewrite_value(inner, rules, Dialect::Codex).into_iter().enumerate() {
+            hit[i] |= h;
+        }
+    }
+    count_hits(rules, &hit, Dialect::Codex);
+    let changed = hit.iter().any(|h| *h);
+    let out = if changed { Some(serde_json::to_string(&v).map_err(|e| e.to_string())?) } else { None };
+    // The frame's system texts, top level then nested.
+    let mut parts = system_parts(&mut v, Dialect::Codex);
+    if let Some(inner) = v.get_mut("response") {
+        parts.extend(system_parts(inner, Dialect::Codex));
+    }
+    // A follow-up frame on a v2 socket carries only the new input (no
+    // developer messages): don't let it overwrite the capture with nothing.
+    if !parts.is_empty() {
+        store_capture(Dialect::Codex, before, parts, rules, &hit, "websocket");
+    }
+    Ok(out)
+}
+
+/// The non-empty system texts (Codex sends `instructions: ""` beside its
+/// developer messages).
+fn system_parts(v: &mut Value, d: Dialect) -> Vec<String> {
+    system_texts_mut(v, d).into_iter().filter(|s| !s.is_empty()).map(|s| s.clone()).collect()
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+// ---- capture ----
+
+/// Where captures go. The daemon writes `<home>/system-replace/sent-<agent>.json`;
+/// the standalone `mulpex-ptyd codex` writes the one file `--capture` names
+/// (or nowhere).
+#[derive(Debug, Clone)]
+pub enum CaptureTo {
+    Dir(PathBuf),
+    File(PathBuf),
+}
+
+static CAPTURE_TO: OnceLock<CaptureTo> = OnceLock::new();
+static LAST: LazyLock<Mutex<HashMap<Dialect, Value>>> = LazyLock::new(Default::default);
+
+pub fn set_capture(to: CaptureTo) {
+    let _ = CAPTURE_TO.set(to);
+}
+
+fn capture(d: Dialect, before: Vec<String>, v: &mut Value, rules: &Rules, hit: &[bool]) {
+    let parts = system_parts(v, d);
+    if parts.is_empty() {
+        return;
+    }
+    store_capture(d, before, parts, rules, hit, "http");
+}
+
+/// `before` is the system text as the agent sent it, `parts` as it went on to
+/// the server — the dialog diffs the two. The same blocks in the same order
+/// (a rule changes text, never the blocks); a block a rule emptied is dropped
+/// from `parts`, so the dialog joins each side as one text and diffs that.
+fn store_capture(d: Dialect, before: Vec<String>, parts: Vec<String>, rules: &Rules, hit: &[bool], via: &str) {
+    let changed: Vec<Value> = rules
+        .iter()
+        .zip(hit)
+        .filter(|(_, h)| **h)
+        .map(|((old, new), _)| json!({"old": old, "new": new}))
+        .collect();
+    let rec = json!({
+        "agent": d.word(),
+        "at": now_ms(),
+        "via": via,
+        "changed_by": changed,
+        "before": before,
+        "system": parts,
+    });
+    let path = match CAPTURE_TO.get() {
+        Some(CaptureTo::Dir(dir)) => Some(dir.join(format!("sent-{}.json", d.word()))),
+        Some(CaptureTo::File(f)) => Some(f.clone()),
+        None => None,
+    };
+    if let Some(path) = path {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Write-then-rename, so a reader never sees half a file.
+        let tmp = path.with_extension("json.tmp");
+        if let Ok(text) = serde_json::to_string_pretty(&rec) {
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+    LAST.lock().unwrap().insert(d, rec);
 }
 
 /// The `system_replace_stats` op: every rule that has changed a request since
-/// the daemon started.
+/// the daemon started (per agent), and the last system text each agent sent
+/// through a rule set. `codex: true` says this daemon understands codex sets.
 pub fn stats() -> Value {
     let hits = HITS.lock().unwrap();
     let rules: Vec<Value> = hits
         .iter()
-        .map(|((old, new), (count, at))| json!({"old": old, "new": new, "changed": count, "at": at}))
+        .map(|((d, old, new), (count, at))| json!({"agent": d.word(), "old": old, "new": new, "changed": count, "at": at}))
         .collect();
-    json!({ "rules": rules })
+    let last: serde_json::Map<String, Value> =
+        LAST.lock().unwrap().iter().map(|(d, v)| (d.word().to_string(), v.clone())).collect();
+    json!({ "rules": rules, "last": last, "codex": true })
 }
 
 #[cfg(test)]
@@ -178,7 +403,7 @@ mod tests {
             ],
             "messages": [{"role": "user", "content": "AA"}],
         });
-        let out = rewrite(body.to_string().as_bytes(), &rules).unwrap();
+        let out = rewrite(body.to_string().as_bytes(), &rules, Dialect::Claude).unwrap();
         let Outcome::Changed(bytes) = out else { panic!() };
         let v: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["system"][1]["text"], "COMPAT_WITNESS: 猫🙂 猫🙂 aa  $&");
@@ -190,19 +415,78 @@ mod tests {
     #[test]
     fn a_string_system_changes_too() {
         let body = json!({"system": "You are X. Hello", "messages": []}).to_string();
-        assert_eq!(system_of(rewrite(body.as_bytes(), &r(&[("You are X. ", "")])).unwrap()), "Hello");
+        assert_eq!(system_of(rewrite(body.as_bytes(), &r(&[("You are X. ", "")]), Dialect::Claude).unwrap()), "Hello");
     }
 
     #[test]
     fn no_match_and_no_system_are_sent_as_is() {
         let rules = r(&[("ABSENT", "x")]);
-        assert_eq!(rewrite(br#"{"system":"hi","messages":[]}"#, &rules).unwrap(), Outcome::Unchanged);
-        assert_eq!(rewrite(br#"{"messages":[]}"#, &rules).unwrap(), Outcome::Unchanged);
+        assert_eq!(rewrite(br#"{"system":"hi","messages":[]}"#, &rules, Dialect::Claude).unwrap(), Outcome::Unchanged);
+        assert_eq!(rewrite(br#"{"messages":[]}"#, &rules, Dialect::Claude).unwrap(), Outcome::Unchanged);
     }
 
     #[test]
     fn unreadable_body_is_refused() {
-        assert!(rewrite(b"\x1f\x8b gzip", &r(&[("a", "b")])).is_err());
+        assert!(rewrite(b"\x1f\x8b gzip", &r(&[("a", "b")]), Dialect::Claude).is_err());
+        assert!(rewrite(b"\x28\xb5\x2f\xfd zstd", &r(&[("a", "b")]), Dialect::Codex).is_err());
+    }
+
+    /// The shape Codex 0.177.4 sends (measured 2026-12-16): empty
+    /// `instructions`, the base prompt as a developer message, the tool list
+    /// as a developer `additional_tools` item, context and the prompt as user
+    /// messages.
+    fn codex_body() -> Value {
+        json!({
+            "model": "gpt",
+            "instructions": "INSTR AA",
+            "input": [
+                {"type": "additional_tools", "role": "developer", "tools": [{"name": "exec", "description": "AA"}]},
+                {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "You are Codex AA"}]},
+                {"type": "message", "role": "developer", "content": "plain AA"},
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "user AA"}]},
+                {"type": "function_call_output", "output": "AA"},
+            ],
+        })
+    }
+
+    #[test]
+    fn codex_instructions_and_developer_messages_change_nothing_else() {
+        let out = rewrite(codex_body().to_string().as_bytes(), &r(&[("AA", "ZZ")]), Dialect::Codex).unwrap();
+        let Outcome::Changed(b) = out else { panic!() };
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["instructions"], "INSTR ZZ");
+        assert_eq!(v["input"][1]["content"][0]["text"], "You are Codex ZZ");
+        assert_eq!(v["input"][2]["content"], "plain ZZ");
+        assert_eq!(v["input"][0]["tools"][0]["description"], "AA", "tool specs are not system text");
+        assert_eq!(v["input"][3]["content"][0]["text"], "user AA", "user messages never change");
+        assert_eq!(v["input"][4]["output"], "AA");
+    }
+
+    #[test]
+    fn the_claude_dialect_ignores_codex_fields_and_vice_versa() {
+        let rules = r(&[("AA", "ZZ")]);
+        assert_eq!(rewrite(codex_body().to_string().as_bytes(), &rules, Dialect::Claude).unwrap(), Outcome::Unchanged);
+        let claude = json!({"system": "AA", "messages": []}).to_string();
+        assert_eq!(rewrite(claude.as_bytes(), &rules, Dialect::Codex).unwrap(), Outcome::Unchanged);
+    }
+
+    #[test]
+    fn websocket_frames() {
+        let rules = r(&[("AA", "ZZ")]);
+        let mut f = codex_body();
+        f["type"] = json!("response.create");
+        let out = rewrite_ws_frame(&f.to_string(), &rules).unwrap().expect("changed");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["input"][1]["content"][0]["text"], "You are Codex ZZ");
+        assert_eq!(v["input"][3]["content"][0]["text"], "user AA");
+        // Nested under `response`.
+        let nested = json!({"type": "response.create", "response": codex_body()});
+        let v: Value = serde_json::from_str(&rewrite_ws_frame(&nested.to_string(), &rules).unwrap().unwrap()).unwrap();
+        assert_eq!(v["response"]["instructions"], "INSTR ZZ");
+        // Other frames and non-matches pass as they came.
+        assert_eq!(rewrite_ws_frame(r#"{"type":"response.cancel"}"#, &rules).unwrap(), None);
+        assert_eq!(rewrite_ws_frame(r#"{"type":"response.create","input":[]}"#, &rules).unwrap(), None);
+        assert!(rewrite_ws_frame("not json", &rules).is_err());
     }
 
     #[test]
@@ -224,5 +508,8 @@ mod tests {
         assert!(model_endpoint("/v1/messages/count_tokens?beta=true"));
         assert!(!model_endpoint("/api/oauth/profile"));
         assert!(!model_endpoint("/v1/models"));
+        assert!(codex_endpoint("/responses"));
+        assert!(codex_endpoint("/responses/compact"));
+        assert!(!codex_endpoint("/models?client_version=0.177.4"));
     }
 }

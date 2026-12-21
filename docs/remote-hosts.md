@@ -1,4 +1,4 @@
-# Remote Hosts (File ▸ Connect to Remote Mulpex…)
+# Remote Hosts (Mulpex ▸ Connect to Remote Mulpex…)
 
 One Mulpex driving another. The user's case is a Mac driving a Linux VM, which is otherwise only
 reachable over RDP (laggy, and copy/paste breaks). The VM's projects show up on the Mac as tabs
@@ -329,7 +329,7 @@ already on the new release's wire is not touched.
   `e.code`, because Option changes the bracket's character. On Linux it is `A-Bracket*` in
   `linuxKeys.ts`, whose `chordId` now includes Alt.
 - **⌘P** lists every host's projects as "◆ vm ▸ name".
-- **Pairing:** "Copy link" on the host's ⌘⇧O dialog, then File ▸ Connect to Remote Mulpex… on
+- **Pairing:** "Copy link" on the host's ⌘⇧O dialog, then Mulpex ▸ Connect to Remote Mulpex… on
   the Mac. Macs appear in the host's device list with 💻, and its top-bar chip counts phones and
   computers separately.
 

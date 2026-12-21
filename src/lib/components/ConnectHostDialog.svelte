@@ -1,5 +1,5 @@
 <script lang="ts">
-  // File ▸ Connect to Remote Mulpex…: pair this Mulpex with another one, from
+  // Mulpex ▸ Connect to Remote Mulpex…: pair this Mulpex with another one, from
   // the link its ⌘⇧O dialog copies. The other Mulpex's projects then show up
   // behind its button in the host switcher (`remoteHosts.ts`).
   import { pairHost } from "../remoteHosts";

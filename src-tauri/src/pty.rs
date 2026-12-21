@@ -1347,7 +1347,15 @@ fn codex_command(
     let project = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let user_config =
         std::fs::read_to_string(crate::agent_transcript::codex_home().join("config.toml")).ok();
+    // Mulpex ▸ System Text Replacements…: the rules ticked for Codex go through
+    // the daemon's proxy (`system_replace::codex_args`). Asked before anything
+    // starts; a refusal (old daemon, a custom API) is the row's message.
+    let env: Vec<(String, String)> = cmd.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let replace = crate::system_replace::codex_args(user_config.as_deref(), &env).map_err(anyhow::Error::msg)?;
     for a in mulpex_core::codex::launch_args(helper_path, state_dir, &project, id, user_config.as_deref()) {
+        cmd.arg(a);
+    }
+    for a in replace.unwrap_or_default() {
         cmd.arg(a);
     }
     if resume && !session_id.is_empty() {

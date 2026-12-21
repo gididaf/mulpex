@@ -589,6 +589,10 @@ export interface SystemReplaceRule {
   old: string;
   new: string;
   enabled: boolean;
+  /** Applies to claudes (missing from an older host's file: yes). */
+  claude: boolean;
+  /** Applies to codexes (missing: no). */
+  codex: boolean;
 }
 export interface SystemReplaceSettings {
   enabled: boolean;
@@ -596,6 +600,8 @@ export interface SystemReplaceSettings {
 }
 /** One rule's use by the daemon's proxy since it started (real claudes). */
 export interface SystemReplaceRuleStat {
+  /** "claude" | "codex" */
+  agent: string;
   old: string;
   new: string;
   changed: number;
@@ -605,7 +611,23 @@ export interface SystemReplaceRuleStat {
 export interface SystemReplaceStats {
   /** false = the running daemon is older than this feature: quit Mulpex once. */
   supported: boolean;
+  /** false = the daemon cannot serve codexes yet: quit Mulpex once. */
+  codex?: boolean;
   rules: SystemReplaceRuleStat[];
+  /** Per agent ("claude", "codex"): the system text of its last model request
+   *  through its rules, as it went out. */
+  last?: Record<string, SystemReplaceLastSent>;
+}
+export interface SystemReplaceLastSent {
+  /** ms since the epoch */
+  at: number;
+  /** "http" | "websocket" */
+  via: string;
+  changed_by: { old: string; new: string }[];
+  /** Every system text block, as it went out. */
+  system: string[];
+  /** The same, as the agent sent it (empty from an older daemon). */
+  before: string[];
 }
 export const systemReplaceGet = (host: number) => call<SystemReplaceSettings>("system_replace_get", {}, host);
 export const systemReplaceSet = (host: number, settings: SystemReplaceSettings) =>
