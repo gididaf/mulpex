@@ -2198,6 +2198,7 @@ mod tests {
             outdated: false,
             worked: false,
             closing_at: None,
+            closing_by: None,
         };
         let sessions = vec![
             mk(1, SessionKind::Claude, None),

@@ -491,8 +491,10 @@ pub struct Core {
     /// Claudes that closed THEMSELVES (`hub_close` "self") and whose turn has
     /// ended: the row stays for `SELF_CLOSE_GRACE` so the user can read the last
     /// reply, with a countdown and a Keep open button (`cancel_self_close`).
-    /// Value: when to close, and the same moment as epoch ms for the frontend.
-    self_closing: HashMap<usize, (Instant, u64)>,
+    /// Value: when to close, the same moment as epoch ms for the frontend, and
+    /// who asked — `None` when it closed itself, else the instance whose
+    /// `hub_close` found it busy and scheduled the close (`CloseMark::by`).
+    self_closing: HashMap<usize, (Instant, u64, Option<usize>)>,
     /// Remote terminals that have been given something and owe an answer.
     ///
     /// The idle backstop is meaningless without this. A remote claude sitting at
@@ -930,7 +932,12 @@ impl Core {
                     board_urgent: board.urgent,
                     outdated: s.outdated(),
                     worked: self.worked.contains(&s.id),
-                    closing_at: self.self_closing.get(&s.id).map(|&(_, ms)| ms),
+                    closing_at: self.self_closing.get(&s.id).map(|&(_, ms, _)| ms),
+                    closing_by: self
+                        .self_closing
+                        .get(&s.id)
+                        .and_then(|&(_, _, by)| by)
+                        .map(|by| mulpex_core::addr(&self.state_dir, by)),
                 }
             })
             .collect()
@@ -1163,6 +1170,7 @@ impl Core {
             outdated: false,
             worked: false,
             closing_at: None,
+            closing_by: None,
         })
     }
 
@@ -1220,6 +1228,7 @@ impl Core {
             outdated: false,
             worked: false,
             closing_at: None,
+            closing_by: None,
         })
     }
 
@@ -1525,6 +1534,7 @@ impl Core {
             // still mid-turn.
             "close_instance" => {
                 let force = v.get("force").and_then(|x| x.as_bool()).unwrap_or(false);
+                let from = v.get("from").and_then(|x| x.as_u64()).map(|n| n as usize);
                 let ids: Vec<usize> = v
                     .get("ids")
                     .and_then(|x| x.as_array())
@@ -1537,6 +1547,7 @@ impl Core {
                     );
                 }
                 let mut closed: Vec<usize> = Vec::new();
+                let mut scheduled: Vec<usize> = Vec::new();
                 let mut refused: Vec<serde_json::Value> = Vec::new();
                 for id in ids {
                     // Resolved to a plain bool before any mutation, so the
@@ -1567,8 +1578,37 @@ impl Core {
                         Some(false) => match mulpex_core::close_busy_reason(&self.state_dir, id)
                             .filter(|_| !force)
                         {
-                            Some(reason) => {
-                                refused.push(serde_json::json!({ "id": id, "reason": reason }))
+                            // Busy: not killed, and not refused either — its close
+                            // is scheduled for the end of its turn, through the
+                            // same mark a claude closing itself writes; `hook::stop`
+                            // turns it `ready` and `process_self_closes` counts it
+                            // down. An existing mark (it is already closing
+                            // itself, or someone scheduled it) is kept as is.
+                            Some(_) => {
+                                let have = mulpex_core::read_close_mark(&self.state_dir, id).is_some()
+                                    || self.self_closing.contains_key(&id);
+                                let written = have
+                                    || mulpex_core::write_close_mark(
+                                        &self.state_dir,
+                                        id,
+                                        mulpex_core::CloseMark { ready: false, by: from.or(Some(0)) },
+                                    )
+                                    .is_ok();
+                                let who = mulpex_core::addr(&self.state_dir, id);
+                                if written {
+                                    scheduled.push(id);
+                                    // Also in `refused`, for a helper older than
+                                    // `scheduled`: it then still reports the truth.
+                                    refused.push(serde_json::json!({ "id": id, "reason": format!(
+                                        "{who} is mid-turn, so it was not closed now — Mulpex closes it \
+                                         by itself when its current turn ends. Nothing more to do."
+                                    ) }));
+                                } else {
+                                    refused.push(serde_json::json!({ "id": id, "reason": format!(
+                                        "{who} is mid-turn, and its close could not be scheduled. Try \
+                                         again once it is idle, or pass force: true."
+                                    ) }));
+                                }
                             }
                             None => {
                                 self.close(id);
@@ -1579,7 +1619,7 @@ impl Core {
                 }
                 let changed = !closed.is_empty();
                 (
-                    serde_json::json!({ "ok": true, "closed": closed, "refused": refused }),
+                    serde_json::json!({ "ok": true, "closed": closed, "scheduled": scheduled, "refused": refused }),
                     changed,
                 )
             }
@@ -1704,7 +1744,7 @@ impl Core {
         let mut closed = false;
         let now = Instant::now();
         let due: Vec<usize> =
-            self.self_closing.iter().filter(|(_, &(at, _))| at <= now).map(|(&id, _)| id).collect();
+            self.self_closing.iter().filter(|(_, &(at, _, _))| at <= now).map(|(&id, _)| id).collect();
         for id in due {
             self.self_closing.remove(&id);
             let open = self.sessions.iter().any(|s| s.id == id);
@@ -1729,24 +1769,38 @@ impl Core {
                 let _ = std::fs::remove_file(&path);
                 continue;
             }
-            if !std::fs::read_to_string(&path).is_ok_and(|w| w.trim() == "ready") {
+            let Some(mark) = std::fs::read_to_string(&path).ok().and_then(|t| mulpex_core::CloseMark::parse(&t))
+            else {
+                continue;
+            };
+            // A close another instance scheduled whose turn has already ended
+            // without the hook turning it `ready`: the turn ended in the moment
+            // between `close_instance`'s busy check and its write, or the row
+            // runs a helper older than scheduled closes. Idle at its prompt with
+            // nothing starting is what `ready` would have said. Only `waiting`:
+            // a `needs` row is asking the user, and closes after the answer.
+            let idle_now = mark.by.is_some()
+                && std::fs::read_to_string(self.state_dir.join(id.to_string()))
+                    .is_ok_and(|w| w.trim() == "waiting")
+                && mulpex_core::close_busy_reason(&self.state_dir, id).is_none();
+            if !mark.ready && !idle_now {
                 continue;
             }
             let _ = std::fs::remove_file(&path);
             if self.saving.contains(&id) {
                 continue;
             }
-            self.start_self_close_countdown(id);
+            self.start_self_close_countdown(id, mark.by);
         }
         closed
     }
 
-    fn start_self_close_countdown(&mut self, id: usize) {
+    fn start_self_close_countdown(&mut self, id: usize, by: Option<usize>) {
         let ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| (d + SELF_CLOSE_GRACE).as_millis() as u64)
             .unwrap_or(0);
-        self.self_closing.insert(id, (Instant::now() + SELF_CLOSE_GRACE, ms));
+        self.self_closing.insert(id, (Instant::now() + SELF_CLOSE_GRACE, ms, by));
     }
 
     /// Keep open: the user stopped a self-close countdown. The claude stays as
@@ -1992,6 +2046,18 @@ impl Core {
             let Some(id) = id else { continue };
             if self.muted.remove(&id) {
                 changed = true;
+            }
+            // The user talking to a row another instance scheduled to close
+            // means they want it: the close is cancelled, at either stage —
+            // still waiting for the turn to end, or already counting down. (The
+            // hook already drops any `pending` mark on a user prompt; this
+            // also covers the countdown, and a helper that predates it.) A
+            // claude that closed ITSELF keeps its countdown — Keep open stops it.
+            if mulpex_core::read_close_mark(&self.state_dir, id).is_some_and(|m| m.by.is_some()) {
+                let _ = std::fs::remove_file(mulpex_core::closeself_path(&self.state_dir, id));
+            }
+            if self.self_closing.get(&id).is_some_and(|&(_, _, by)| by.is_some()) {
+                self.self_closing.remove(&id);
             }
         }
         if changed {
@@ -7230,6 +7296,12 @@ mod tests {
         assert_eq!(r["ok"], true, "a partly-refused batch is still a served request");
         assert_eq!(r["closed"], serde_json::json!([idle]));
         assert!(reason(&r, busy).contains("mid-turn"));
+        assert_eq!(r["scheduled"], serde_json::json!([busy]), "a busy claude's close is scheduled");
+        assert_eq!(
+            mulpex_core::read_close_mark(&core.state_dir, busy),
+            Some(mulpex_core::CloseMark { ready: false, by: Some(1) }),
+            "scheduled through the self-close mark, naming the closer"
+        );
         assert!(
             reason(&r, term).contains("hub_terminal_close"),
             "a terminal must be refused with the tool that DOES close it"
@@ -7301,6 +7373,77 @@ mod tests {
         assert!(core.process_self_closes());
         assert!(core.closing.contains(&me) && !core.closing.contains(&other), "only the caller goes");
         assert!(info(&core).closing_at.is_none(), "the countdown is gone once closed");
+
+        core.teardown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `hub_close` on a BUSY claude, the app's half: the close waits for the
+    /// turn to end (the hook's `ready`, or the row seen idle if the hook never
+    /// said so), counts down naming the closer, and the user talking to the row
+    /// cancels it at either stage — while a claude closing ITSELF is not
+    /// cancelled by that.
+    #[test]
+    fn a_scheduled_close_waits_for_the_turn_and_yields_to_the_user() {
+        let (_env, root, mut core) = scratch_core("sched-close-test");
+        let a = core.spawn_instance().unwrap().id;
+        let b = core.spawn_instance().unwrap().id;
+        let c = core.spawn_instance().unwrap().id;
+        let sd = core.state_dir.clone();
+        let status = |id: usize, w: &str| std::fs::write(sd.join(id.to_string()), w).unwrap();
+        let mark = |id: usize, ready: bool, by: Option<usize>| {
+            mulpex_core::write_close_mark(&sd, id, mulpex_core::CloseMark { ready, by }).unwrap()
+        };
+        let typed = |id: usize| {
+            let p = sd.join(mulpex_core::USERPROMPT_DIR);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join(id.to_string()), "").unwrap();
+        };
+        let info = |core: &Core, id: usize| core.session_infos().into_iter().find(|s| s.id == id).unwrap();
+
+        // Mid-turn: nothing happens.
+        status(a, "working");
+        mark(a, false, Some(b));
+        core.process_self_closes();
+        assert!(info(&core, a).closing_at.is_none());
+        // Asking the user: still waits.
+        status(a, "needs");
+        core.process_self_closes();
+        assert!(info(&core, a).closing_at.is_none(), "a row asking the user is not closed");
+        // Its turn ended without the hook flipping the mark (an old helper, or
+        // the race): idle is enough for a scheduled close.
+        status(a, "waiting");
+        core.process_self_closes();
+        assert!(info(&core, a).closing_at.is_some());
+        assert_eq!(info(&core, a).closing_by, Some(format!("claude#{b}")));
+        // ...but a claude closing ITSELF still waits for the hook's word.
+        status(c, "waiting");
+        mark(c, false, None);
+        core.process_self_closes();
+        assert!(info(&core, c).closing_at.is_none());
+        assert!(info(&core, c).closing_by.is_none());
+
+        // The user types during the countdown: cancelled.
+        typed(a);
+        core.process_user_prompts();
+        assert!(info(&core, a).closing_at.is_none(), "typing cancels a countdown someone else started");
+        // The user types while it is still pending: the mark goes.
+        mark(a, false, Some(b));
+        status(a, "working");
+        typed(a);
+        core.process_user_prompts();
+        assert!(mulpex_core::read_close_mark(&sd, a).is_none(), "typing cancels a pending close");
+        // A self-close is not cancelled by typing.
+        typed(c);
+        core.process_user_prompts();
+        assert!(mulpex_core::read_close_mark(&sd, c).is_some());
+
+        // The hook's `ready` (kept closer) closes after the grace.
+        mark(a, true, Some(b));
+        core.process_self_closes();
+        std::thread::sleep(SELF_CLOSE_GRACE + Duration::from_millis(200));
+        assert!(core.process_self_closes());
+        assert!(core.closing.contains(&a) && !core.closing.contains(&b));
 
         core.teardown();
         let _ = std::fs::remove_dir_all(&root);

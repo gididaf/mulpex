@@ -39,9 +39,12 @@
     ),
   );
   // A claude that closed itself: shown for a few seconds first (state.rs SELF_CLOSE_GRACE).
-  const closingAt = $derived(
-    $activeId != null ? ($activeProject?.sessions.find((s) => s.id === $activeId)?.closing_at ?? null) : null,
+  const closingRow = $derived(
+    $activeId != null ? $activeProject?.sessions.find((s) => s.id === $activeId) : undefined,
   );
+  const closingAt = $derived(closingRow?.closing_at ?? null);
+  // Another instance closed it (hub_close found it busy and waited): say who.
+  const closingBy = $derived(closingRow?.closing_by ?? null);
   const activeEmpty = $derived(($activeProject?.sessions.length ?? 0) === 0);
   // Remote Hosts: who sizes the panes in front, and whether their host is up.
   const hostSt = $derived($activeHost ? $hosts.get($activeHost) : undefined);
@@ -107,7 +110,7 @@
       {@const h = $activeProject.handle}
       {@const id = $activeId}
       <div class="banner closing" role="status">
-        This claude closed itself — closing in <Countdown at={closingAt} />…
+        {#if closingBy}{closingBy} closed this claude{:else}This claude closed itself{/if} — closing in <Countdown at={closingAt} />…
         <button onclick={() => cancelSelfClose(h, id)}>Keep open</button>
       </div>
     {/if}

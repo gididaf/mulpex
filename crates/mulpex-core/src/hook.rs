@@ -592,7 +592,7 @@ fn stop(ctx: &Ctx) -> anyhow::Result<()> {
     // An instance that asked to close itself is not held back to read mail: the
     // close bounces unread mail to its senders, which is the user's chosen rule.
     let closing_self = self_close_pending(ctx);
-    if unread > 0 && !already_continued && !closing_self {
+    if unread > 0 && !already_continued && closing_self.is_none() {
         let reason = format!(
             "You have {unread} unread hub message(s) from other Mulpex instances. Call \
              mcp__mulpex__hub_inbox to read them before finishing — a peer may be \
@@ -631,17 +631,19 @@ fn stop(ctx: &Ctx) -> anyhow::Result<()> {
     // app to close. Not while it waits on a question to the user (`needs`) —
     // that turn ends later, after the answer. Background work does not hold it
     // open: the instance asked to go, and the close takes those tasks with it.
-    if closing_self && status != "needs" {
-        let _ = std::fs::write(crate::closeself_path(&ctx.state_dir, ctx.instance), "ready");
+    // The same goes for a close another instance scheduled (`hub_close` on this
+    // row while it was busy): the mark carries the closer's number, kept as is.
+    if let Some(mark) = closing_self.filter(|_| status != "needs") {
+        let _ = crate::write_close_mark(&ctx.state_dir, ctx.instance, crate::CloseMark { ready: true, ..mark });
     }
     Ok(())
 }
 
 /// `closeself/<id>` says `pending`: this instance called `hub_close` on itself
-/// during the turn now ending. → `crate::CLOSESELF_DIR`
-fn self_close_pending(ctx: &Ctx) -> bool {
-    std::fs::read_to_string(crate::closeself_path(&ctx.state_dir, ctx.instance))
-        .is_ok_and(|w| w.trim() == "pending")
+/// during the turn now ending, or another instance asked to close it while it
+/// was busy. → `crate::CLOSESELF_DIR`
+fn self_close_pending(ctx: &Ctx) -> Option<crate::CloseMark> {
+    crate::read_close_mark(&ctx.state_dir, ctx.instance).filter(|m| !m.ready)
 }
 
 /// `PreToolUse[AskUserQuestion]`: the instance stopped to ask the user
@@ -2000,8 +2002,10 @@ fn userpromptsubmit(ctx: &Ctx) -> anyhow::Result<()> {
                     let _ = std::fs::write(crate::user_prompt_path(&ctx.state_dir, ctx.instance), "");
                     // The user talking to an instance that asked to close itself
                     // (and has not been closed yet — e.g. they interrupted that
-                    // turn, so no `Stop` fired) wants it alive. Peer mail does
-                    // not cancel it; only this branch knows the turn is theirs.
+                    // turn, so no `Stop` fired), or that another instance
+                    // scheduled to close (`hub_close` found it busy), wants it
+                    // alive. Peer mail does not cancel it; only this branch
+                    // knows the turn is theirs.
                     let _ = std::fs::remove_file(crate::closeself_path(&ctx.state_dir, ctx.instance));
                 }
                 // The restart wake. Swallow it unless ⌘⇧R asked for it — see

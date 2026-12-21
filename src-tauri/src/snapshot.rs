@@ -137,6 +137,11 @@ pub struct SessionInfo {
     /// (epoch ms): the pane's countdown banner and the row's timer. `None`
     /// otherwise.
     pub closing_at: Option<u64>,
+    /// Who closed it, when that was ANOTHER instance (`hub_close` found it busy
+    /// and scheduled the close for its turn's end): its address, e.g.
+    /// `claude#2`. `None` when it closed itself or no close is pending.
+    #[serde(default)]
+    pub closing_by: Option<String>,
 }
 
 /// A locked file → holder, for the hub panel's Locks view.

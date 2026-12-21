@@ -278,6 +278,53 @@ pub fn closeself_path(state_dir: &std::path::Path, id: usize) -> std::path::Path
     state_dir.join(CLOSESELF_DIR).join(id.to_string())
 }
 
+/// A `closeself/<id>` mark, read. The file is one word — `pending` or `ready` —
+/// optionally followed by the number of the instance that asked for the close
+/// when it was ANOTHER instance (`pending 2`): `hub_close` on a busy claude
+/// schedules its close for the end of its turn through this same mark, and the
+/// app names the closer on the countdown and cancels the close if the user
+/// types to the row. No number = the claude closed itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloseMark {
+    pub ready: bool,
+    pub by: Option<usize>,
+}
+
+impl CloseMark {
+    pub fn parse(text: &str) -> Option<CloseMark> {
+        let mut words = text.split_whitespace();
+        let ready = match words.next()? {
+            "pending" => false,
+            "ready" => true,
+            _ => return None,
+        };
+        let by = words.next().and_then(|w| w.parse::<usize>().ok());
+        Some(CloseMark { ready, by })
+    }
+
+    pub fn render(&self) -> String {
+        let word = if self.ready { "ready" } else { "pending" };
+        match self.by {
+            Some(by) => format!("{word} {by}"),
+            None => word.to_string(),
+        }
+    }
+}
+
+/// `closeself/<id>`, read and parsed. `None` = no close is scheduled.
+pub fn read_close_mark(state_dir: &std::path::Path, id: usize) -> Option<CloseMark> {
+    CloseMark::parse(&std::fs::read_to_string(closeself_path(state_dir, id)).ok()?)
+}
+
+/// Write `closeself/<id>`.
+pub fn write_close_mark(state_dir: &std::path::Path, id: usize, mark: CloseMark) -> std::io::Result<()> {
+    let path = closeself_path(state_dir, id);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, mark.render())
+}
+
 /// `compacting/<id>` for one instance — the hook's own PreCompact→SessionStart
 /// flag (`hook::precompact`). The app reads it to tell a compaction that ran from
 /// one Claude Code refused.
@@ -462,6 +509,21 @@ pub fn uuid_from_transcript_path(path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// `closeself/<id>`: the words the helper wrote before scheduled closes
+    /// existed still read the same, and a closer number round-trips.
+    #[test]
+    fn close_mark_round_trips_and_reads_the_old_words() {
+        assert_eq!(CloseMark::parse("pending"), Some(CloseMark { ready: false, by: None }));
+        assert_eq!(CloseMark::parse("ready\n"), Some(CloseMark { ready: true, by: None }));
+        assert_eq!(CloseMark::parse("pending 7"), Some(CloseMark { ready: false, by: Some(7) }));
+        assert_eq!(CloseMark::parse("bogus"), None);
+        assert_eq!(CloseMark::parse(""), None);
+        for m in [CloseMark { ready: true, by: Some(3) }, CloseMark { ready: false, by: None }] {
+            assert_eq!(CloseMark::parse(&m.render()), Some(m));
+        }
+        assert_eq!(CloseMark { ready: false, by: None }.render(), "pending");
+    }
+
     use super::*;
 
     /// `Stop` writes `bg/<id>` after the status, so that reads as "turn over,

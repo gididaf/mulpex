@@ -488,7 +488,7 @@
           {/if}
           {#if !shell && s.closing_at != null}
             <!-- It closed itself; the row goes when this reaches 0 (Keep open is on the pane). -->
-            <span class="closing" title="Closing itself — open it to press Keep open">⏻ <Countdown at={s.closing_at} /></span>
+            <span class="closing" title={s.closing_by ? `Closed by ${s.closing_by} — open it to press Keep open` : "Closing itself — open it to press Keep open"}>⏻ <Countdown at={s.closing_at} /></span>
           {/if}
           {#if !shell && s.outdated && !s.failed}
             <!-- Started on an older build's hub rules/tools (spawnprint.rs).

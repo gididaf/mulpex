@@ -63,10 +63,11 @@ ticket/item). It returns the new instances' ids; each is told you spawned it and
 its result back to you when done. Max 8 per call — for more, call it again in batches, and prefer \
 spawning only as many as the work genuinely needs.\n\
 - mcp__mulpex__hub_close — close instances IN THIS PROJECT and remove their sidebar rows, the \
-inverse of hub_spawn. Clean up after fanning work out: once a worker has reported and gone idle, \
-close it rather than leaving a dead row for the user to tidy by hand. Pass to: \"40\", \
-\"claude#40\", or an array to close several. An instance that is mid-turn is REFUSED rather than \
-killed under its task — wait for it, or pass force: true if you mean to interrupt it. You may \
+inverse of hub_spawn. Clean up after fanning work out: once a worker has reported, close it \
+rather than leaving a dead row for the user to tidy by hand. Pass to: \"40\", \
+\"claude#40\", or an array to close several. An instance that is mid-turn is not killed: its \
+close is scheduled and happens by itself when its turn ends — nothing to poll or retry. Pass \
+force: true only if you mean to interrupt it now. You may \
 close YOURSELF (to: \"self\") when the user asked you to wrap up: your row closes when this turn \
 ends, so hub_send any report and finish your reply first. You cannot close a row in another project. \
 Terminals are not instances: hub_terminal_close closes those.\n\
@@ -608,7 +609,7 @@ mod tests {
         );
     }
 
-    const CLAUDE_RULES_FNV: &str = "cd36cd2d801adfa3";
+    const CLAUDE_RULES_FNV: &str = "dc8105ec6fcc2b76";
 
     #[test]
     fn codex_rules_drop_claude_only_tools_and_explain_the_ring() {

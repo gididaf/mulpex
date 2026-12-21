@@ -742,10 +742,39 @@ number or address; alone or in a list with others) only schedules it:
   the sidebar row a `⏻ N` timer (`SessionInfo.closing_at`, epoch ms; `Countdown.svelte` ticks only
   while shown). When it runs out the row closes through `Core::close` — the ⌘W path — skipping a
   row ⌘⌥S holds; marks for rows that are not open are dropped. `hub_close`'s description and
-  reply tell the claude about the countdown. Closing *another* instance stays instant.
+  reply tell the claude about the countdown. Closing *another* idle instance stays instant.
 - **A real user prompt cancels it** (`userpromptsubmit`, the branch that knows the turn is the
   user's): if they interrupted that turn (no `Stop`) and then talk to it, they want it alive. Peer
   mail does not cancel. A ⌘⇧R restart and `forget_*_files` clear the mark too.
+
+**Closing a BUSY instance is scheduled the same way** (since 2026-12-21; it was refused before).
+The worker pattern is "hub_send the report, then end the turn", so the report always reaches the
+orchestrator *before* the worker's turn ends: an orchestrator closing on receipt raced and was
+refused every time, got no event when the worker went idle later, and left the row for the user
+(reported by cloud#2). Now, without `force`, a busy row is neither killed nor refused:
+
+- **`close_instance` (app) writes `closeself/<id>` = `pending <from>`** — the same mark, plus the
+  closer's number (`mulpex_core::CloseMark`; a bare `pending`/`ready` is still a self-close). It
+  answers with the id in `scheduled` **and** in `refused` with a reason that says it will close
+  by itself — so a helper older than `scheduled` still tells its caller the truth; the new helper
+  filters those out and reports success ("its close is scheduled… nothing more to do"). An
+  existing mark (it is already closing itself, or someone scheduled it) is kept.
+- **`hook::stop` turns it `ready <from>`**, keeping the number; same rules as self-close (not on
+  `needs`, unread mail is not held).
+- **The app's fallback**: a `pending <from>` mark on a row that is `waiting` with nothing in
+  flight is promoted as if `ready` — it covers the turn that ended between the busy check and the
+  write, and a row whose helper predates scheduled closes. Never for a bare `pending` (a claude
+  closing itself is `working` until its own `Stop`, and `needs` must wait for the answer).
+- **The countdown names the closer** (`SessionInfo.closing_by`, e.g. `claude#2`): "claude#2 closed
+  this claude — closing in N…", Keep open as before.
+- **The user typing to the row cancels it at either stage** — the hook already drops any pending
+  mark on a user prompt, and `process_user_prompts` also drops a peer-started *countdown* (a
+  self-close countdown stays; Keep open stops that one).
+
+Pinned by `state::a_scheduled_close_waits_for_the_turn_and_yields_to_the_user`,
+`mcp::hub_close_reports_a_scheduled_close_as_success` and
+`close_mark_round_trips_and_reads_the_old_words`; the real helper's `hook stop` was run on
+`pending 2` → `ready 2`.
 
 No sidebar indicator for the pending state — the row just goes once the turn ends. Measured: a real
 `claude -p` (Haiku) calling `hub_close {to: "self"}` through the real helper left `closeself/3` =
@@ -773,7 +802,7 @@ Pinned by `mcp::hub_close_refuses_all_and_other_projects`,
 `a_spawn_still_in_flight_is_busy_even_though_it_looks_idle` (the `waiting`-vs-in-flight case that
 motivates the check order) and `state::close_instance_closes_idle_claudes_and_refuses_the_rest`,
 which drives the whole handshake against real sessions: one idle claude closes, a busy one is
-refused *and left alive*, a terminal is refused with the tool that does close it, an unknown id is
+scheduled *and left alive*, a terminal is refused with the tool that does close it, an unknown id is
 refused, and `force: true` then closes the busy one.
 
 **Not verified: the `mpx` (tmux) side.** It compiles and mirrors the desktop arm, and it shares

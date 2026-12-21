@@ -69,6 +69,8 @@ export interface SessionInfo {
   /** It closed itself (`hub_close` "self") and will be closed at this moment
    *  (epoch ms): the pane's countdown banner and the row's timer. */
   closing_at: number | null;
+  /** Who closed it when that was another instance (`claude#2`), else null. */
+  closing_by?: string | null;
 }
 export interface StatusEntry {
   id: number;

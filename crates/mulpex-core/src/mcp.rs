@@ -203,7 +203,7 @@ pub(crate) fn tool_defs() -> Value {
         },
         {
             "name": "hub_close",
-            "description": "Close Claude instances in this project and remove their sidebar rows — the inverse of hub_spawn. Use it to clean up after fanning work out: once a worker has reported its result and gone idle, close it rather than leaving a dead row behind for the user to tidy. Only instances in YOUR OWN project can be closed, never one in another project. You may close YOURSELF (to: \"self\" or your own number) when the user asked you to wrap up: nothing happens mid-turn — your row closes once this turn ends, after a 5-second on-screen countdown that lets the user read your last reply (they may press Keep open to cancel), so send any report (hub_send) and finish your reply first; it is not undone by later mail. An instance that is mid-turn is REFUSED rather than killed under its own task — wait for it to go idle, or pass force: true if you genuinely mean to interrupt it. Closing releases the instance's file locks, and any mail it never read is bounced back to whoever sent it. Terminals are not instances: close those with hub_terminal_close. The reply lists what was closed and, for anything refused, why.",
+            "description": "Close Claude instances in this project and remove their sidebar rows — the inverse of hub_spawn. Use it to clean up after fanning work out: once a worker has reported its result, close it rather than leaving a dead row behind for the user to tidy — right away, even while it is still finishing that turn. Only instances in YOUR OWN project can be closed, never one in another project. You may close YOURSELF (to: \"self\" or your own number) when the user asked you to wrap up: nothing happens mid-turn — your row closes once this turn ends, after a 5-second on-screen countdown that lets the user read your last reply (they may press Keep open to cancel), so send any report (hub_send) and finish your reply first; it is not undone by later mail. An instance that is mid-turn is not killed under its own task: its close is SCHEDULED, and Mulpex closes it by itself once its current turn ends (after the same 5-second countdown; if the user types to it first, the close is cancelled) — nothing to poll or retry. Pass force: true only if you genuinely mean to interrupt it now. Closing releases the instance's file locks, and any mail it never read is bounced back to whoever sent it. Terminals are not instances: close those with hub_terminal_close. The reply lists what was closed, what was scheduled, and, for anything refused, why.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -212,7 +212,7 @@ pub(crate) fn tool_defs() -> Value {
                     },
                     "force": {
                         "type": "boolean",
-                        "description": "Close even an instance that is mid-turn, killing whatever it is doing. Default false, which refuses a busy instance and tells you so.",
+                        "description": "Close even an instance that is mid-turn, killing whatever it is doing. Default false, which schedules a busy instance's close for when its current turn ends.",
                     },
                 },
                 "required": ["to"],
@@ -1473,16 +1473,27 @@ fn hub_close(ctx: &Ctx, args: &Value) -> Result<String, String> {
         .and_then(|x| x.as_array())
         .map(|a| a.iter().filter_map(|n| n.as_u64()).collect())
         .unwrap_or_default();
+    // Busy claudes the app did not close but will once their turn ends. The app
+    // also lists them in `refused` (with a reason that says so), so a helper
+    // older than this field still tells the caller the truth; filtered out here.
+    let scheduled: Vec<u64> = reply
+        .get("scheduled")
+        .and_then(|x| x.as_array())
+        .map(|a| a.iter().filter_map(|n| n.as_u64()).collect())
+        .unwrap_or_default();
     let refused: Vec<Value> = reply
         .get("refused")
         .and_then(|x| x.as_array())
         .cloned()
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| !r.get("id").and_then(|x| x.as_u64()).is_some_and(|id| scheduled.contains(&id)))
+        .collect();
 
     // Nothing closed is a failed call, not a partial success — the caller asked
-    // for rows to go away and none did. (Unless one of them was itself, which
-    // is now scheduled.)
-    if closed.is_empty() && !close_self {
+    // for rows to go away and none did. (Unless one of them was itself, or a
+    // busy row, both now scheduled.)
+    if closed.is_empty() && scheduled.is_empty() && !close_self {
         let why = refused
             .iter()
             .filter_map(|r| r.get("reason").and_then(|x| x.as_str()))
@@ -1495,29 +1506,49 @@ fn hub_close(ctx: &Ctx, args: &Value) -> Result<String, String> {
         });
     }
 
-    let note = if refused.is_empty() {
+    let mut note = if closed.is_empty() {
+        String::new()
+    } else if refused.is_empty() {
         "Closed. Their rows are gone, their file locks are released, and any mail they had not \
          read has been bounced back to whoever sent it."
             .to_string()
     } else {
         format!(
-            "Closed {} of {}. The rest are listed in `refused` with the reason for each — read \
-             it: an instance refused for being mid-turn is still working, so leave it be or \
-             close it later.",
+            "Closed {} of {}. The rest are listed in `refused` with the reason for each.",
             closed.len(),
-            closed.len() + refused.len()
+            closed.len() + scheduled.len() + refused.len()
         )
     };
+    if !scheduled.is_empty() {
+        let who = scheduled.iter().map(|&id| crate::addr(&ctx.state_dir, id as usize)).collect::<Vec<_>>().join(", ");
+        note = format!(
+            "{note} {who} {} mid-turn, so {} scheduled instead: Mulpex closes {} by itself once \
+             {} current turn ends, after a 5-second countdown (the user may keep it open). \
+             Nothing more to do — don't poll for it or call hub_close again.",
+            if scheduled.len() == 1 { "is" } else { "are" },
+            if scheduled.len() == 1 { "its close is" } else { "their closes are" },
+            if scheduled.len() == 1 { "it" } else { "them" },
+            if scheduled.len() == 1 { "its" } else { "their" },
+        )
+        .trim_start()
+        .to_string();
+        if closed.is_empty() && !refused.is_empty() {
+            note.push_str(" The rest are listed in `refused` with the reason for each.");
+        }
+    }
     if close_self {
         schedule_self()?;
     }
-    let note = if close_self { format!("{note} {SELF_NOTE}") } else { note };
+    let note = if close_self { format!("{note} {SELF_NOTE}").trim_start().to_string() } else { note };
     let mut out = json!({
         "ok": refused.is_empty(),
         "closed": closed,
         "refused": refused,
         "note": note,
     });
+    if !scheduled.is_empty() {
+        out["scheduled"] = json!(scheduled);
+    }
     if close_self {
         out["closing_self"] = json!(true);
     }
@@ -3511,6 +3542,51 @@ mod tests {
     /// The whole helper side of a self-close: it never asks the app (so no
     /// request file waits for a poll loop), it writes `closeself/<id>` =
     /// `pending`, and it answers at once.
+    /// A busy row the app SCHEDULED (`scheduled`, and also in `refused` for
+    /// older helpers) is reported as scheduled, not as a refusal, and alone it
+    /// is a success rather than "nothing was closed".
+    #[test]
+    fn hub_close_reports_a_scheduled_close_as_success() {
+        let dir = std::env::temp_dir().join(format!("mulpex-close-sched-{}", new_uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = test_ctx(&dir, 3);
+        let answer = |reply: Value| {
+            let req = dir.join("termreq");
+            std::thread::spawn(move || loop {
+                if let Some(e) = std::fs::read_dir(&req).ok().and_then(|mut r| {
+                    r.find(|e| e.as_ref().is_ok_and(|e| e.path().extension().is_some_and(|x| x == "json")))
+                }) {
+                    let p = e.unwrap().path();
+                    let _ = std::fs::remove_file(&p);
+                    std::fs::write(p.with_extension("done"), reply.to_string()).unwrap();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            })
+        };
+        let busy = json!({ "id": 8, "reason": "claude#8 is mid-turn, so it was not closed now" });
+        let t = answer(json!({ "ok": true, "closed": [], "scheduled": [8], "refused": [busy] }));
+        let out: Value = serde_json::from_str(&hub_close(&ctx, &json!({ "to": "8" })).unwrap()).unwrap();
+        t.join().unwrap();
+        assert_eq!(out["ok"], json!(true), "{out}");
+        assert_eq!(out["scheduled"], json!([8]));
+        assert_eq!(out["refused"], json!([]));
+        let note = out["note"].as_str().unwrap();
+        assert!(note.starts_with("claude#8 is mid-turn, so its close is scheduled"), "{note}");
+
+        // Mixed: one closed, one scheduled, one really refused.
+        let t = answer(json!({ "ok": true, "closed": [5], "scheduled": [8],
+            "refused": [busy, { "id": 9, "reason": "no claude#9 is open" }] }));
+        let out: Value =
+            serde_json::from_str(&hub_close(&ctx, &json!({ "to": ["5", "8", "9"] })).unwrap()).unwrap();
+        t.join().unwrap();
+        assert_eq!(out["ok"], json!(false));
+        assert_eq!(out["refused"].as_array().unwrap().len(), 1);
+        let note = out["note"].as_str().unwrap();
+        assert!(note.contains("Closed 1 of 3") && note.contains("claude#8 is mid-turn"), "{note}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn hub_close_self_schedules_without_asking_the_app() {
         let dir = std::env::temp_dir().join(format!("mulpex-close-self2-{}", new_uuid()));
