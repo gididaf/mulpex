@@ -24,6 +24,12 @@ updates constantly.
   terminals get it too, since the token file is what shells export. The row in use shows the
   5h / 7d limits from the proxy's last reply for **that** token (the daemon's `fp` must match the
   file's token, so stale bars never show after a switch).
+- **The bottom bar shows the account in use** after "N running": name, 5h / 7d bars, email and reset
+  times on hover, a click opens the dialog. It follows the machine in front (a remote host's tab
+  shows that host's), whichever row is focused, and is hidden unless the state is `ready` and the
+  proxy is listening. `src/lib/liveToken.ts` holds the status per machine, shared with the dialog
+  so a switch shows at once; it asks again every 60 s and on a host change. A failed ask keeps the
+  last account, and an answer asked for before a switch is dropped.
 - **Token Manager answers those two only for machines the user allowed** (`maySwitchAccounts`, a
   checkbox in its dashboard, off by default): a machine secret could otherwise reach every
   account's token. The dialog shows `not-allowed` / `suspended` / errors as Token Manager returns

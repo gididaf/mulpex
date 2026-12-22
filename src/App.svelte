@@ -2098,7 +2098,7 @@
         }}
       />
     </main>
-    <BottomBar />
+    <BottomBar onlivetoken={() => (liveTokenHost = get(activeHost))} />
   </div>
   {#if $showPalette}
     <CommandPalette

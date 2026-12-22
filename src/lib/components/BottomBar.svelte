@@ -1,6 +1,22 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { sessions, activeId, notice, unread } from "../stores";
   import { rowLabel } from "../agents";
+  import { activeLiveToken, limitBars, watchLiveToken } from "../liveToken";
+
+  let { onlivetoken }: { onlivetoken: () => void } = $props();
+
+  // The Claude account the machine in front is on (Live Token), while it's on.
+  onMount(watchLiveToken);
+  const bars = $derived(limitBars($activeLiveToken?.usage ?? null));
+  const tokenTitle = $derived.by(() => {
+    const a = $activeLiveToken?.account;
+    if (!a) return "";
+    const lines = [`Live Token: ${a.label || a.email || a.id}`];
+    if (a.email && a.email !== a.label) lines.push(a.email);
+    for (const b of bars) lines.push(`${b.key}: ${b.pct}% used${b.reset ? `, ${b.reset}` : ""}`);
+    return lines.join("\n");
+  });
 
   const active = $derived(
     $activeId == null ? null : ($sessions.find((x) => x.id === $activeId) ?? null),
@@ -58,6 +74,21 @@
   <span class="active">{activeLabel}</span>
   <span class="sep">·</span>
   <span class="count">{$sessions.length} running</span>
+  {#if $activeLiveToken}
+    {@const a = $activeLiveToken.account}
+    <span class="sep">·</span>
+    <button class="token" title={tokenTitle} onclick={onlivetoken}>
+      <span class="radio"></span>
+      <span class="name" dir="auto">{a.label || a.email || a.id}</span>
+      {#each bars as b (b.key)}
+        <span class="limit">
+          {b.key}
+          <span class="track"><span class="fill" class:hot={b.hot} style="width:{b.pct}%"></span></span>
+          {b.pct}%
+        </span>
+      {/each}
+    </button>
+  {/if}
   {#if $unread > 0}
     <span class="sep">·</span>
     <span class="pending">{$unread} unread</span>
@@ -98,6 +129,59 @@
   }
   .active {
     color: var(--accent);
+  }
+  /* Live Token's account: the popup's row, small. Never taller than the text
+     beside it, or the bar (and with it every terminal's height) would grow. */
+  .token {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .token .radio {
+    flex: none;
+    box-sizing: border-box;
+    width: 0.55rem;
+    height: 0.55rem;
+    border: 2px solid var(--accent);
+    border-radius: 50%;
+  }
+  .token .name {
+    max-width: 12rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text);
+  }
+  .token:hover .name {
+    color: var(--accent);
+  }
+  .limit {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .track {
+    width: 3rem;
+    height: 0.3rem;
+    border-radius: 3px;
+    background: var(--border);
+    overflow: hidden;
+  }
+  .fill {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
+  .fill.hot {
+    background: var(--dot-needs, #e5534b);
   }
   .pending {
     color: var(--label);

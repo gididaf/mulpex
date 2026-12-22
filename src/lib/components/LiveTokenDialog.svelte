@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { liveTokenGet, liveTokenSwitch, type LiveTokenStatus } from "../ipc";
+  import type { LiveTokenStatus } from "../ipc";
+  import { limitBars, refreshLiveToken, switchLiveToken } from "../liveToken";
 
   // Mulpex ▸ Live Token… (`live_token.rs`): which Claude account this machine
   // (`host`: 0 = this one, else a remote host) uses, from the user's Claude
@@ -24,7 +25,7 @@
 
   async function load() {
     try {
-      status = await liveTokenGet(host);
+      status = await refreshLiveToken(host);
       error = "";
     } catch (e) {
       error = String(e);
@@ -44,7 +45,7 @@
     busy = id;
     error = "";
     try {
-      status = await liveTokenSwitch(host, id);
+      status = await switchLiveToken(host, id);
     } catch (e) {
       error = String(e);
     }
@@ -58,14 +59,6 @@
     }
   }
 
-  const pct = (f: number | null) => (f == null ? null : Math.round(f * 100));
-  function resetIn(secs: number | null): string {
-    if (!secs) return "";
-    const m = Math.max(0, Math.round((secs * 1000 - Date.now()) / 60_000));
-    if (m < 60) return `resets in ${m}m`;
-    if (m < 48 * 60) return `resets in ${Math.round(m / 60)}h`;
-    return `resets in ${Math.round(m / 1440)}d`;
-  }
   function expires(ms: number | null): string {
     if (!ms) return "";
     const d = Math.round((ms - Date.now()) / 86_400_000);
@@ -120,14 +113,12 @@
             {#if busy === a.id}<span class="busy">switching…</span>{/if}
             {#if on && status.usage}
               <span class="bars">
-                {#each [["5h", status.usage.five_hour, status.usage.five_hour_reset], ["7d", status.usage.seven_day, status.usage.seven_day_reset]] as [k, f, r] (k)}
-                  {#if f != null}
-                    <span class="bar" title={resetIn(r as number | null)}>
-                      <span class="k">{k}</span>
-                      <span class="track"><span class="fill" style="width:{pct(f as number)}%" class:hot={(f as number) > 0.85}></span></span>
-                      <span class="v">{pct(f as number)}%</span>
-                    </span>
-                  {/if}
+                {#each limitBars(status.usage) as b (b.key)}
+                  <span class="bar" title={b.reset}>
+                    <span class="k">{b.key}</span>
+                    <span class="track"><span class="fill" style="width:{b.pct}%" class:hot={b.hot}></span></span>
+                    <span class="v">{b.pct}%</span>
+                  </span>
                 {/each}
               </span>
             {/if}

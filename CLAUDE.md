@@ -143,6 +143,7 @@ src/                  Svelte/Vite frontend
   lib/rightPanel.ts   the always-shown side panel: width/tab (Board + questions · Docs · Pins · Explain)
   lib/board.ts        Board mirror of the backend; edits, chunked images, drops
   lib/questions.ts    async questions per project; the Board tab's strip (`QuestionsStrip.svelte`)
+  lib/liveToken.ts    Live Token status per machine, for the bottom bar + the popup
   lib/docs.ts         ⌘⇧F Docs mirror of the backend
   lib/explain.ts      ⌘⇧E panel state; lib/markdown.ts sanitizes what the panel renders
   lib/components/*     ProjectTabBar, CommandPalette, TopBar, InstanceList, HubPanel,
