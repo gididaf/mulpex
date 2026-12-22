@@ -10,9 +10,12 @@
 
 import { get, writable } from "svelte/store";
 import { explainClose, explainFollowup, explainPromptLine, explainStart, type ExplainProgressEvent } from "./ipc";
+import { cleanQuote, composeQuestion, type ExplainQuote } from "./explainQuote";
 
 export interface ExplainTurn {
+  /** As typed; empty when only quotes were sent. */
   question: string;
+  quotes: ExplainQuote[];
   /** The answer so far (markdown). */
   text: string;
   state: "streaming" | "done" | "error";
@@ -41,6 +44,51 @@ export const explainKey = (handle: number, id: number) => `${handle}:${id}`;
 export const explainFocus = writable(false);
 export const focusExplain = () => explainFocus.set(true);
 
+/** Quotes waiting to go with each instance's next question, keyed like
+ *  `explains`. Clear keeps them, as it keeps the unsent draft. */
+export const explainQuotes = writable<Map<string, ExplainQuote[]>>(new Map());
+
+function setQuotes(key: string, list: ExplainQuote[]) {
+  explainQuotes.update((m) => {
+    const next = new Map(m);
+    if (list.length) next.set(key, list);
+    else next.delete(key);
+    return next;
+  });
+}
+
+/** ⌘⇧E on a selection: quote it in the instance's next question. */
+export function addQuote(handle: number, id: number, raw: string, from: ExplainQuote["from"]) {
+  const text = cleanQuote(raw);
+  if (!text) return;
+  const key = explainKey(handle, id);
+  setQuotes(key, [...(get(explainQuotes).get(key) ?? []), { uid: crypto.randomUUID(), text, from }]);
+}
+
+export function removeQuote(key: string, uid: string) {
+  setQuotes(key, (get(explainQuotes).get(key) ?? []).filter((q) => q.uid !== uid));
+}
+
+/** Take (and clear) the text selected in the Explain chat, a card's prompt
+ *  included; null when nothing there is selected. */
+export function takeChatSelection(): string | null {
+  const chat = document.querySelector("[data-explain-chat]");
+  if (!chat) return null;
+  const el = document.activeElement;
+  if (el instanceof HTMLTextAreaElement && chat.contains(el)) {
+    const text = el.value.slice(el.selectionStart, el.selectionEnd);
+    if (!text.trim()) return null;
+    el.setSelectionRange(el.selectionEnd, el.selectionEnd);
+    return text;
+  }
+  const sel = getSelection();
+  if (!sel || sel.isCollapsed || !chat.contains(sel.anchorNode) || !chat.contains(sel.focusNode)) return null;
+  const text = sel.toString();
+  if (!text.trim()) return null;
+  sel.removeAllRanges();
+  return text;
+}
+
 function set(key: string, e: Explain | null) {
   explains.update((m) => {
     const next = new Map(m);
@@ -59,22 +107,26 @@ function editLast(key: string, reqId: string, f: (t: ExplainTurn) => ExplainTurn
   set(key, { ...cur, turns });
 }
 
-const newTurn = (question: string): ExplainTurn => ({ question, text: "", state: "streaming", error: null });
+const newTurn = (question: string, quotes: ExplainQuote[]): ExplainTurn => ({ question, quotes, text: "", state: "streaming", error: null });
 
-/** Ask `question` in claude#id's chat. The thread's first answered question
+/** Ask `question` in claude#id's chat, with the quotes waiting there. The thread's first answered question
  *  made the fork; until one has, this forks the conversation again (keeping
- *  the failed turns on screen). Ignored while an answer is streaming. */
+ *  the failed turns on screen). Ignored while an answer is streaming, or with
+ *  neither a question nor a quote. */
 export async function askExplain(handle: number, id: number, question: string) {
   const key = explainKey(handle, id);
   const cur = get(explains).get(key);
   const q = question.trim();
-  if (!q || (cur && isStreaming(cur))) return;
+  const quotes = get(explainQuotes).get(key) ?? [];
+  if ((!q && !quotes.length) || (cur && isStreaming(cur))) return;
   const reqId = crypto.randomUUID();
   const forked = cur?.turns.some((t) => t.state === "done") ?? false;
-  set(key, { reqId, turns: [...(cur?.turns ?? []), newTurn(q)] });
+  set(key, { reqId, turns: [...(cur?.turns ?? []), newTurn(q, quotes)] });
+  setQuotes(key, []);
+  const full = composeQuestion(quotes, q);
   try {
-    if (forked) await explainFollowup(handle, id, reqId, q);
-    else await explainStart(handle, id, reqId, q);
+    if (forked) await explainFollowup(handle, id, reqId, full);
+    else await explainStart(handle, id, reqId, full);
   } catch (err) {
     editLast(key, reqId, (t) => ({ ...t, state: "error", error: String(err) }));
   }
@@ -102,6 +154,10 @@ export function dropExplains(handle: number, id?: number) {
   for (const k of get(explains).keys()) {
     const [h, i] = k.split(":").map(Number);
     if (h === handle && (id == null || i === id)) closeExplain(h, i);
+  }
+  for (const k of get(explainQuotes).keys()) {
+    const [h, i] = k.split(":").map(Number);
+    if (h === handle && (id == null || i === id)) setQuotes(k, []);
   }
 }
 

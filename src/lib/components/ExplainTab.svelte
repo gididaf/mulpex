@@ -1,10 +1,12 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { explains, explainKey, closeExplain, askExplain, isStreaming, explainFocus, splitAnswer, editTurn, sendToClaude } from "../explain";
+  import { explains, explainQuotes, removeQuote, explainKey, closeExplain, askExplain, isStreaming, explainFocus, splitAnswer, editTurn, sendToClaude } from "../explain";
+  import ExplainQuote from "./ExplainQuote.svelte";
   import { terminals } from "../terminals";
   import { renderMarkdown } from "../markdown";
   import { activeProjectHandle, activeId, sessions } from "../stores";
   import { addr } from "../agents";
+  import { IS_LINUX } from "../platform";
 
   // The side panel's Explain tab (⌘⇧E): a side chat about the active claude's
   // conversation, like /btw but answered in simple Hebrew. The first question
@@ -22,8 +24,17 @@
   /** Unsent drafts per instance, so switching instances doesn't mix them. */
   let drafts: Record<string, string> = $state({});
   const dkey = $derived(handle != null && id != null ? explainKey(handle, id) : "");
+  const quotes = $derived($explainQuotes.get(dkey) ?? []);
+  const canSend = $derived(!busy && (quotes.length > 0 || !!(drafts[dkey] ?? "").trim()));
   let bodyEl: HTMLDivElement | undefined = $state();
   let boxEl: HTMLTextAreaElement | undefined = $state();
+  let quotesEl: HTMLDivElement | undefined = $state();
+
+  // A new quote lands at the bottom of the waiting ones; keep it in view.
+  $effect(() => {
+    void quotes.length;
+    if (quotesEl) quotesEl.scrollTop = quotesEl.scrollHeight;
+  });
 
   // ⌘⇧E: focus the box. A click on the tab leaves focus where it was.
   $effect(() => {
@@ -45,7 +56,7 @@
 
   function ask() {
     const q = drafts[dkey] ?? "";
-    if (busy || !q.trim() || handle == null || id == null) return;
+    if (!canSend || handle == null || id == null) return;
     askExplain(handle, id, q);
     drafts[dkey] = "";
     pinned = true;
@@ -99,12 +110,15 @@
       <span class="who">{who}</span>
       {#if ex}<button class="clear" title="Discard this chat" onclick={clear}>Clear</button>{/if}
     </div>
-    <div class="body" dir="rtl" bind:this={bodyEl} {onscroll}>
+    <div class="body" dir="rtl" data-explain-chat bind:this={bodyEl} {onscroll}>
       {#if !ex}
-        <div class="empty">שאל כל שאלה על השיחה של {who}.<br />התשובה תהיה בעברית פשוטה.</div>
+        <div class="empty">שאל כל שאלה על השיחה של {who}.<br />התשובה תהיה בעברית פשוטה.<br /><br />אפשר לסמן טקסט וללחוץ <bdi dir="ltr">{IS_LINUX ? "Super+Shift+E" : "⌘⇧E"}</bdi> כדי לצטט אותו.</div>
       {:else}
         {#each ex.turns as t, i (i)}
-          <div class="q" dir="auto">{t.question}</div>
+          <div class="q">
+            {#each t.quotes as qt (qt.uid)}<ExplainQuote text={qt.text} />{/each}
+            {#if t.question}<div class="q-text" dir="auto">{t.question}</div>{/if}
+          </div>
           {@const sp = splitAnswer(t.text, t.state === "streaming")}
           <!-- Sanitized in renderMarkdown. -->
           {#if sp.body}<div class="text">{@html renderMarkdown(sp.body)}</div>{/if}
@@ -145,17 +159,24 @@
         {/each}
       {/if}
     </div>
-    <div class="ask">
+    {#if quotes.length}
+      <!-- A click here (expanding a quote, ✕) hands typing back to the box. -->
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="quotes" dir="rtl" bind:this={quotesEl} onclick={() => getSelection()?.isCollapsed !== false && boxEl?.focus()}>
+        {#each quotes as qt (qt.uid)}<ExplainQuote text={qt.text} onremove={() => removeQuote(dkey, qt.uid)} />{/each}
+      </div>
+    {/if}
+    <div class="ask" class:quoted={quotes.length > 0}>
       <textarea
-        dir="auto"
+        dir={drafts[dkey] ? "auto" : "rtl"}
         rows="2"
-        placeholder={ex ? "שאלה נוספת…" : "מה תרצה לדעת?"}
+        placeholder={quotes.length ? "שאלה על הציטוט, או Enter להסבר…" : ex ? "שאלה נוספת…" : "מה תרצה לדעת?"}
         bind:this={boxEl}
         value={drafts[dkey] ?? ""}
         oninput={(e) => (drafts[dkey] = e.currentTarget.value)}
         onkeydown={onDraftKey}
       ></textarea>
-      <button class="send" disabled={busy || !(drafts[dkey] ?? "").trim()} onclick={ask} title="Ask (Enter)">שאל</button>
+      <button class="send" disabled={!canSend} onclick={ask} title="Ask (Enter)">שאל</button>
     </div>
   </div>
 {:else}
@@ -273,8 +294,26 @@
     background: var(--bg);
     color: var(--accent);
     font-size: 0.88rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+  .q-text {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  .quotes {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    max-height: 35%;
+    overflow-y: auto;
+    padding: 0.55rem 0.7rem 0;
+    border-top: 1px solid var(--border);
+  }
+  .ask.quoted {
+    border-top: none;
   }
   .ask {
     display: flex;

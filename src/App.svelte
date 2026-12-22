@@ -117,7 +117,7 @@
   import { closePage, dropDocs, loadDocs } from "./lib/docs";
   import { dropQuestions, loadQuestions, showQuestion } from "./lib/questions";
   import { autoCompactTick, dropCompact, toggleCompact } from "./lib/compact";
-  import { applyExplainProgress, dropExplains, focusExplain, setPromptTyper } from "./lib/explain";
+  import { applyExplainProgress, addQuote, dropExplains, focusExplain, takeChatSelection, setPromptTyper } from "./lib/explain";
   import { initAttention } from "./lib/attention";
 
   import ProjectPicker from "./lib/components/ProjectPicker.svelte";
@@ -1287,12 +1287,21 @@
 
   /** ⌘⇧E: show the side panel's Explain tab — a chat about the focused
    *  claude's conversation in simple Hebrew (`lib/explain.ts`, `explain.rs`) —
-   *  with its question box focused. A shell has no conversation, so its tab
+   *  with its question box focused. Text selected in that chat or in the
+   *  claude's pane becomes a quote for the next question. A shell has no conversation, so its tab
    *  only says so. */
   function showExplain(handle: ProjectHandle, id: number | null) {
-    openPanel("explain");
+    // Read before the tab or the focus moves. The chat's selection wins; the
+    // pane's is taken either way, or an old one would be quoted by the next press.
     const s = id == null ? undefined : get(projects).get(handle)?.sessions.find((x) => x.id === id);
-    if (s && s.kind !== "shell") focusExplain();
+    if (id != null && s && s.kind !== "shell") {
+      const chat = takeChatSelection();
+      const pane = terminals.takeSelection(handle, id);
+      if (chat) addQuote(handle, id, chat, "answer");
+      else if (pane) addQuote(handle, id, pane, "terminal");
+      focusExplain();
+    }
+    openPanel("explain");
   }
 
   /** ⌘⇧P: add the focused claude's selection to its pins (`pins.ts`), shown in

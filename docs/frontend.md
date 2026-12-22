@@ -396,7 +396,7 @@ shows the focused instance's content, except the Board and Docs, which are the p
 before is ignored). ⌘⇧P with a selection pins and opens the Pins tab; with none it shows Pins.
 ⌘⇧F shows the project's Docs & Sheets; an open page there is a live iframe that must never be
 unmounted or moved ([docs-sheets.md](docs-sheets.md)).
-⌘⇧E shows the Explain chat with its question box focused ([explain.md](explain.md)).
+⌘⇧E shows the Explain chat with its question box focused, quoting any selected text ([explain.md](explain.md)).
 
 - **One switch for the whole app, not per instance.** The panel is a real column (the terminal
   narrows instead of being covered), and every PTY shares one geometry (docs/rendering.md) — a

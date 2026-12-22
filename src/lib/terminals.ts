@@ -31,7 +31,7 @@ import { agentOf, isAgent } from "./agents";
 import { projects } from "./stores";
 import { get } from "svelte/store";
 import type { PromptBox, PromptBoxReport } from "./promptbox";
-import { captureSelection } from "./pins";
+import { captureSelection, plainText } from "./pins";
 import { IS_LINUX, isSuper } from "./platform";
 import type { PinRun } from "./pins";
 
@@ -604,6 +604,12 @@ class TerminalManager {
     const lines = captureSelection(e.term, THEME);
     if (lines) e.term.clearSelection();
     return lines;
+  }
+
+  /** The selection as plain text, deselecting it (⌘⇧E's quote). */
+  takeSelection(handle: number, id: number): string | null {
+    const lines = this.pinSelection(handle, id);
+    return lines && plainText(lines);
   }
 
   hasSelection(handle: number, id: number): boolean {

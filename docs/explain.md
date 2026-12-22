@@ -28,7 +28,7 @@ thread.
 ## How it works
 
 ⌘⇧E → `App.svelte::showExplain` (shows the tab, focuses its box via `explainFocus`) → the user's
-first question → `lib/explain.ts::askExplain` → `explain_start` → `src-tauri/src/explain.rs`. Until a
+first question (plus any quotes) → `lib/explain.ts::askExplain` → `explain_start` → `src-tauri/src/explain.rs`. Until a
 turn has finished (`state: done`), the next question forks again rather than following up: the
 fork's uuid is only known once its child reports it.
 
@@ -77,6 +77,23 @@ instance (a question asked before any turn finished), instance exit, project clo
 (`discard_all`, in `lib.rs::teardown`). The fork slot carries the request id that created it, so a
 replaced request's late `init` line is deleted instead of recorded (`note_fork`). A crash can leave
 one stray fork. That is the known residue.
+
+## Quotes (2026-12-22)
+
+⌘⇧E with text selected quotes it in the next question, so the user can point at the part they mean.
+Unlike Explain Selection (above), the selection is optional and nothing is asked until they send.
+
+- **From the claude's pane or from the chat itself** (answers, sent questions, a card's prompt).
+  `App.svelte::showExplain` takes both selections before the tab or the focus moves. The chat's
+  wins; the pane's is cleared either way, or a stale one would be quoted by the next press.
+- **Quotes stack**, per instance (`explainQuotes`, memory only), each with a ✕, shown as 3 lines
+  that a click expands. Clear keeps them, like the draft. Sent quotes stay on the turn.
+- **Quotes alone can be sent**: that asks to explain them.
+- **Composed in the frontend** (`lib/explainQuote.ts`, tested) into the one `question` string, as
+  `<quote from="…">` blocks, so no command changed and remote hosts need no update.
+  `cleanQuote` takes off claude's 2-column margin.
+- **No `-webkit-line-clamp`**: in WebKit a clamped element's `scrollHeight` equals its
+  `clientHeight` (measured), so "is it cut off?" always said no. A `max-height` works.
 
 ## Send to claude (2026-12-03)
 
