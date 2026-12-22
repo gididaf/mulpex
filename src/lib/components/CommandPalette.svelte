@@ -152,8 +152,8 @@
 
     // Availability mirrors the menu's own logic in `handleMenu`: an action that
     // would resolve to a no-op simply isn't offered. Destructive ones are here
-    // without a confirmation step, matching ⌘W / ⌘⇧W exactly — the palette is a
-    // second door to the same command, not a different one.
+    // with exactly the confirmation their shortcut has (⌘W none, ⌘⇧W asks) — the
+    // palette is a second door to the same command, not a different one.
     const cur = $sessions.find((s) => s.id === $activeId) ?? null;
     const isClaude = cur != null && isAgent(cur.kind);
     const acts: Array<[string, string, string, boolean]> = [
@@ -163,7 +163,7 @@
       ["local_coder_connect", "Local Coder: Connect…", "", true],
       ["new_terminal", "New Terminal", "⌘⇧T", true],
       ["rename", "Rename Session…", "⌘R", cur != null],
-      // Confirmed even from here, unlike ⌘W/⌘⇧W: it kills a process that may be
+      // Confirmed even from here, unlike ⌘W: it kills a process that may be
       // mid-turn, so the dialog is part of the command rather than of the menu.
       ["restart", "Restart Session…", "⌘⇧R", isClaude],
       ["save_session", "Save Session", "⌘S", isClaude],

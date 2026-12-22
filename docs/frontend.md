@@ -347,6 +347,13 @@ teleporting from one end of the strip to the other reads as a mistake. The keys 
 webview rather than left to the menu accelerator; see **Keyboard** in [../CLAUDE.md](../CLAUDE.md)
 for why a menu accelerator loses to xterm's textarea.
 
+### Closing a project always asks
+
+Since 2026-12-22 every way to close a project (tab ✕, ⌘⇧W, right-click, menu, ⌘P) goes through
+`App.svelte::closeProjectHandle`, which shows a native confirm first, for an empty project too. The
+✕ sits inside the tab you click to switch, so a slip stopped every claude in it. The dialog says how
+many agents and terminals stop. If it can't be shown, nothing closes.
+
 ## Attention: dock badge + notifications
 
 `attention.ts` surfaces blocked claudes when you're *not* looking at Mulpex, both keyed off

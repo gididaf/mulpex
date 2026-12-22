@@ -52,7 +52,7 @@
     type ProjectHandle,
   } from "./lib/ipc";
   import type { Agent, CodexWakeEvent, SessionInfo } from "./lib/ipc";
-  import { addr, addrIn, agentOf, agentTitle, otherAgent, rowLabel } from "./lib/agents";
+  import { addr, addrIn, agentOf, agentTitle, isAgent, otherAgent, rowLabel } from "./lib/agents";
   import {
     projects,
     activeProjectHandle,
@@ -812,7 +812,41 @@
     if (typeof dir === "string") await openOrFocusProject(dir);
   }
 
+  /** A close dialog is up: a second ✕ / ⌘⇧W must not stack another. */
+  let confirmingClose = false;
+
+  /** Every way to close a project (tab ✕, ⌘⇧W, right-click, menu, ⌘P) lands
+   *  here, and every one asks first, an empty project included. */
   async function closeProjectHandle(handle: ProjectHandle) {
+    const p = get(projects).get(handle);
+    if (!p || confirmingClose) return;
+    const agents = p.sessions.filter((s) => isAgent(s.kind)).length;
+    const shells = p.sessions.length - agents;
+    const working = p.sessions.filter((s) => p.statuses.get(s.id) === "working").length;
+    const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    const open = [
+      agents ? count(agents, "agent") + (working ? ` (${working} working now)` : "") : "",
+      shells ? count(shells, "terminal") : "",
+    ].filter(Boolean);
+    const where = slotOf(handle) ? ` on ${hostName(slotOf(handle))}` : "";
+    confirmingClose = true;
+    let ok = false;
+    try {
+      ok = await confirm(
+        open.length
+          ? `Close "${p.name}"${where}?\n\nThis stops ${open.join(" and ")}.`
+          : `Close "${p.name}"${where}?\n\nNothing is running in it.`,
+        { title: "Close Project", kind: "warning", okLabel: "Close Project", cancelLabel: "Cancel" },
+      );
+    } catch (e) {
+      flashToast(String(e)); // no dialog, no close
+    } finally {
+      confirmingClose = false;
+    }
+    if (!ok) {
+      terminals.refocus();
+      return;
+    }
     try {
       await closeProject(handle);
     } catch (e) {
