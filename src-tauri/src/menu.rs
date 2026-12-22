@@ -209,13 +209,17 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .accelerator("Cmd+Shift+M")
         .build(app)?;
     // The side panel is always shown; one key per tab picks it (`rightPanel.ts`):
-    // ⌘⇧B Board, ⌘⇧A Questions, ⌘⇧P Pins (Pin Selection), ⌘⇧E Explain. All four
+    // ⌘⇧B Board, ⌘⇧F Docs, ⌘⇧A Questions, ⌘⇧P Pins (Pin Selection), ⌘⇧E Explain. All
     // are claimed in the webview too (`App.svelte::onGlobalKey`), so a focused
     // terminal can't swallow them. Not ⌘⇧Q: on macOS that is the Apple menu's
     // Log Out, which AppKit matches before our menus and before the webview
     // sees the key (measured 2026-11-30: ⌘⇧Q opened the log-out dialog).
     let show_board = MenuItemBuilder::with_id("show_board", "Show Board")
         .accelerator("Cmd+Shift+B")
+        .build(app)?;
+    // The project's Docs & Sheets (`docs.rs`, `DocsTab.svelte`).
+    let show_docs = MenuItemBuilder::with_id("show_docs", "Show Docs")
+        .accelerator("Cmd+Shift+F")
         .build(app)?;
     let show_questions = MenuItemBuilder::with_id("show_questions", "Show First Question")
         .accelerator("Cmd+Shift+A")
@@ -278,6 +282,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&ask_all)
         .separator()
         .item(&show_board)
+        .item(&show_docs)
         .item(&show_questions)
         .item(&pin)
         .item(&explain)

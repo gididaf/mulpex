@@ -70,3 +70,12 @@ tauri-plugin-clipboard-manager = "~2.3"
 # The page's web process dying (`webcrash.rs`): Tauri doesn't forward
 # WebKitGTK's `web-process-terminated`. Same version wry links.
 webkit2gtk = { version = "=2.0.2", features = ["v2_34"] }
+
+# macOS only: `alert`/`confirm`/`prompt` for a page in the side panel
+# (`webdialogs.rs`), which wry's UI delegate leaves out. The versions wry links.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSGeometry"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSTextField", "NSView", "NSWindow"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKFrameInfo", "WKSecurityOrigin", "WKUIDelegate", "WKWebView", "objc2-app-kit"] }

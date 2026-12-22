@@ -113,6 +113,7 @@
   import { addPin, dropPins, loadPins, reloadPins } from "./lib/pins";
   import { openPanel } from "./lib/rightPanel";
   import { dropBoard, loadBoard, takeDrop } from "./lib/board";
+  import { closePage, dropDocs, loadDocs } from "./lib/docs";
   import { dropQuestions, loadQuestions, showQuestion } from "./lib/questions";
   import { autoCompactTick, dropCompact, toggleCompact } from "./lib/compact";
   import { applyExplainProgress, dropExplains, focusExplain, setPromptTyper } from "./lib/explain";
@@ -182,6 +183,7 @@
     });
     void loadPins(info.handle);
     void loadBoard(info.handle);
+    void loadDocs(info.handle);
     void loadQuestions(info.handle, true);
     await tick(); // let TerminalView children mount + create their terminals
     const snap = await getHubSnapshot(info.handle).catch(() => null);
@@ -240,6 +242,7 @@
     terminals.disposeProject(handle);
     dropPins(handle);
     dropBoard(handle);
+    dropDocs(handle);
     dropQuestions(handle);
     dropExplains(handle);
     removeProject(handle);
@@ -1530,6 +1533,9 @@
       case "show_board":
         openPanel("board");
         break;
+      case "show_docs":
+        openPanel("docs");
+        break;
       case "show_questions":
         if (h != null) showQuestion(h);
         else openPanel("board");
@@ -1685,6 +1691,12 @@
         void handleMenu(e.code === "KeyB" ? "show_board" : "show_questions");
         return;
       }
+      // ⌘⇧F — the Docs tab, claimed here for the same reason.
+      if (e.code === "KeyF") {
+        e.preventDefault();
+        void handleMenu("show_docs");
+        return;
+      }
       // ⌘⇧K — Request Compact, claimed here for the same reason.
       if (e.code === "KeyK") {
         e.preventDefault();
@@ -1791,6 +1803,13 @@
       ),
       listen<SessionExitedEvent>("pins-changed", (e) => void reloadPins(e.payload.handle, e.payload.id)),
       // The Board changed — by a claude, a remote desktop, the phone, or a message delivered.
+      // An open page's "← utils" link: home is the list here.
+      listen("docs-back", () => {
+        const h = get(activeProjectHandle);
+        if (h != null) closePage(h);
+        terminals.refocus();
+      }),
+      listen<{ handle: ProjectHandle }>("docs-changed", (e) => void loadDocs(e.payload.handle)),
       listen<{ handle: ProjectHandle }>("board-changed", (e) => void loadBoard(e.payload.handle)),
       listen<{ handle: ProjectHandle }>("questions-changed", (e) => void loadQuestions(e.payload.handle)),
       // A remote desktop opened, closed or reordered a project here.

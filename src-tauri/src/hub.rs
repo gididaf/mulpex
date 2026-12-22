@@ -89,6 +89,7 @@ pub fn start(app: AppHandle) {
             // Boards that changed this tick, by whoever: a claude's `hub_board`,
             // a desktop/phone edit, a delivered message.
             let mut boards_changed: Vec<ProjectHandle> = Vec::new();
+            let mut docs_changed: Vec<ProjectHandle> = Vec::new();
             let mut questions_changed: Vec<ProjectHandle> = Vec::new();
             // Codex rows with no thread yet, whose wake line the window types.
             let mut wakes: Vec<CodexWake> = Vec::new();
@@ -114,6 +115,8 @@ pub fn start(app: AppHandle) {
                 // diff below publishes.
                 core.process_spawn_requests();
                 core.process_terminal_requests();
+                // Docs/Sheets links the hook saw an instance or the user use.
+                core.process_doc_links();
                 // Board changes whose quiet period is over, for claudes that can hear them.
                 core.drain_board_outbox();
                 // hub_set_name: an instance labelling its own sidebar row. Cheap
@@ -176,10 +179,14 @@ pub fn start(app: AppHandle) {
                         &sessions,
                         &snap,
                         core.board.rev(),
+                        core.docs.rev(),
                     ));
                 }
                 if core.board.take_dirty() {
                     boards_changed.push(core.handle);
+                }
+                if core.docs.take_dirty() {
+                    docs_changed.push(core.handle);
                 }
                 let qsig = core.questions_signature();
                 if last_questions.get(&core.handle) != Some(&qsig) {
@@ -205,6 +212,9 @@ pub fn start(app: AppHandle) {
             }
             for handle in boards_changed {
                 let _ = app.emit("board-changed", serde_json::json!({ "handle": handle }));
+            }
+            for handle in docs_changed {
+                let _ = app.emit("docs-changed", serde_json::json!({ "handle": handle }));
             }
             for handle in questions_changed {
                 let _ = app.emit("questions-changed", serde_json::json!({ "handle": handle }));

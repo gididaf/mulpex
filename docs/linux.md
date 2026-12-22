@@ -68,6 +68,8 @@ added to that table too**, or it silently does nothing on Linux.
 - Alt does not set `metaKey` there (also measured); Alt still excludes a chord.
 - Ctrl+P does **not** open the palette on Linux (it does on the Mac): it is the
   shell's previous-history key. Super+P does.
+- **With the cursor inside an open Docs/Sheets page no shortcut works**: the keydown goes to that
+  frame, and there is no native menu to catch it. Click outside it first ([docs-sheets.md](docs-sheets.md)).
 - Super+Q quits through `quit_app` (`app.exit(0)` → `ExitRequested` → teardown).
 - Clipboard: `tauri-plugin-clipboard-manager`, Linux-only in `Cargo.toml` and in
   `capabilities/linux.json` (`"platforms": ["linux"]`). Paste into an xterm is

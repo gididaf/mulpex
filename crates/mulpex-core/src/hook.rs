@@ -1749,6 +1749,14 @@ fn posttooluse(ctx: &Ctx) -> anyhow::Result<()> {
         // Parsed only when the throttle lets a refresh through.
         write_codex_ctx(ctx, None, false);
     }
+    // A Docs/Sheets page this call used or made goes on the project's list.
+    // Parsed only when the host is in there at all (see the cost note above).
+    if input.contains(".dreamvps.com/") {
+        if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&input) {
+            let links = crate::doclink::from_tool_call(&payload);
+            crate::doclink::report(&ctx.state_dir, ctx.instance, false, &links);
+        }
+    }
     drop(input);
 
     let mut notes: Vec<String> = Vec::new();
@@ -2029,6 +2037,13 @@ fn userpromptsubmit(ctx: &Ctx) -> anyhow::Result<()> {
                     if !task.is_empty() {
                         let _ = std::fs::write(ctx.tasks_dir.join(ctx.id_str()), &task);
                     }
+                    // A Docs/Sheets link the user pasted joins the project's list.
+                    crate::doclink::report(
+                        &ctx.state_dir,
+                        ctx.instance,
+                        true,
+                        &crate::doclink::Link::find_all(prompt),
+                    );
                     // The user is talking to this instance, so a ⌘M on it has
                     // been overtaken: the host's poll loop reads this mark and
                     // unmutes the row. It is written in this branch and nowhere
@@ -2112,6 +2127,11 @@ fn userpromptsubmit(ctx: &Ctx) -> anyhow::Result<()> {
     // turn: a hub wake may be the turn that needs the password.
     if let Some(context) = crate::secrets::context(&ctx.state_dir, ctx.instance) {
         parts.push(context);
+    }
+    // The project's Docs & Sheets, by name, so an existing page is found before a
+    // second one is made. Capped (`doclink::NAMES_LIMIT`).
+    if let Some(names) = crate::doclink::names_context(&ctx.state_dir) {
+        parts.push(names);
     }
     // A codex has no listener: Mulpex rings it (`codex::wake_line`).
     if welcome && ctx.agent == Agent::Claude && !listener_armed(ctx) {

@@ -49,6 +49,7 @@ import { bootstrap, getHubSnapshot, type BootstrapInfo, type WorkspaceInfo } fro
 import { terminals } from "./terminals";
 import { loadPins } from "./pins";
 import { loadBoard } from "./board";
+import { loadDocs } from "./docs";
 import { quietHost } from "./attention";
 
 /** What only App.svelte can do: build a project's UI (xterms, pins, hub), and
@@ -145,6 +146,7 @@ async function syncHost(slot: number) {
         .catch(() => {});
       void loadPins(p.handle);
       void loadBoard(p.handle);
+      void loadDocs(p.handle);
     }
     claim(slot);
     cacheLayout(slot);

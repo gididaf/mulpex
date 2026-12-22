@@ -426,7 +426,7 @@ fn cut(s: &str, max: usize) -> String {
 }
 
 /// One line: newlines and runs of whitespace collapse to a single space.
-fn one_line(s: &str, max: usize) -> String {
+pub(crate) fn one_line(s: &str, max: usize) -> String {
     cut(&s.split_whitespace().collect::<Vec<_>>().join(" "), max)
 }
 

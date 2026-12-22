@@ -540,6 +540,9 @@ pub struct Core {
     last_spawn_at: Option<Instant>,
     /// The project's Board (`board.rs`), cached; the app is its only writer.
     pub board: crate::board::BoardStore,
+    /// The project's Docs & Sheets (`docs.rs`). Shared with the threads that talk
+    /// to the service, which finish long after the workspace lock is let go.
+    pub docs: std::sync::Arc<crate::docs::DocStore>,
     /// Each codex row's wake ring (`wake.rs`).
     wakes: crate::wake::Wakes,
     /// When `settle_codex_turns` last looked.
@@ -832,6 +835,7 @@ impl Core {
         // Rows that had the old per-claude To Do list on: only read, so the
         // first open after the Board replaced it can carry their lists over.
         let board = crate::board::BoardStore::beside(store.path(), &project_dir, &todos_on);
+        let docs = crate::docs::DocStore::beside(store.path(), &project_dir, &state_dir);
         let mut core = Self {
             handle,
             project_dir,
@@ -843,6 +847,7 @@ impl Core {
             settings_path,
             helper_path: helper_path.to_path_buf(),
             board,
+            docs,
             store,
             // A restored name the USER set (⌘R, a save's title — or one from a
             // store too old to say who set it) stays the user's, so the instance
@@ -1368,6 +1373,12 @@ impl Core {
             };
             let content = std::fs::read_to_string(&req).unwrap_or_default();
             let _ = std::fs::remove_file(&req);
+            // `hub_docs` waits on the web, so its reply is written by a thread.
+            if let Some(v) = docs_request(&content) {
+                let by = self.adder(&v);
+                self.docs.request(v, by, dir.join(format!("{stem}.done")));
+                continue;
+            }
             let (reply, touched) = self.apply_terminal_request(&content);
             changed |= touched;
             let _ = std::fs::write(dir.join(format!("{stem}.done")), reply.to_string());
@@ -1950,6 +1961,33 @@ impl Core {
         let agent = self.agent_of(id).unwrap_or_default();
         self.send_app_message(id, &auto_compact_message(agent, pct));
         true
+    }
+
+    /// Who a Docs entry says added it: the instance's address.
+    fn adder(&self, v: &serde_json::Value) -> String {
+        let id = v.get("from").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+        mulpex_core::addr(&self.state_dir, id)
+    }
+
+    /// Docs/Sheets links the hook saw go by (`doclinks/`). An empty dir read per
+    /// tick; checking a new link happens on a thread.
+    pub fn process_doc_links(&self) {
+        let Ok(entries) = std::fs::read_dir(self.state_dir.join(mulpex_core::doclink::DOCLINKS_DIR)) else {
+            return;
+        };
+        for path in entries.flatten().map(|e| e.path()) {
+            if path.extension().and_then(|x| x.to_str()) != Some("json") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let _ = std::fs::remove_file(&path);
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+            let Some(link) = v.get("url").and_then(|u| u.as_str()).and_then(mulpex_core::doclink::Link::parse) else {
+                continue;
+            };
+            let by = if v.get("user").and_then(|u| u.as_bool()) == Some(true) { "you".into() } else { self.adder(&v) };
+            self.docs.caught(link, by);
+        }
     }
 
     /// `board_on` exists while the Board is in use (has columns), holding them —
@@ -4316,6 +4354,12 @@ fn rfc3339_ms(ts: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     Some(((days * 24 + h) * 60 + min) * 60_000 + s * 1000 + ms)
+}
+
+/// A `termreq` body that is a `hub_docs` call.
+fn docs_request(content: &str) -> Option<serde_json::Value> {
+    let v: serde_json::Value = serde_json::from_str(content).ok()?;
+    (v.get("op").and_then(|x| x.as_str()) == Some("docs")).then_some(v)
 }
 
 #[cfg(test)]

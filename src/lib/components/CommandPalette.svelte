@@ -186,6 +186,7 @@
       ["close_session", "Close Session", "⌘W", cur != null],
       ["messages", "Messages", "⌘⇧M", true],
       ["show_board", "Show Board", "⌘⇧B", true],
+      ["show_docs", "Show Docs", "⌘⇧F", true],
       ["show_questions", "Show First Question", "⌘⇧A", true],
       ["pin_selection", "Pin Selection", "⌘⇧P", isClaude],
       ["explain", "Explain…", "⌘⇧E", isClaude],

@@ -37,6 +37,7 @@ const CHORDS: Record<string, string> = {
   KeyK: "secrets",
   "S-KeyP": "pin_selection",
   "S-KeyB": "show_board",
+  "S-KeyF": "show_docs",
   "S-KeyK": "request_compact",
   "S-KeyD": "ask_all",
   BracketRight: "next",

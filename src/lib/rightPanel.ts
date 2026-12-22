@@ -1,5 +1,5 @@
-// The side panel: one column right of the terminal with three fixed tabs —
-// Board · Pins · Explain. It is always shown; ⌘⇧B / ⌘⇧P / ⌘⇧E (or a click)
+// The side panel: one column right of the terminal with four fixed tabs —
+// Board · Docs · Pins · Explain. It is always shown; ⌘⇧B / ⌘⇧F / ⌘⇧P / ⌘⇧E (or a click)
 // pick the tab, and ⌘⇧A shows the Board with a question open (the async
 // questions sit in a strip on top of the Board since 2026-11-30). There is no way to hide it (the user's call,
 // 2026-11-30: one key per tab replaced ⌘⇧L's show/hide).
@@ -11,7 +11,7 @@
 
 import { writable } from "svelte/store";
 
-export type PanelTab = "board" | "pins" | "explain";
+export type PanelTab = "board" | "docs" | "pins" | "explain";
 
 export interface RightPanel {
   frac: number;
@@ -25,7 +25,7 @@ export const PANEL_MIN_FRAC = 0.15;
 export const PANEL_MAX_FRAC = 0.6;
 export const clampFrac = (f: number) => Math.min(PANEL_MAX_FRAC, Math.max(PANEL_MIN_FRAC, f));
 
-const TABS: PanelTab[] = ["board", "pins", "explain"];
+const TABS: PanelTab[] = ["board", "docs", "pins", "explain"];
 
 /** A saved `open: false` (the panel could hide until
  *  2026-11-30) is ignored: the panel is always shown now. */

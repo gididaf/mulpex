@@ -334,6 +334,57 @@ pub fn set_pin(
     let _ = app.emit("pins-changed", crate::snapshot::SessionExited { handle: project_handle, id });
 }
 
+/// The project's Docs & Sheets store, taken out from under the workspace lock:
+/// most of what is done with it waits on the network.
+fn docs_of(state: &State<AppState>, handle: ProjectHandle) -> Result<std::sync::Arc<crate::docs::DocStore>, String> {
+    let ws = state.ws.lock().unwrap();
+    ws.project(handle).map(|c| c.docs.clone()).ok_or_else(|| "that project is closed".into())
+}
+
+/// The project's Docs & Sheets (`docs.rs`): `{pages}`, or null.
+#[tauri::command]
+pub fn docs_get(state: State<AppState>, project_handle: ProjectHandle) -> serde_json::Value {
+    docs_of(&state, project_handle).map(|d| d.view()).unwrap_or(serde_json::Value::Null)
+}
+
+/// Make a page and list it. `docs-changed` follows from the poll loop.
+#[tauri::command(async)]
+pub fn docs_create(
+    state: State<AppState>,
+    project_handle: ProjectHandle,
+    kind: String,
+    name: String,
+) -> Result<crate::docs::Page, String> {
+    let kind = mulpex_core::doclink::Kind::from_word(&kind).ok_or("kind must be doc or sheet")?;
+    docs_of(&state, project_handle)?.create(kind, &name, None, "you")
+}
+
+/// List a page by its link, once the service confirms it is there.
+#[tauri::command(async)]
+pub fn docs_add(state: State<AppState>, project_handle: ProjectHandle, url: String) -> Result<crate::docs::Page, String> {
+    docs_of(&state, project_handle)?.add(&url, "you", crate::docs::Via::User)
+}
+
+/// Hide a page (`removed`), or bring it back. The page stays online.
+#[tauri::command]
+pub fn docs_remove(state: State<AppState>, project_handle: ProjectHandle, url: String, removed: bool) -> Result<(), String> {
+    docs_of(&state, project_handle)?.set_removed(&url, removed);
+    Ok(())
+}
+
+/// Delete a removed page from the service itself, for everyone.
+#[tauri::command(async)]
+pub fn docs_delete(state: State<AppState>, project_handle: ProjectHandle, url: String) -> Result<(), String> {
+    docs_of(&state, project_handle)?.delete(&url)
+}
+
+/// Re-read the pages' names; the store limits how often it really asks.
+#[tauri::command(async)]
+pub fn docs_refresh(state: State<AppState>, project_handle: ProjectHandle) -> Result<(), String> {
+    docs_of(&state, project_handle)?.refresh();
+    Ok(())
+}
+
 /// The project's Board (`board.rs`), plus `sending`: the claudes a message
 /// is waiting for.
 #[tauri::command]

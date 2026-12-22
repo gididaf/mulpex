@@ -17,6 +17,7 @@ mod menu;
 mod project;
 mod pins;
 mod board;
+mod docs;
 mod pty;
 mod ptyd;
 mod remote;
@@ -29,6 +30,8 @@ mod snapshot;
 mod state;
 mod wake;
 mod webcrash;
+#[cfg(target_os = "macos")]
+mod webdialogs;
 mod headless;
 mod handoff;
 pub(crate) use mulpex_ptyd::vtgrid;
@@ -39,7 +42,6 @@ mod wire;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-#[cfg(target_os = "macos")]
 use tauri::Emitter;
 use tauri::{Manager, RunEvent, WindowEvent};
 
@@ -88,6 +90,7 @@ fn is_forwarded(id: &str) -> bool {
             | "system_replace"
             | "pin_selection"
             | "show_board"
+            | "show_docs"
             | "show_questions"
             | "request_compact"
             | "ask_all"
@@ -126,8 +129,55 @@ fn teardown(app: &tauri::AppHandle) {
     broadcast::cancel_summary();
 }
 
+/// The main window, from `tauri.conf.json` (or a test's `TAURI_CONFIG`), built
+/// here rather than by Tauri because only the builder takes `on_new_window`: a
+/// link inside a Docs page opens a new window, and without a handler the
+/// webview drops it. It goes to the browser instead.
+fn build_window(app: &tauri::App) -> tauri::Result<()> {
+    let Some(config) = app.config().app.windows.first().cloned() else { return Ok(()) };
+    let handle = app.handle().clone();
+    let dev = app.config().build.dev_url.clone().filter(|_| tauri::is_dev());
+    let window = tauri::WebviewWindowBuilder::from_config(app, &config)?
+        // Asked for every frame: an open Docs/Sheets page must not wander off.
+        .on_navigation(move |url| match docs::navigation(url, dev.as_ref()) {
+            docs::Nav::Allow => true,
+            docs::Nav::Back => {
+                let _ = handle.emit("docs-back", ());
+                false
+            }
+            docs::Nav::Browser => {
+                open_in_browser(url);
+                false
+            }
+        })
+        .on_new_window(|url, _| {
+            if matches!(url.scheme(), "http" | "https" | "mailto") {
+                open_in_browser(&url);
+            }
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .build()?;
+    #[cfg(target_os = "macos")]
+    webdialogs::install(&window);
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+    Ok(())
+}
+
+fn open_in_browser(url: &tauri::Url) {
+    eprintln!("[webview] a page opened {} — sent to the browser", url.host_str().unwrap_or("a link"));
+    if let Err(e) = tauri_plugin_opener::open_url(url.as_str(), None::<&str>) {
+        eprintln!("[webview] {e}");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The window is built in `setup` (`build_window`), from this same config.
+    let mut context = tauri::generate_context!();
+    for w in &mut context.config_mut().app.windows {
+        w.create = false;
+    }
     // Before anything reads the environment or the home: see `instance.rs`.
     instance::scrub_inherited_env();
     instance::claim_or_exit();
@@ -189,6 +239,12 @@ pub fn run() {
             commands::set_session_muted,
             commands::get_pins,
             commands::set_pin,
+            commands::docs_get,
+            commands::docs_create,
+            commands::docs_add,
+            commands::docs_remove,
+            commands::docs_delete,
+            commands::docs_refresh,
             commands::board_get,
             commands::board_archived,
             commands::board_edit,
@@ -284,6 +340,8 @@ pub fn run() {
             fda::open_full_disk_access_settings,
         ])
         .setup(|app| {
+            build_window(app)?;
+
             // Warm the `claude` lookup off-thread: it shells out to the user's
             // login shell (up to a 5s timeout) to reconstruct the environment a
             // Finder-launched bundle doesn't inherit — the PATH `claude` is found
@@ -358,7 +416,7 @@ pub fn run() {
             instance::watch_focus(app.handle().clone());
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error building Mulpex");
 
     app.run(|app, event| match event {

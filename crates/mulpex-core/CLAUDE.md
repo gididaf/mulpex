@@ -16,6 +16,7 @@ the reason that outlived it.)
 | `statusline.rs` (`mulpex-helper statusline`) | its header — `--settings` replaces the person's own statusline, so it is found (project local > project > user) and run with the same stdin; context % goes to `ctx/<id>`. [../../docs/frontend.md](../../docs/frontend.md) — the sidebar side |
 | `secrets.rs` | [../../docs/secrets.md](../../docs/secrets.md) — the file format both processes read |
 | `mcp.rs` (`hub_send`/`hub_spawn`/`hub_set_name`/`hub_board`/`hub_reply_broadcast`/`hub_question_edit`/`hub_question_cancel`), `questions.rs` (async-question cards — the one format the hook, the MCP tools and the app share) | [../../docs/hub.md](../../docs/hub.md) — `hub_board` only forwards; the board lives app-side (`src-tauri/src/board.rs`) |
+| `mcp.rs` (`hub_docs`), `doclink.rs` (the one Docs/Sheets URL parser + what the hook catches) | [../../docs/docs-sheets.md](../../docs/docs-sheets.md) |
 | `mcp.rs` (`hub_terminal_*`), `termlog.rs` | [../../docs/shell-terminals.md](../../docs/shell-terminals.md) |
 | `registry.rs` | [../../docs/hub.md](../../docs/hub.md) — the `<project>#<n>` grammar and its ordered parser |
 | `remote.rs` | [../../docs/remote-peers.md](../../docs/remote-peers.md) |
@@ -40,7 +41,7 @@ Traps that live in this crate specifically:
   `named/`, `namenudge/`, `spawning/`, `resumed/`, `sessionid/`, `quietturn/`, `ctx/`,
   `dialog/`, `secrets/`, `agents/`, `transcript/`, `agentready/`, `wake/`, `compactreq/`, `deaf/`, `closeself/`,
   `questions/` (`questions/<id>/<qid>.json`, plus `questions/ids/` for unique qids),
-  `compactnote/`, like `peers/` already does.
+  `compactnote/`, `doclinks/`, like `peers/` already does.
 - **`userpromptsubmit`'s `additionalContext` has a 9,500-char budget** (`hook::CONTEXT_LIMIT`):
   over 10,000 Claude Code shows the model only a 2 KB preview. Fixed-size parts go first and the
   peer list last, in the room left (`peers_context_within`); anything new goes before the peer

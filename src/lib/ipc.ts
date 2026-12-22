@@ -498,6 +498,31 @@ export const questionAnswer = (projectHandle: ProjectHandle, id: number, qid: st
 export const questionDismiss = (projectHandle: ProjectHandle, id: number, qid: string) =>
   call<void>("question_dismiss", { projectHandle, id, qid });
 
+/** A Docs or Sheets page on the project's list (`src-tauri/src/docs.rs`). */
+export interface DocPage {
+  kind: "doc" | "sheet";
+  /** The link, and the page's identity. */
+  url: string;
+  /** Empty until the service has told it. */
+  name: string;
+  /** "you", or an instance's address. */
+  by: string;
+  added: number;
+  used: number;
+  removed?: boolean;
+}
+
+export const docsGet = (projectHandle: ProjectHandle) => call<{ pages: DocPage[] } | null>("docs_get", { projectHandle });
+export const docsCreate = (projectHandle: ProjectHandle, kind: DocPage["kind"], name: string) =>
+  call<DocPage>("docs_create", { projectHandle, kind, name });
+export const docsAdd = (projectHandle: ProjectHandle, url: string) => call<DocPage>("docs_add", { projectHandle, url });
+export const docsRemove = (projectHandle: ProjectHandle, url: string, removed: boolean) =>
+  call<void>("docs_remove", { projectHandle, url, removed });
+/** Deletes the page itself, for everyone. Only for one in the Removed list. */
+export const docsDelete = (projectHandle: ProjectHandle, url: string) =>
+  call<void>("docs_delete", { projectHandle, url });
+export const docsRefresh = (projectHandle: ProjectHandle) => call<void>("docs_refresh", { projectHandle });
+
 export const boardGet = (projectHandle: ProjectHandle) => call<Board | null>("board_get", { projectHandle });
 /** One page of the archive, newest archived first. */
 export const boardArchived = (projectHandle: ProjectHandle, offset: number, limit: number) =>

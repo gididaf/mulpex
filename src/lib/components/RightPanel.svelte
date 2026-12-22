@@ -1,7 +1,7 @@
 <script lang="ts">
-  // The side panel: a column right of the terminal with three fixed tabs,
-  // Board ⌘⇧B · Pins ⌘⇧P · Explain ⌘⇧E. The Board is the project's, with its
-  // open async questions in a strip on top (⌘⇧A opens one); Pins and Explain
+  // The side panel: a column right of the terminal with four fixed tabs,
+  // Board ⌘⇧B · Docs ⌘⇧F · Pins ⌘⇧P · Explain ⌘⇧E. The Board is the project's, with its
+  // open async questions in a strip on top (⌘⇧A opens one), and so are the Docs; Pins and Explain
   // show the focused instance's content. Always
   // shown — neither a tab nor the panel closes.
   //
@@ -16,6 +16,8 @@
   import { explains, explainKey, isStreaming } from "../explain";
   import { THEME, terminals } from "../terminals";
   import BoardTab from "./BoardTab.svelte";
+  import DocsTab from "./DocsTab.svelte";
+  import { docs, pageCount } from "../docs";
   import PinsTab from "./PinsTab.svelte";
   import ExplainTab from "./ExplainTab.svelte";
   import { questions, countIn } from "../questions";
@@ -30,11 +32,13 @@
    *  proposals waiting for an answer. */
   const boardCount = $derived(h != null ? unreadCount($boards.get(h)) + proposalCount($boards.get(h)) : 0);
   const qCount = $derived(h != null ? countIn($questions, h) : 0);
+  const docCount = $derived(h != null ? pageCount($docs.get(h)) : 0);
   const pinCount = $derived(h != null && id != null ? ($pins.get(pinKey(h, id))?.length ?? 0) : 0);
   const ex = $derived(h != null && id != null ? $explains.get(explainKey(h, id)) : undefined);
 
   const TABS: { tab: PanelTab; label: string; keys: string }[] = [
     { tab: "board", label: "Board", keys: "⌘⇧B" },
+    { tab: "docs", label: "Docs", keys: "⌘⇧F" },
     { tab: "pins", label: "Pins", keys: "⌘⇧P" },
     { tab: "explain", label: "Explain", keys: "⌘⇧E" },
   ];
@@ -99,6 +103,7 @@
           {t.label}<span class="keys">({t.keys})</span>
           {#if t.tab === "board" && boardCount}<span class="count" title="Cards a claude updated since you last opened them, and column changes waiting for you">{boardCount}</span>{/if}
           {#if t.tab === "board" && qCount}<span class="count q" title="Open async questions in this project (⌘⇧A opens the first)">?{qCount}</span>{/if}
+          {#if t.tab === "docs" && docCount}<span class="count dim">{docCount}</span>{/if}
           {#if t.tab === "pins" && pinCount}<span class="count dim">{pinCount}</span>{/if}
           {#if t.tab === "explain" && ex}<span class="dot" class:live={isStreaming(ex)}></span>{/if}
         </button>
@@ -110,9 +115,11 @@
       <BoardTab />
     {:else if $rightPanel.tab === "pins"}
       <PinsTab />
-    {:else}
+    {:else if $rightPanel.tab === "explain"}
       <ExplainTab />
     {/if}
+    <!-- Never unmounted: its open pages would reload. -->
+    <DocsTab on={$rightPanel.tab === "docs"} />
   </div>
 </aside>
 {#if ghostX != null}
@@ -176,7 +183,7 @@
     font-weight: 400;
     opacity: 0.75;
   }
-  @container (max-width: 26rem) {
+  @container (max-width: 33rem) {
     .keys {
       display: none;
     }
@@ -229,6 +236,7 @@
     background: var(--dot-working);
   }
   .body {
+    position: relative;
     flex: 1;
     min-height: 0;
     display: flex;

@@ -18,6 +18,7 @@ pub mod agent;
 pub mod codex;
 pub mod codex_replace;
 pub mod config;
+pub mod doclink;
 pub mod hook;
 pub mod listen;
 pub mod mcp;

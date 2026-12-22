@@ -3,6 +3,7 @@
   import Chat, { type Item } from "./Chat.svelte";
   import type { DialogView } from "./Dialog.svelte";
   import Term from "./Term.svelte";
+  import DocsView, { type DocPage } from "./Docs.svelte";
   import BoardView, { type Board, toB64 } from "./Board.svelte";
   import { unb64 } from "./crypto";
   import { dragSort, moveTo } from "./order";
@@ -59,8 +60,9 @@
      *  oldest first. Absent from an older host. */
     questions?: Ask[];
   };
-  /** `board_rev` changes whenever the project's Board does. */
-  type Project = { handle: number; name: string; sessions: Row[]; board_rev?: number };
+  /** `board_rev` changes whenever the project's Board does, `docs_rev` its
+   *  Docs & Sheets list (absent from an older host: no Docs button). */
+  type Project = { handle: number; name: string; sessions: Row[]; board_rev?: number; docs_rev?: number };
   /** `files`: the Mac takes `file-put` (older ones don't, and would never answer). */
   /** `push_vapid`: the host signs this phone's pushes with the phone's own key
    *  (needed with several hosts). `questions`: rows carry async questions. */
@@ -86,6 +88,9 @@
 
   /** A card is open inside the Board screen (Back closes it first). */
   let boardCardOpen = $state(false);
+
+  /** The Docs & Sheets list, if open. Only ever opened from the main list. */
+  let docsScreen = $state<{ handle: number; pages: DocPage[] | null; loading: boolean } | null>(null);
 
   /** The terminal that is open, if any. */
   let term = $state<{ handle: number; id: number; gone: boolean } | null>(null);
@@ -186,6 +191,7 @@
     }
     if (term) l.send({ t: "term-open", handle: term.handle, id: term.id });
     if (boardScreen) l.send({ t: "board-get", handle: boardScreen.handle });
+    if (docsScreen) l.send({ t: "docs-get", handle: docsScreen.handle });
   }
 
   function onHostMessage(hostId: string, msg: any) {
@@ -219,6 +225,9 @@
     else if (msg.t === "board" && boardScreen && msg.handle === boardScreen.handle) {
       boardScreen.board = msg.board ?? null;
       boardScreen.loading = false;
+    } else if (msg.t === "docs" && docsScreen && msg.handle === docsScreen.handle) {
+      docsScreen.pages = msg.docs?.pages ?? [];
+      docsScreen.loading = false;
     } else if (msg.t === "chat" && chat && msg.handle === chat.handle && msg.id === chat.id) {
       chat.items = msg.reset ? msg.items : [...chat.items, ...msg.items];
       chat.gone = !!msg.gone;
@@ -253,7 +262,7 @@
         : `${name}: ${why}`;
     }
     if (activeHost === id) {
-      if (chat || term || boardScreen) history.back();
+      if (chat || term || boardScreen || docsScreen) history.back();
       activeHost = null;
       picked = null;
       const next = pairings[0]?.host ?? null;
@@ -468,19 +477,19 @@
       openPending();
     } else if (e.data?.home) {
       // The summary was tapped: back to that host's list.
-      if (chat || term || boardScreen) history.back();
-      if (typeof e.data.host === "string") setTimeout(() => switchHost(e.data.host), chat || term || boardScreen ? 300 : 0);
+      if (chat || term || boardScreen || docsScreen) history.back();
+      if (typeof e.data.host === "string") setTimeout(() => switchHost(e.data.host), chat || term || boardScreen || docsScreen ? 300 : 0);
     }
   });
   function openPending() {
     if (!pendingOpen || !view) return;
     const [h, i] = pendingOpen.split(".").map(Number);
     pendingOpen = null;
-    if (term || chat) history.back();
+    if (term || chat || docsScreen) history.back();
     setTimeout(() => {
       picked = h;
       openChat(h, { id: i, kind: "claude" } as Row);
-    }, term || chat ? 300 : 0);
+    }, term || chat || docsScreen ? 300 : 0);
   }
 
   /** Start a claude or terminal in a project, then open it. The Mac adds the
@@ -538,7 +547,27 @@
     if (!boardScreen) boardRev = undefined;
   });
 
+  function openDocs(handle: number) {
+    docsScreen = { handle, pages: null, loading: true };
+    conn.send({ t: "docs-get", handle });
+    history.pushState({ docs: true }, "");
+  }
+
+  let docsRev: number | undefined;
+  $effect(() => {
+    const rev = docsScreen ? view?.projects.find((p) => p.handle === docsScreen!.handle)?.docs_rev : undefined;
+    if (docsScreen && rev !== undefined && rev !== docsRev && link === "online") {
+      if (docsRev !== undefined) conn.send({ t: "docs-get", handle: docsScreen.handle });
+      docsRev = rev;
+    }
+    if (!docsScreen) docsRev = undefined;
+  });
+
   function closeChat() {
+    if (docsScreen) {
+      docsScreen = null;
+      return;
+    }
     // The Board sits on top of whatever opened it: Back closes only it
     // (an open card inside it pushed its own entry and closes first).
     if (boardScreen) {
@@ -563,7 +592,7 @@
   // A reload (pull-to-refresh, or Android killing the app in the background)
   // starts on the list, but the history still holds the entry an open chat or
   // terminal pushed: the first Back would pop it and do nothing visible. Drop it.
-  if (history.state?.chat || history.state?.term || history.state?.board || history.state?.card) history.back();
+  if (history.state?.chat || history.state?.term || history.state?.board || history.state?.card || history.state?.docs) history.back();
   document.addEventListener("visibilitychange", () => {
     for (const l of links.values()) l.send({ t: "visible", on: document.visibilityState === "visible" });
     clearNotifications();
@@ -837,6 +866,13 @@
       req={request}
       onrefresh={() => boardScreen && conn.send({ t: "board-get", handle: boardScreen.handle })}
     />
+  {:else if docsScreen}
+    <DocsView
+      project={view?.projects.find((p) => p.handle === docsScreen!.handle)?.name ?? ""}
+      pages={docsScreen.pages}
+      loading={docsScreen.loading}
+      onback={() => history.back()}
+    />
   {:else if term}
     <Term
       bind:this={termView}
@@ -937,6 +973,9 @@
           <button onclick={() => startInstance(shown.handle, "claude")}>+ Claude</button>
           <button onclick={() => startInstance(shown.handle, "codex")}>+ Codex</button>
           <button onclick={() => startInstance(shown.handle, "shell")}>+ Terminal</button>
+          {#if shown.docs_rev !== undefined}
+            <button onclick={() => openDocs(shown.handle)}>📄 Docs</button>
+          {/if}
           {#if starting}<span class="err" dir="auto">{starting}</span>{/if}
         </div>
         <ul
@@ -1169,6 +1208,7 @@
   }
   .actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem;
     padding: 0.6rem 1rem;

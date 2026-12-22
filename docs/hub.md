@@ -339,7 +339,8 @@ the peer list and never the Board rule after it. The margin is because Claude Co
 units and the hook counts chars.
 
 So the parts go in a fixed order, the fixed-size ones first: the Board rule and columns, the
-secrets note (docs/secrets.md), the arm nudge, the name nudge — and **the peer list last, in
+secrets note (docs/secrets.md), the names of the project's Docs & Sheets
+([docs-sheets.md](docs-sheets.md), at most ~900 characters), the arm nudge, the name nudge — and **the peer list last, in
 whatever room is left** (`mcp::peers_context_within(ctx, budget)`). Each peer's task is collapsed
 to one line of at most `PEER_TASK_CHARS = 150` characters plus "…", and a list that still doesn't
 fit stops with "…and N more — call mcp__mulpex__hub_instances". Anything new added to this hook

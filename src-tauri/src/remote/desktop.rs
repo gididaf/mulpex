@@ -55,6 +55,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "explain-progress",
     "pins-changed",
     "board-changed",
+    "docs-changed",
     "questions-changed",
     "checkpoint-changed",
     "broadcast-summary",

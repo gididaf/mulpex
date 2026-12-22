@@ -219,6 +219,21 @@ pub(crate) fn tool_defs() -> Value {
             },
         },
         {
+            "name": "hub_docs",
+            "description": "The project's Docs and Sheets: shared pages the user reads and edits live in Mulpex's side panel (⌘⇧F) or a browser. A Doc is Markdown; a Sheet is a table. Use this INSTEAD of publishing an Artifact. `list` gives this project's pages with their links; `create` makes one and returns its link; `add` puts an existing link on the list. To read or edit a page, `curl` its link: the reply is the guide to its API.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "add"] },
+                    "kind": { "type": "string", "enum": ["doc", "sheet"], "description": "For `create`: `doc` for prose (a plan, report, spec, notes, a checklist), `sheet` for rows and columns (tracking, comparisons, data)." },
+                    "name": { "type": "string", "description": "For `create`: the page's title, one line, in the user's language." },
+                    "text": { "type": "string", "description": "For `create` with kind `doc`: its first content, Markdown. A sheet starts empty; fill it through its API." },
+                    "url": { "type": "string", "description": "For `add`: a https://docs.dreamvps.com/d/… or https://sheets.dreamvps.com/s/… link." },
+                },
+                "required": ["action"],
+            },
+        },
+        {
             "name": "hub_board",
             "description": "The project's Board in Mulpex's side panel: columns the USER defines (Mulpex lists them, with what each one means, every turn), and cards. OFF by default: it works only while the user has it on for the project (right-click the project tab → \"Board\"); a call is refused otherwise — if the user asked you to use it, tell them how to turn it on. Each card has an assignee; you see and keep YOUR cards: every call returns your active cards (archived ones never), each with its number `n` and column. Move a card as its column's description says. Cards in the last column show their title only; `list` with `id` reads one card in full, with comments and image paths; `scope: \"all\"` lists every card on the board, slim.",
             "inputSchema": {
@@ -407,6 +422,7 @@ fn call_tool(ctx: &Ctx, params: Option<&Value>) -> Result<String, String> {
         "hub_close" => hub_close(ctx, &args),
         "hub_remote_open" => hub_remote_open(ctx, &args),
         "hub_board" => hub_board(ctx, &args),
+        "hub_docs" => hub_docs(ctx, &args),
         // A claude whose tool list predates the Board.
         "hub_todo" => Err("hub_todo was replaced by the project's Board — use mcp__mulpex__hub_board.".into()),
         "hub_reply_broadcast" => hub_reply_broadcast(ctx, &args),
@@ -1598,6 +1614,26 @@ fn hub_board(ctx: &Ctx, args: &Value) -> Result<String, String> {
     Ok(out.to_string())
 }
 
+/// `hub_docs`: the app keeps the list and talks to the service, so a page an
+/// instance makes is on the user's list before the instance has its link.
+fn hub_docs(ctx: &Ctx, args: &Value) -> Result<String, String> {
+    let action = args.get("action").and_then(|x| x.as_str()).unwrap_or("");
+    let timeout = match action {
+        "list" => TERM_REQ_TIMEOUT_MS,
+        "create" | "add" => DOCS_REQ_TIMEOUT_MS,
+        _ => return Err("`action` must be list, create or add".into()),
+    };
+    let mut body = args.clone();
+    let obj = body.as_object_mut().ok_or("arguments must be an object")?;
+    obj.insert("op".into(), json!("docs"));
+    obj.insert("from".into(), json!(ctx.instance));
+    let mut reply = app_request_within(ctx, body, timeout)?;
+    if let Some(o) = reply.as_object_mut() {
+        o.remove("ok");
+    }
+    Ok(reply.to_string())
+}
+
 /// Resolve `hub_close`'s `to` into the local ids to ask Mulpex about, or the one
 /// error that aborts the whole call.
 ///
@@ -1695,6 +1731,10 @@ fn address_word(v: &Value) -> Option<String> {
 /// loop ticks every 200 ms and these ops are all O(1) for it, so this is a
 /// generous ceiling rather than an expected wait.
 const TERM_REQ_TIMEOUT_MS: u64 = 5_000;
+
+/// `hub_docs` `create`/`add` wait on a web request the app makes (it gives up
+/// after 20 s, `docs.rs`).
+const DOCS_REQ_TIMEOUT_MS: u64 = 30_000;
 
 /// Ceiling on `hub_terminal_read`'s blocking wait. Claude Code's own per-tool
 /// MCP timeout is on the order of a minute, so staying well inside it keeps a
@@ -1908,6 +1948,10 @@ fn read_prefix(path: &Path, n: usize) -> Option<Vec<u8>> {
 /// process (and a third — the `mpx` daemon reads the same dir), so it is left
 /// alone rather than renamed for tidiness.
 fn app_request(ctx: &Ctx, body: Value) -> Result<Value, String> {
+    app_request_within(ctx, body, TERM_REQ_TIMEOUT_MS)
+}
+
+fn app_request_within(ctx: &Ctx, body: Value, timeout_ms: u64) -> Result<Value, String> {
     let dir = ctx.state_dir.join("termreq");
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not reach Mulpex: {e}"))?;
     // The stamp leads the name so the poll loop's plain filename sort is time
@@ -1926,7 +1970,7 @@ fn app_request(ctx: &Ctx, body: Value) -> Result<Value, String> {
         .map_err(|e| format!("could not reach Mulpex: {e}"))?;
 
     let done = dir.join(format!("{token}.done"));
-    let deadline = now_ms() + TERM_REQ_TIMEOUT_MS;
+    let deadline = now_ms() + timeout_ms;
     while now_ms() < deadline {
         if let Ok(content) = std::fs::read_to_string(&done) {
             let _ = std::fs::remove_file(&done);

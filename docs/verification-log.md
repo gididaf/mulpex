@@ -5,6 +5,27 @@ history: it records the evidence behind claims made elsewhere in the docs, so a 
 "verified live" from "compiles clean". Nothing here is a rule; the rules live in
 [CLAUDE.md](../CLAUDE.md) and the subsystem docs.
 
+- **Docs & Sheets, 2026-12-22** ([docs-sheets.md](docs-sheets.md)):
+  - macOS, hidden-window app with a test-only frame script, live service: a doc and a sheet load in
+    the panel, localStorage works in the frame, no Tauri API there, live updates arrive; an unsaved
+    edit survives a tab switch, a project switch and Back; a link in a doc reaches `on_new_window`
+    (the browser itself was suppressed); `confirm()`/`prompt()` return real values with
+    `MULPEX_TEST_DIALOGS` answering. Add by link, bad link refused, remove, restore, file 0600.
+  - Real agents, creation pointed at a stand-in: a claude asked for a page to share used
+    `hub_docs create`, no Artifact; a codex asked for a team table used `list` then `create`, and
+    its later plain-curl `/new` was caught and listed.
+  - The release helper's hook with a big Board, 30 peers and ten long Hebrew names: 9,441 chars, the
+    names line included. `/new` output and a link in a prompt are caught, grep output is not.
+  - Phone app in headless Chrome at 360 px against a real app and a local relay: list, live update,
+    Back. `scripts/test-remote-hosts.sh`: all IDENTICAL.
+  - Linux VM, Xvfb: Super+Shift+F and Session ▸ Show Docs open the tab, both pages load, WebKitGTK
+    draws the page's own prompt; with the cursor inside the page Super+Shift+P does nothing, outside
+    it works.
+  - The page's own links, driven in the real app on macOS and Linux (browser stubbed): "agent guide"
+    and "raw JSON" are sent to the browser, "← utils" returns to the list, and the page opens again
+    as itself.
+  - **Not measured**: the macOS dialogs as real sheets, ⌘⇧F while typing inside a page on macOS, a
+    page opening in a real browser, the phone on a real device.
 - **System Text Replacements for Codex, 2026-12-16** (codex-cli 0.177.4, macOS, ChatGPT login):
   - Probed with a recording server: Codex 0.177 opens a WebSocket on `/responses` first (the
     `responses_websockets*` features read "removed" yet it does), retries refused upgrades for
@@ -2850,3 +2871,14 @@ Real `claude` 2.1.332 on a tmux PTY, scrubbed env, isolated `CLAUDE_CONFIG_DIR`,
   `state.rs::async_questions_answer_and_dismiss`, same `send_app_message` as every app message); the
   panel inside the real Tauri window (DOM-tested headless with a mocked backend).
 
+
+## 2026-12-22 — Docs & Sheets, "Delete for good" (docs/docs-sheets.md)
+
+Hidden-window app (`target/headless`), fresh home, two throwaway sheets on the live service.
+
+- `docs_delete` on a page still in the list: refused, the page still answered 200.
+- After `docs_remove`: the Removed list showed Restore and "Delete for good" (snapshot); `docs_delete`
+  turned each page into a 404 and emptied the store file.
+- Offline, a refused DELETE and a bare 200 keep the entry (unit test, stand-in server).
+- **Not measured**: the native confirm in front of it (driven by invoke), and the same click from a
+  remote desktop (the command is classified; its path is the one every docs command uses).

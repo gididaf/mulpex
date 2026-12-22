@@ -568,6 +568,7 @@ pub fn project_view(
     sessions: &[SessionInfo],
     snap: &HubSnapshot,
     board_rev: u64,
+    docs_rev: u64,
 ) -> Value {
     // Open async questions (AskUserQuestion with `metadata.source: "async"`),
     // oldest first — the phone draws them on the row, in the chat and on top
@@ -619,7 +620,7 @@ pub fn project_view(
             })
         })
         .collect();
-    json!({ "handle": handle, "name": name, "sessions": rows, "board_rev": board_rev })
+    json!({ "handle": handle, "name": name, "sessions": rows, "board_rev": board_rev, "docs_rev": docs_rev })
 }
 
 pub fn workspace_view(active: Option<ProjectHandle>, projects: Vec<Value>) -> Value {
@@ -1410,6 +1411,17 @@ impl Server {
                 if let Some(s) = self.sessions.get_mut(&cid) {
                     s.watch = None;
                 }
+            }
+            // The project's Docs & Sheets (`docs.rs`), without the removed ones:
+            // the phone only opens them, in its own browser.
+            Some("docs-get") => {
+                let handle = req.get("handle").and_then(Value::as_u64).unwrap_or(0);
+                let mut docs = with_core(handle, |c| c.docs.view()).unwrap_or(Value::Null);
+                if let Some(pages) = docs.get_mut("pages").and_then(Value::as_array_mut) {
+                    pages.retain(|p| p.get("removed").is_none());
+                }
+                let msg = json!({"t": "docs", "handle": handle, "docs": docs});
+                self.send_sealed(ws, cid, &msg.to_string())?;
             }
             // The Board (`board.rs`): the same `Core` methods the desktop's
             // commands call. Images go in chunks — a whole one would not fit a
@@ -2225,7 +2237,7 @@ mod tests {
             pending_messages: 0,
             pending: vec![],
         };
-        let v = project_view(7, "p", std::path::Path::new("/nonexistent"), &sessions, &snap, 0);
+        let v = project_view(7, "p", std::path::Path::new("/nonexistent"), &sessions, &snap, 0, 0);
         assert_eq!(v["sessions"][0]["status"], "needs");
         assert_eq!(v["sessions"][0]["ctx_pct"], 40);
         assert!(v["sessions"][1]["status"].is_null());
@@ -2246,7 +2258,7 @@ mod tests {
         let c1 = mulpex_core::questions::create(&dir, 1, q.clone()).unwrap();
         let c2 = mulpex_core::questions::create(&dir, 1, q.clone()).unwrap();
         mulpex_core::questions::create(&dir, 4, q.clone()).unwrap();
-        let v = project_view(7, "p", &dir, &sessions, &snap, 0);
+        let v = project_view(7, "p", &dir, &sessions, &snap, 0, 0);
         let qs = v["sessions"][0]["questions"].as_array().unwrap();
         assert_eq!(qs.len(), 2);
         assert_eq!((&qs[0]["qid"], &qs[1]["qid"]), (&json!(c1.qid), &json!(c2.qid)));

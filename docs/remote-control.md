@@ -48,7 +48,8 @@ Claudes run with `--dangerously-skip-permissions`, so this is full control of th
 
 - **View** — every project's sidebar rows with status, task, ctx %, and the open dialog. Built in
   `hub.rs`'s loop (only while on), sent when it changes. Each claude row also carries
-  `board_open`/`board_unread`/`board_urgent` (its Board badge) and each project a `board_rev`.
+  `board_open`/`board_unread`/`board_urgent` (its Board badge) and each project a `board_rev`
+  and a `docs_rev`.
   The view's `host` is the computer's name (`desktop::hostname`). The phone keeps it with its
   pairing and says it instead of "Mac" ("gidi-dev-mulpex is offline"); an older host sends
   none, and the phone says "the computer".
@@ -59,6 +60,10 @@ Claudes run with `--dangerously-skip-permissions`, so this is full control of th
   `Board.svelte` (columns as swipeable pages, a card screen, comments, images, attach via the file
   input) re-fetches whenever `board_rev` changes; it opens from a row's `▦ n` badge or the chat
   header's "Board". No column editing on the phone.
+- **Docs** — `docs-get {handle}` → `{t:"docs", handle, docs:{pages}}`, without removed pages.
+  `Docs.svelte` lists them and re-fetches when `docs_rev` changes; a tap opens the page in the
+  phone's browser. The "Docs" button shows only when the host sends `docs_rev`. Read-only.
+  → [docs-sheets.md](docs-sheets.md)
 - **Chat** — from the transcript `.jsonl` (`handoff_doc.rs::transcript_path`, re-resolved every 2 s since
   an in-TUI `/resume` moves it). Shown: human prompts (`origin.kind == "human"`), assistant text,
   tool calls collapsed with their results joined by id; task-notification wakes and interrupts as
