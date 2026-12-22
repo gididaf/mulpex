@@ -138,7 +138,8 @@
         </p>
       {/each}
       <p class="notes">
-        Their claudes stop at a checkpoint and wake by themselves after the restart.
+        Their claudes normally keep running. If this update can't keep them running, they stop at a
+        checkpoint first and wake by themselves after the restart.
         This Mulpex updates once every host is back.
       </p>
     {:else if s.phase === "installing"}

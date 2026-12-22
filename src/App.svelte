@@ -309,8 +309,9 @@
     const mine = get(appVersion);
     if (!st || !mine) return;
     const ok = await confirm(
-      `Update ${st.name} from v${st.version} to v${mine}? Its claudes stop at a checkpoint, ` +
-        `Mulpex restarts there, and they wake by themselves after.`,
+      `Update ${st.name} from v${st.version} to v${mine}? Mulpex restarts there and its claudes ` +
+        `normally keep running. If this update can't keep them running, they stop at a checkpoint first ` +
+        `and wake by themselves after.`,
       { title: "Update Remote Mulpex", okLabel: "Update", cancelLabel: "Cancel" },
     );
     if (!ok) return;
