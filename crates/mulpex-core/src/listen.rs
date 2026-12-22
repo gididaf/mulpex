@@ -162,6 +162,27 @@ fn owner_is_gone(w: &Watch, owner: Option<libc::pid_t>) -> bool {
     }
 }
 
+/// Has the process that started this listener gone away?
+///
+/// Claude Code runs a monitor as `zsh -c '… eval "<helper> listen" … pwd -P'` and
+/// reads its stdout through that shell. Kill only the shell and this process is
+/// reparented: nobody reads what it prints, yet it would go on holding the lock
+/// and touching the heartbeat — a deaf instance that looks healthy. Measured
+/// 2026-12-21 (StockEm): `pkill -f "sleep.*" -P <pid>` on macOS stops parsing
+/// options at the first pattern, so `-P` became a pattern and matched the
+/// `pwd -P` in every wrapper on the machine — and not the helper's own argv.
+fn reader_is_gone(parent_at_start: libc::pid_t) -> bool {
+    unsafe { libc::getppid() != parent_at_start }
+}
+
+/// Drop the lock, but only our own: after a restart the slot may already belong
+/// to the new `claude`'s listener.
+fn release(w: &Watch) {
+    if read_pid(&w.lock) == Some(std::process::id() as libc::pid_t) {
+        let _ = std::fs::remove_file(&w.lock);
+    }
+}
+
 /// Whether some listener process is serving `id` right now: `listeners/<id>`
 /// names a pid that is alive. Unlike the `armed/<id>` heartbeat, this goes false
 /// the moment the listener dies — the hook needs that on the very turn that
@@ -189,6 +210,8 @@ fn claim(w: &Watch) -> bool {
 
 /// Watch this instance's inbox until its owner, or Mulpex, goes away.
 pub fn run(_args: &[String]) -> anyhow::Result<()> {
+    // First thing, so a wrapper killed during startup is still noticed.
+    let parent = unsafe { libc::getppid() };
     let w = Watch::from_env()?;
     let _ = std::fs::create_dir_all(&w.inbox);
     let _ = std::fs::create_dir_all(w.armed.parent().unwrap_or(&w.state_dir));
@@ -213,11 +236,11 @@ pub fn run(_args: &[String]) -> anyhow::Result<()> {
             }
             Some(true) => {}
         }
+        if owner_is_gone(&w, owner) || reader_is_gone(parent) {
+            return Ok(());
+        }
         if claim(&w) {
             break;
-        }
-        if owner_is_gone(&w, owner) {
-            return Ok(());
         }
         // Tracked while waiting so a message landing in the second between the
         // incumbent's death and the takeover is still news.
@@ -242,12 +265,8 @@ pub fn run(_args: &[String]) -> anyhow::Result<()> {
             let _ = std::fs::create_dir_all(w.lock.parent().unwrap_or(&w.state_dir));
             let _ = std::fs::write(&w.lock, std::process::id().to_string());
         }
-        if owner_is_gone(&w, owner) {
-            // Only our own lock: after a restart the slot may already belong to
-            // the new `claude`'s listener.
-            if read_pid(&w.lock) == Some(std::process::id() as libc::pid_t) {
-                let _ = std::fs::remove_file(&w.lock);
-            }
+        if owner_is_gone(&w, owner) || reader_is_gone(parent) {
+            release(&w);
             return Ok(());
         }
 

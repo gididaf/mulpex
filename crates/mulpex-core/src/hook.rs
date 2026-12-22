@@ -2315,27 +2315,27 @@ fn monitor_expiry_turn(prompt: &str) -> bool {
             || (prompt.contains("<summary>Monitor \"") && !prompt.contains("<summary>Monitor event:")))
 }
 
-/// How long the expiry turn waits for a listener to show up in the lock.
-/// A plugin listener queued behind the expired one takes over within a second
-/// (its claim loop ticks at 1 Hz), so two seconds tells "handed over" from "no
-/// one left".
-const EXPIRY_HANDOVER_WAIT: Duration = Duration::from_secs(2);
+/// How long the expiry turn waits before it asks who holds the lock.
+/// Long enough for the ended listener to be gone (one whose shell was killed
+/// notices within its 1 s tick) and for a queued one to take over (another 1 s).
+const EXPIRY_HANDOVER_WAIT: Duration = Duration::from_secs(3);
 
 /// On a Monitor-expiry turn: is a hub listener process still serving this
 /// instance? The `armed/<id>` heartbeat cannot answer — the expired listener
 /// touched it a second ago — so this asks `listeners/<id>`, whose pid dies with
-/// the listener, and gives a queued listener time to take over first.
+/// the listener.
+///
+/// It must wait the whole time, never return on the first live answer. Claude
+/// Code reports the ending while the listener is still dying: on 2026-12-22 the
+/// hook answered 10 ms after the notice, found that pid alive, and stayed quiet —
+/// StockEm#1 and #3 both went deaf on the notice meant to save them.
 fn listener_survives_expiry(ctx: &Ctx) -> bool {
-    let deadline = std::time::Instant::now() + EXPIRY_HANDOVER_WAIT;
-    loop {
-        if crate::listen::listener_process_alive(&ctx.state_dir, ctx.instance) {
-            return true;
-        }
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    listener_survives(&ctx.state_dir, ctx.instance, EXPIRY_HANDOVER_WAIT)
+}
+
+fn listener_survives(state_dir: &std::path::Path, id: usize, settle: Duration) -> bool {
+    std::thread::sleep(settle);
+    crate::listen::listener_process_alive(state_dir, id)
 }
 
 /// Consume the ⌘⇧R flag, reporting whether it was there. Deleted on read: it
@@ -2613,6 +2613,27 @@ mod tests {
     /// input size — and the child then worked, confidently, on the first kilobyte
     /// of its brief. The app could not see that: it knows what it sent, the child
     /// knows what it got, and only this hook sees both.
+    /// The notice arrives while the ended listener is still dying. A live pid at
+    /// that instant is not a survivor; one still alive after the wait is.
+    #[test]
+    fn a_listener_still_dying_at_the_expiry_notice_is_not_a_survivor() {
+        let dir = std::env::temp_dir().join(format!("mulpex-expiry-{}", crate::persist::new_uuid()));
+        std::fs::create_dir_all(dir.join(crate::LISTENERS_DIR)).unwrap();
+        let lock = dir.join(crate::LISTENERS_DIR).join("4");
+
+        let mut dying = std::process::Command::new("sleep").arg("0.3").spawn().unwrap();
+        std::fs::write(&lock, dying.id().to_string()).unwrap();
+        // Reap it, or the zombie still answers `kill(pid, 0)`.
+        let reaper = std::thread::spawn(move || dying.wait());
+        assert!(crate::listen::listener_process_alive(&dir, 4), "alive when the notice lands");
+        assert!(!listener_survives(&dir, 4, Duration::from_millis(1500)));
+        let _ = reaper.join();
+
+        std::fs::write(&lock, std::process::id().to_string()).unwrap();
+        assert!(listener_survives(&dir, 4, Duration::from_millis(10)), "a real listener stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_mangled_spawn_task_is_caught_by_the_child_itself() {
         let dir = std::env::temp_dir().join(format!("mulpex-deliv3-{}", crate::persist::new_uuid()));
