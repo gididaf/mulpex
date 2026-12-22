@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { LiveTokenStatus } from "../ipc";
-  import { limitBars, refreshLiveToken, switchLiveToken } from "../liveToken";
+  import { limitBars, PACE_HELP, refreshLiveToken, switchLiveToken, weeklyPace } from "../liveToken";
 
   // Mulpex ▸ Live Token… (`live_token.rs`): which Claude account this machine
   // (`host`: 0 = this one, else a remote host) uses, from the user's Claude
@@ -112,14 +112,17 @@
             </span>
             {#if busy === a.id}<span class="busy">switching…</span>{/if}
             {#if on && status.usage}
+              {@const pace = weeklyPace(status.usage)}
               <span class="bars">
                 {#each limitBars(status.usage) as b (b.key)}
-                  <span class="bar" title={b.reset}>
+                  <span class="bar">
                     <span class="k">{b.key}</span>
                     <span class="track"><span class="fill" style="width:{b.pct}%" class:hot={b.hot}></span></span>
                     <span class="v">{b.pct}%</span>
+                    {#if b.reset}<span class="reset">resets {b.reset}</span>{/if}
                   </span>
                 {/each}
+                {#if pace}<span class="bar pace" class:tight={pace.tight} title={PACE_HELP}>pace {pace.text}</span>{/if}
               </span>
             {/if}
           </button>
@@ -266,7 +269,8 @@
   .bars {
     flex-basis: 100%;
     display: flex;
-    gap: 1rem;
+    flex-wrap: wrap;
+    gap: 0.2rem 1rem;
     padding-left: 1.3rem;
   }
   .bar {
@@ -276,8 +280,14 @@
     font-size: 0.74rem;
     color: var(--text-dim);
   }
+  .reset {
+    color: var(--text-faint);
+  }
+  .pace.tight {
+    color: var(--warn, #e0a34a);
+  }
   .track {
-    width: 6rem;
+    width: 4.5rem;
     height: 0.35rem;
     border-radius: 3px;
     background: var(--border);

@@ -24,8 +24,10 @@ updates constantly.
   terminals get it too, since the token file is what shells export. The row in use shows the
   5h / 7d limits from the proxy's last reply for **that** token (the daemon's `fp` must match the
   file's token, so stale bars never show after a switch).
-- **The bottom bar shows the account in use** after "N running": name, 5h / 7d bars, email and reset
-  times on hover, a click opens the dialog. It follows the machine in front (a remote host's tab
+- **The bottom bar shows the account in use** after "N running": name, 5h / 7d bars, when the
+  7d window resets and the weekly pace; email and the 5h reset on hover, a click opens the dialog.
+  **Pace** is Token Manager's own figure, computed here from the 7d limit: allowance left ÷ share of
+  the week still to go (1.0× = on pace; below 1 = tight, amber). The dialog shows it too. It follows the machine in front (a remote host's tab
   shows that host's), whichever row is focused, and is hidden unless the state is `ready` and the
   proxy is listening. `src/lib/liveToken.ts` holds the status per machine, shared with the dialog
   so a switch shows at once; it asks again every 60 s and on a host change. A failed ask keeps the

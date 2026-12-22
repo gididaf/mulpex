@@ -65,22 +65,49 @@ export function watchLiveToken(): () => void {
   };
 }
 
+export interface LimitBar {
+  key: "5h" | "7d";
+  pct: number;
+  hot: boolean;
+  /** Time until the window resets ("4d"), or "" when unknown or already past. */
+  reset: string;
+}
+
 /** The known limits, ready to draw as bars. */
-export function limitBars(u: LiveTokenUsage | null): Array<{ key: string; pct: number; hot: boolean; reset: string }> {
+export function limitBars(u: LiveTokenUsage | null): LimitBar[] {
   if (!u) return [];
-  const windows: Array<[string, number | null, number | null]> = [
+  const windows: Array<[LimitBar["key"], number | null, number | null]> = [
     ["5h", u.five_hour, u.five_hour_reset],
     ["7d", u.seven_day, u.seven_day_reset],
   ];
   return windows.flatMap(([key, used, reset]) =>
-    used == null ? [] : [{ key, pct: Math.round(used * 100), hot: used > 0.85, reset: resetIn(reset) }],
+    used == null ? [] : [{ key, pct: Math.round(used * 100), hot: used > 0.85, reset: timeUntil(reset) }],
   );
 }
 
-function resetIn(secs: number | null): string {
-  if (!secs) return "";
-  const m = Math.max(0, Math.round((secs * 1000 - Date.now()) / 60_000));
-  if (m < 60) return `resets in ${m}m`;
-  if (m < 48 * 60) return `resets in ${Math.round(m / 60)}h`;
-  return `resets in ${Math.round(m / 1440)}d`;
+function timeUntil(secs: number | null): string {
+  const ms = secs ? secs * 1000 - Date.now() : 0;
+  if (ms <= 0) return "";
+  const m = Math.round(ms / 60_000);
+  if (m < 60) return `${m}m`;
+  if (m < 48 * 60) return `${Math.round(m / 60)}h`;
+  return `${Math.round(m / 1440)}d`;
+}
+
+const WEEK_MS = 7 * 86_400_000;
+
+export const PACE_HELP =
+  "Weekly allowance left ÷ share of the week still to go. 1.0× = on pace to use exactly the allowance; " +
+  "above 1 = more than the rest of the week needs; below 1 = tight.";
+
+/** Token Manager's "pace", by its own definition (`PACE_HELP`). Null when the
+ *  weekly use or its reset isn't known, or that week is already over. */
+export function weeklyPace(u: LiveTokenUsage | null): { text: string; tight: boolean } | null {
+  if (u?.seven_day == null || !u.seven_day_reset) return null;
+  const toGo = Math.min(1, (u.seven_day_reset * 1000 - Date.now()) / WEEK_MS);
+  if (toGo <= 0) return null;
+  // Judged as shown: "1.0×" is never marked tight.
+  const pace = Math.round((Math.max(0, 1 - u.seven_day) / toGo) * 10) / 10;
+  // The last hours of a week divide by almost nothing.
+  return { text: pace >= 10 ? "10×+" : `${pace.toFixed(1)}×`, tight: pace < 1 };
 }

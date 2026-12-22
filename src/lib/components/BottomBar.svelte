@@ -2,19 +2,21 @@
   import { onMount } from "svelte";
   import { sessions, activeId, notice, unread } from "../stores";
   import { rowLabel } from "../agents";
-  import { activeLiveToken, limitBars, watchLiveToken } from "../liveToken";
+  import { activeLiveToken, limitBars, PACE_HELP, watchLiveToken, weeklyPace } from "../liveToken";
 
   let { onlivetoken }: { onlivetoken: () => void } = $props();
 
   // The Claude account the machine in front is on (Live Token), while it's on.
   onMount(watchLiveToken);
   const bars = $derived(limitBars($activeLiveToken?.usage ?? null));
+  const pace = $derived(weeklyPace($activeLiveToken?.usage ?? null));
   const tokenTitle = $derived.by(() => {
     const a = $activeLiveToken?.account;
     if (!a) return "";
     const lines = [`Live Token: ${a.label || a.email || a.id}`];
     if (a.email && a.email !== a.label) lines.push(a.email);
-    for (const b of bars) lines.push(`${b.key}: ${b.pct}% used${b.reset ? `, ${b.reset}` : ""}`);
+    for (const b of bars) lines.push(`${b.key}: ${b.pct}% used${b.reset ? `, resets in ${b.reset}` : ""}`);
+    if (pace) lines.push(`Pace ${pace.text}: ${PACE_HELP}`);
     return lines.join("\n");
   });
 
@@ -85,8 +87,11 @@
           {b.key}
           <span class="track"><span class="fill" class:hot={b.hot} style="width:{b.pct}%"></span></span>
           {b.pct}%
+          <!-- The 5h one is in the tooltip; the bar has room for one. -->
+          {#if b.key === "7d" && b.reset}<span class="reset">resets {b.reset}</span>{/if}
         </span>
       {/each}
+      {#if pace}<span class="pace" class:tight={pace.tight}>pace {pace.text}</span>{/if}
     </button>
   {/if}
   {#if $unread > 0}
@@ -167,6 +172,12 @@
     align-items: center;
     gap: 0.3rem;
     font-variant-numeric: tabular-nums;
+  }
+  .reset {
+    color: var(--text-faint);
+  }
+  .pace.tight {
+    color: var(--warn, #e0a34a);
   }
   .track {
     width: 3rem;
