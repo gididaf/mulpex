@@ -120,7 +120,7 @@ Three fixes, each closing one hole:
   Code's ending notices (`[Monitor expired after …]`, `… ended without producing output`,
   `… script failed (exit N)`, `… stream ended`, `… stopped`), and on such a turn the arm nudge is
   allowed iff **no listener process holds `listeners/<id>`** (`listener_survives_expiry`, which
-  waits 2 s for a queued listener to take over). The heartbeat cannot answer here — the dead
+  always waits 3 s first, so the ended one is gone and a queued one has taken over). The heartbeat cannot answer here — the dead
   listener touched `armed/<id>` a second ago. The lock is the judge, not the Monitor's description,
   so a CI watcher ending beside a live listener nudges nothing. This does not reopen the
   restart-wake loop below: that wake (`stopped` + no completion record) is swallowed before this
@@ -134,6 +134,24 @@ Three fixes, each closing one hole:
   when known — absent is not "up"), so an orchestrator stops waiting on a reply that is not coming.
   The app does this rather than a hook because an idle claude runs no hook, and idle is exactly
   when it is deaf. Codex rows are excluded: the app rings those itself.
+
+### Killed wrapper, living listener (2026-12-22, StockEm#1 and #3)
+
+A claude ran `pkill -f "sleep.*" -P <pid>`. macOS `pkill` stops parsing options at the first
+pattern, so `-P` became a second *pattern*, and every Claude Code background command ends in
+`pwd -P`: both plugin listeners died in the same millisecond (`script failed (exit 144)`). (Options
+go before the pattern: `pkill -P <pid> -f …`.) Two holes then kept them deaf:
+
+- **The orphaned helper looked healthy.** The pattern matches the zsh wrapper, not the helper's
+  argv, so the helper can live on, reparented, printing to nobody while it holds the lock and
+  touches the heartbeat. `listen.rs` now pins its parent pid at start and exits when it changes
+  (`reader_is_gone`).
+- **The expiry check asked too early.** The hook runs ~10 ms after the notice, while the ended
+  listener is still dying, and `listener_survives_expiry` returned on the first live answer. It
+  now waits its full 3 s and only then looks.
+
+A claude on the fallback Monitor stays on it until it is restarted (⌘⇧R), which brings the
+uncapped plugin monitor back.
 
 ### A re-arm is not news: `quietturn/<id>`
 
