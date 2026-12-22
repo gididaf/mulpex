@@ -61,7 +61,8 @@ pub const ALLOWED: &[&str] = &[
     "get_hub_snapshot",
     "save_check",
     "save_session",
-    "suggest_session_name",
+    "describe_session",
+    "cancel_describe",
     "continue_in_other_agent",
     "explain_start",
     "explain_followup",
@@ -69,6 +70,7 @@ pub const ALLOWED: &[&str] = &[
     "explain_prompt_line",
     "list_saves",
     "delete_save",
+    "set_save_in_progress",
     "load_save",
     "secrets_create_ephemeral",
     "secrets_list",
@@ -258,8 +260,9 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
         "set_auto_compact" => out(c::set_auto_compact(st(), h()?, id()?, arg(args, "pct")?)),
         "get_hub_snapshot" => out(c::get_hub_snapshot(st(), h()?)),
         "save_check" => out(c::save_check(st(), h()?, id()?)),
-        "save_session" => out(c::save_session(st(), h()?, id()?)?),
-        "suggest_session_name" => out(c::suggest_session_name_blocking(&st(), h()?, id()?)?),
+        "save_session" => out(c::save_session(st(), h()?, id()?, arg(args, "description")?)?),
+        "describe_session" => out(c::describe_session_blocking(&st(), h()?, id()?, &arg::<String>(args, "reqId")?)?),
+        "cancel_describe" => out(c::cancel_describe(h()?, arg(args, "reqId")?)),
         "continue_in_other_agent" => out(crate::handoff::continue_in_other_agent(app.clone(), st(), h()?, id()?)?),
         "explain_start" => out(c::explain_start(
             app.clone(),
@@ -280,6 +283,9 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
         "explain_prompt_line" => out(c::explain_prompt_line(arg(args, "text")?)?),
         "list_saves" => out(c::list_saves(st(), h()?)?),
         "delete_save" => out(c::delete_save(st(), h()?, arg(args, "id")?)?),
+        "set_save_in_progress" => {
+            out(c::set_save_in_progress(st(), h()?, arg(args, "id")?, arg(args, "inProgress")?)?)
+        }
         "load_save" => out(c::load_save(st(), h()?, arg(args, "id")?)?),
         "secrets_create_ephemeral" => {
             out(c::secrets_create_ephemeral(st(), h()?, id()?, arg(args, "rows")?)?)

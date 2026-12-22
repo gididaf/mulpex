@@ -23,21 +23,36 @@ repos untouched; ⌘L no longer lists them.
 - **Copies** `<uuid>.jsonl` and its sidecar folder `<uuid>/` (subagent transcripts, large tool
   results) from Claude Code's project folder (`agent_transcript::claude_path`) to
   `<git top-level>/mulpex/sessions/`, plus `<uuid>.json` with what ⌘L shows.
-- **A name box first** (`SaveNameDialog.svelte`, since 2026-12-03). The row's current name
-  (`claude#N` if unnamed) is the grey placeholder; Enter on an empty box saves under it. A typed
-  name **renames the row too** (user-owned, like ⌘R), then saves. Esc cancels the save.
-- **✨ Suggest (⌘G in the box):** Sonnet reads the whole conversation and fills the box; the user
-  edits or presses Enter. It reads a digest, not a fork (the user's choice: cheap and fast): every
-  typed prompt (≤2 000 chars) and every reply's text (≤1 200), no tool calls or results, and a long
-  one keeps its first 20 k and last 60 k characters (`saves::digest`). `claude -p --model sonnet
-  --tools ""`, no session saved. 3–6 words, in the language the user mostly writes in. Always
-  Sonnet, a local coder's conversation too (user's choice). Measured on three real transcripts and
-  a Hebrew one: 3–4 s each, e.g. "Fix Mulpex new claude missing token" where the first prompt was
-  `"afaf-dev-mulpex.local" have a mess with claude oauth…`.
+- **A popup first** (`SaveDialog.svelte`, since 2026-12-22): as it opens, Sonnet reads the
+  conversation and answers with a **name**, a 1–2 sentence **Hebrew description**, whether the session
+  is **IN PROGRESS**, and if so one Hebrew line on **what it waits for / what comes next**
+  (`saves::describe`). The user edits nothing: Enter saves, Esc cancels. The name **renames the row
+  too** (user-owned, like ⌘R), even one the user named. (From 2026-12-03 until then: a name box with
+  an optional ✨ Suggest.)
+- **Closing the popup while it thinks kills the child** (`cancel_describe` with the popup's `reqId`
+  → an `AtomicBool` that `headless::run_child_cancellable` checks every 250 ms). Enter does nothing
+  until the answer is there.
+- **It failed** (offline, usage limit, 90 s timeout — kept under a remote host's 120 s RPC limit):
+  the reason, with Retry, or **Save anyway** under the row's current name. A conversation saved
+  before then **keeps its earlier description and status**, so a network error can't drop an IN
+  PROGRESS mark.
+- **IN PROGRESS** = work was started and clearly has to be resumed: blocked, waiting for a person or
+  an outside event, planned but not built, unchecked by the user, or stopped in the middle. Finished
+  work with optional ideas at the end is not; unsure = not. Another ⌘S changes it,
+  or D in the ⌘T offer (below).
+- **Saving again** shows Sonnet the current name (the row's, else the earlier save's) and asks it to
+  keep it while it fits. Description and status are written anew.
+- **What Sonnet reads** is a digest, not a fork (the user's choice: cheap and fast): every typed
+  prompt (≤2 000 chars) and every reply's text (≤1 200), no tool calls or results; the **last reply
+  keeps its final 6 000**, because its end is where "waiting for your OK" is; a long conversation
+  keeps its first 20 k and last 60 k characters (`saves::digest`). `claude -p --model sonnet --tools
+  ""`, no session saved. Always Sonnet, a local coder's conversation too (user's choice). 3–4 s.
+- **The name follows the language the user typed**, and the prompt says so against the description's
+  Hebrew: without that, one run named an English session "Another World port לדפדפן".
 - **The copy itself is instant and the claude keeps running.** It is cut back to its last complete
   line (the claude may be mid-write; a half line would break `--resume`) and lands by temp + rename.
 - **A second ⌘S overwrites the same files** — they are named by the conversation id.
-- **Named after the row's sidebar name** at that moment — which the box just set, if typed in.
+- **Named after the row's sidebar name** at that moment — which the popup just set.
 - **Claudes only.** A codex keeps its rollouts elsewhere; ⌘S on one says it isn't supported yet.
   A terminal has no conversation.
 - **Never committed:** the folder holds its own `.gitignore` (`*`), so git never lists it and the
@@ -46,22 +61,40 @@ repos untouched; ⌘L no longer lists them.
 
 ## The ⌘L list
 
-- Every `<uuid>.jsonl` in `mulpex/sessions/`, newest save first. A copy without its `.json` still
+- Every `<uuid>.jsonl` in `mulpex/sessions/`: **IN PROGRESS first, under its own header, then
+  "Other"**, newest save first in each. "Other", not "Done": a save from before 2026-12-22 has no
+  known status. With nothing in progress there are no headers. A copy without its `.json` still
   lists, described from the copy itself.
-- **Each row:** the name; under it **the first prompt the user typed** (what the session was
-  started for); then date · size · git branch. A name of 3–4 words said too little once there were
-  many saves — the first prompt is the best free clue.
-- **The pane beside the list** shows where the selected session stopped: the last typed prompt and
-  the start of the claude's reply after it (Markdown, `renderMarkdownAuto`).
+- **Each row:** the name and its IN PROGRESS badge; under it the **Hebrew description** (an old save:
+  the first prompt the user typed); then date · size · git branch.
+- **The pane beside the list:** the whole description, what it waits for, the first prompt, and where
+  it stopped — the last typed prompt and the start of the reply after it (Markdown,
+  `renderMarkdownAuto`).
 - "Typed" means `type: "user"` with `origin.kind: "human"` (measured, claude 2.1.332), not
   `isMeta`, not a sidechain, not a tool result, not text opening with `<` (task notifications,
   slash-command expansions). Older transcripts have no `origin`; then a plain string counts. The
   preview is computed at save time and stored in the `.json`.
-- Search filters on name, prompts and branch. 🗑 deletes the copy, its folder and its `.json` after
+- Search filters on name, description, waiting line, prompts and branch. 🗑 deletes the copy, its folder and its `.json` after
   a confirm; Claude Code's own copy is not touched.
-- Texts mix Hebrew and English, so each takes its own direction (`dir="auto"`); the chrome is LTR.
+- Texts mix Hebrew and English, so each takes its own direction (`dir="auto"`); the chrome is LTR. The
+  description and waiting line are always Hebrew, so they are `dir="rtl"` — and must not be
+  `unicode-bidi: plaintext`, which flips one that opens with an English word.
 - **The preview pane needs `white-space: normal`** on the reply: without it the reply did not wrap
   (measured in the Linux webview; the cause upstream was not found).
+
+## ⌘T offers unfinished work (since 2026-12-22)
+
+- Any **new claude the user asks for** (⌘T, the menu, the sidebar's right-click, the palette) first
+  checks the project's saves (`App.svelte::newClaude`). If one is IN PROGRESS **and not open in a
+  row**, `NewClaudeDialog.svelte` opens; otherwise the claude starts at once, as before. A codex, a
+  local coder, a terminal, `hub_spawn` and the phone never ask.
+- **Keyboard only by design:** "New claude" is selected first, so ⌘T Enter (or ⌘T ⌘T) is a new
+  claude; ↑↓/Tab + Enter or 1–9 continue a session; Esc does nothing at all. Pointer hover counts
+  only when the mouse really moved, or the popup opening under it would change what Enter does.
+- **D marks the selected session done** (`set_save_in_progress`), D again undoes it while the popup is
+  open. Without it, work finished after its last ⌘S would be offered on every ⌘T. It stays in ⌘L under
+  "Other". Read by `e.code`, so it works on the Hebrew layout.
+- The saves can't be read, or a remote host doesn't answer within 2 s → a new claude, no popup.
 
 ## Load (Enter)
 

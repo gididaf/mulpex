@@ -16,6 +16,7 @@
     reorderProjects,
     reorderSessions,
     createSession,
+    listSaves,
     localCoderReady,
     localCoderGet,
     localCoderSelfConnect,
@@ -51,7 +52,7 @@
     type SessionExitedEvent,
     type ProjectHandle,
   } from "./lib/ipc";
-  import type { Agent, CodexWakeEvent, SessionInfo } from "./lib/ipc";
+  import type { Agent, CodexWakeEvent, LoadResult, SavedSession, SessionInfo } from "./lib/ipc";
   import { addr, addrIn, agentOf, agentTitle, isAgent, otherAgent, rowLabel } from "./lib/agents";
   import {
     projects,
@@ -61,7 +62,7 @@
     showMessages,
     showPalette,
     rename,
-    saveName,
+    saveDialog,
     addProject,
     removeProject,
     setActiveProject,
@@ -137,8 +138,9 @@
   import MessageReader from "./lib/components/MessageReader.svelte";
   import CommandPalette from "./lib/components/CommandPalette.svelte";
   import RenameDialog from "./lib/components/RenameDialog.svelte";
-  import SaveNameDialog from "./lib/components/SaveNameDialog.svelte";
+  import SaveDialog from "./lib/components/SaveDialog.svelte";
   import LoadDialog from "./lib/components/LoadDialog.svelte";
+  import NewClaudeDialog from "./lib/components/NewClaudeDialog.svelte";
   import SecretsDialog from "./lib/components/SecretsDialog.svelte";
   import LiveTokenDialog from "./lib/components/LiveTokenDialog.svelte";
   import SystemReplaceDialog from "./lib/components/SystemReplaceDialog.svelte";
@@ -434,6 +436,12 @@
 
   /** ⌘L: the project whose saves the Load list is showing, or null when closed. */
   let loadFor = $state<ProjectHandle | null>(null);
+  /** ⌘T: the unfinished saves offered before a new claude starts, or null when closed. */
+  let offer = $state<{ handle: ProjectHandle; saves: SavedSession[] } | null>(null);
+  // It belongs to the project it opened over, and the palette takes the keyboard.
+  $effect(() => {
+    if (offer && (offer.handle !== $activeProjectHandle || $showPalette)) offer = null;
+  });
   /** ⌘K: the claude the Secrets dialog is for, or null when closed. */
   let secretsFor = $state<{ handle: ProjectHandle; id: number } | null>(null);
   /** Mulpex ▸ Live Token…: the host (0 = this machine) whose settings are open. */
@@ -620,7 +628,7 @@
       x: e.clientX,
       y: e.clientY,
       items: [
-        { label: "New Session", hint: "⌘T", run: () => void newSession() },
+        { label: "New Session", hint: "⌘T", run: () => void newClaude() },
         { label: "New Codex Session", hint: "⌘⌥T", run: () => void newSession("codex") },
         { label: "New Terminal", hint: "⌘⇧T", run: () => void newTerminal() },
       ],
@@ -632,7 +640,7 @@
     chosen?.run?.();
     // Rename opens a dialog that wants the keyboard; everything else should hand
     // it straight back to the terminal, which the menu took focus from.
-    if (!get(rename) && !get(saveName)) terminals.refocus();
+    if (!get(rename) && !get(saveDialog)) terminals.refocus();
   }
 
   /**
@@ -874,6 +882,60 @@
       p.then((ok) => ok || codexFound.delete(host));
     }
     return p;
+  }
+
+  /** The ⌘T check in flight. A second ⌘T waits for its outcome, so two quick
+   *  presses are never one claude too few. */
+  let offerCheck: Promise<unknown> | null = null;
+
+  /**
+   * ⌘T — a new claude, unless the project has unfinished saves no row has open:
+   * then `NewClaudeDialog` offers to continue one instead. ⌘T again takes the
+   * new claude. Not being able to read the saves never holds a new claude up.
+   */
+  async function newClaude() {
+    if (offerCheck) await offerCheck;
+    const h = get(activeProjectHandle);
+    if (h == null) return;
+    if (offer) {
+      offer = null;
+      return newSession();
+    }
+    if (get(saveDialog) || get(rename)) return newSession();
+    const check = Promise.race([
+      listSaves(h).catch(() => []),
+      // A remote host that stopped answering.
+      new Promise<SavedSession[]>((r) => setTimeout(() => r([]), 2000)),
+    ]).then((all) => {
+      const saves = all.filter((s) => s.in_progress && s.open_as == null);
+      if (!saves.length) return false;
+      // Moved to another project meanwhile: neither a popup nor a claude there.
+      if (get(activeProjectHandle) === h) {
+        loadFor = null;
+        offer = { handle: h, saves };
+      }
+      return true;
+    });
+    offerCheck = check;
+    const offered = await check;
+    if (offerCheck === check) offerCheck = null;
+    if (!offered && get(activeProjectHandle) === h) await newSession();
+  }
+
+  function closeOffer() {
+    offer = null;
+    terminals.refocus();
+  }
+
+  /** A save was continued (⌘L, or the ⌘T offer). A new row: same as ⌘T's tail —
+   *  add it, then focus once it has mounted. Already open: just focus its row. */
+  async function showLoaded(h: ProjectHandle, { info, existing }: LoadResult) {
+    if (!existing) {
+      const p = get(projects).get(h);
+      setSessionsFor(h, [...(p?.sessions ?? []), info]);
+      await tick();
+    }
+    selectSession(info.id);
   }
 
   /** ⌘T (a claude), ⌘⌥T (a codex) or ⌘⌥L (a local coder). */
@@ -1256,8 +1318,8 @@
   }
 
   /**
-   * ⌘S: ask for a name (`SaveNameDialog`, the row's name as the placeholder,
-   * with a Sonnet Suggest button), then copy this claude's conversation into the
+   * ⌘S: Sonnet names and describes the session and says whether it is unfinished
+   * (`SaveDialog`); on the user's OK this claude's conversation is copied into the
    * repo's `mulpex/sessions/` (`saves.rs`) so ⌘L can continue it later even
    * after Claude Code has deleted its own copy. The claude keeps running; a
    * second ⌘S updates the copy. Sets the store before any await, so the context
@@ -1275,7 +1337,7 @@
       flashNotice(`Could not save ${rowLabel(s.kind, id)}: saving a codex conversation isn't supported yet`, 8000);
       return;
     }
-    saveName.set({ handle, id, current: s.name ?? addr(s.kind, id) });
+    saveDialog.set({ handle, id, current: s.name ?? addr(s.kind, id) });
   }
 
   /**
@@ -1447,6 +1509,9 @@
 
   async function handleMenu(id: string) {
     const h = get(activeProjectHandle);
+    // Any other command answers the ⌘T offer with "neither"; two dialogs would
+    // fight over the keyboard.
+    if (offer && id !== "new_session") closeOffer();
     switch (id) {
       case "open_project":
         await pickAndOpen();
@@ -1467,7 +1532,7 @@
         moveProject(-1);
         break;
       case "new_session":
-        if (h != null) await newSession();
+        if (h != null) await newClaude();
         break;
       case "new_codex_session":
         if (h != null) await newSession("codex");
@@ -2120,8 +2185,8 @@
   {#if $rename}
     <RenameDialog />
   {/if}
-  {#if $saveName}
-    <SaveNameDialog />
+  {#if $saveDialog}
+    <SaveDialog />
   {/if}
   {#if pickerHost != null}
     <RemoteProjectPicker
@@ -2252,18 +2317,26 @@
         loadFor = null;
         terminals.refocus();
       }}
-      onloaded={async ({ info, existing }) => {
+      onloaded={(r) => {
         const h = loadFor;
         loadFor = null;
-        if (h == null) return;
-        // A new row: same as ⌘T's tail — add it, then focus once it has mounted.
-        // An already-open conversation: just focus its row.
-        if (!existing) {
-          const p = get(projects).get(h);
-          setSessionsFor(h, [...(p?.sessions ?? []), info]);
-          await tick();
-        }
-        selectSession(info.id);
+        if (h != null) void showLoaded(h, r);
+      }}
+    />
+  {/if}
+  {#if offer}
+    <NewClaudeDialog
+      handle={offer.handle}
+      saves={offer.saves}
+      onclose={closeOffer}
+      onnew={() => {
+        closeOffer();
+        void newSession();
+      }}
+      onloaded={(r) => {
+        const h = offer?.handle;
+        offer = null;
+        if (h != null) void showLoaded(h, r);
       }}
     />
   {/if}

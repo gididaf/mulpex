@@ -721,9 +721,9 @@ export const rename = writable<{
   value: string;
 } | null>(null);
 
-/** The open ⌘S name box: which row is being saved, and its name now (the
- *  box's placeholder; an empty box saves under it). */
-export const saveName = writable<{
+/** The open ⌘S popup (`SaveDialog`): which row is being saved, and its name
+ *  now — what it is saved under when Sonnet can't be reached. */
+export const saveDialog = writable<{
   handle: ProjectHandle;
   id: number;
   current: string;

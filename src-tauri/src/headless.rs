@@ -22,7 +22,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use mulpex_core::agent::Agent;
@@ -239,7 +239,20 @@ pub fn is_unavailable(reason: &str) -> bool {
 /// Spawn, feed `prompt` on stdin and close it, drain both pipes, wait with a
 /// timeout. Both pipes are drained on their own threads: a child that fills one
 /// while we block reading the other deadlocks until the timeout.
-pub(crate) fn run_child(mut cmd: Command, prompt: &str, timeout: Duration) -> Result<(ExitStatus, String, String), String> {
+pub(crate) fn run_child(cmd: Command, prompt: &str, timeout: Duration) -> Result<(ExitStatus, String, String), String> {
+    run_child_cancellable(cmd, prompt, timeout, &AtomicBool::new(false))
+}
+
+/// [`run_child`] that also kills the child, and fails, once `cancel` is set.
+pub(crate) fn run_child_cancellable(
+    mut cmd: Command,
+    prompt: &str,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<(ExitStatus, String, String), String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -265,10 +278,16 @@ pub(crate) fn run_child(mut cmd: Command, prompt: &str, timeout: Duration) -> Re
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
+            Ok(None) if cancel.load(Ordering::Relaxed) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("cancelled".into());
+            }
             Ok(None) if std::time::Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("timeout after {} min", timeout.as_secs() / 60));
+                let secs = timeout.as_secs();
+                return Err(if secs % 60 == 0 { format!("timeout after {} min", secs / 60) } else { format!("timeout after {secs} s") });
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(250)),
             Err(e) => return Err(format!("wait: {e}")),
@@ -316,6 +335,23 @@ ERROR: unexpected status 401 Unauthorized: Missing bearer or basic authenticatio
         for r in ["no JSON in the answer: hi", "timeout after 15 min", "exit 1: boom"] {
             assert!(!is_unavailable(r), "{r}");
         }
+    }
+
+    #[test]
+    fn a_cancelled_child_is_killed_at_once() {
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let (flag, start) = (cancel.clone(), std::time::Instant::now());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        assert_eq!(run_child_cancellable(cmd, "", Duration::from_secs(20), &cancel).unwrap_err(), "cancelled");
+        assert!(start.elapsed() < Duration::from_secs(5));
+        // Cancelled before it started: never spawned.
+        let cmd = Command::new("/no/such/binary");
+        assert_eq!(run_child_cancellable(cmd, "", Duration::from_secs(20), &cancel).unwrap_err(), "cancelled");
     }
 
     /// The argv `saves.rs::run_claude` ran before codex existed, byte for byte.

@@ -2882,3 +2882,34 @@ Hidden-window app (`target/headless`), fresh home, two throwaway sheets on the l
 - Offline, a refused DELETE and a bare 200 keep the entry (unit test, stand-in server).
 - **Not measured**: the native confirm in front of it (driven by invoke), and the same click from a
   remote desktop (the command is classified; its path is the one every docs command uses).
+
+
+## 2026-12-22 — ⌘S describes the session, ⌘L lists unfinished first (docs/saves.md)
+
+- **Sonnet on real transcripts** (`saves::tests::live_describe`): 10 conversations plus one cut in the
+  middle, 2.6–4.1 s each. Status matched a reading of each ending: released / answered → false; waiting
+  for the user's choice, an unchecked signature, cut mid-build → true, with a sensible waiting line.
+  Given a current name, it kept it.
+- **Mixed-language name**: one run in the app named an English session "Another World port לדפדפן".
+  After the prompt was tightened, 6/6 runs on that conversation came back all English; a mostly Hebrew
+  one still got a Hebrew name.
+- **Hidden-window app**, a real transcript loaded by ⌘L: Esc while thinking → the `claude -p` child
+  gone (1 → 0); Enter → `.json` written and the row renamed; a second ⌘S kept the name; a failed
+  describe + Save anyway kept the earlier description and mark.
+- **Both dialogs in headless Chrome** (mocked backend): early Enter does nothing, click outside
+  cancels, Retry, grouping, search, load. It caught a row description opening with an English word
+  rendering left to right.
+- **Not measured**: the same over a remote host (the commands are classified and dispatched), and a
+  real usage-limit failure.
+
+
+## 2026-12-22 — ⌘T offers unfinished saves (docs/saves.md)
+
+- **Hidden-window app**, two in-progress saves: ⌘T starts nothing until answered; Esc → 0 claudes, Enter →
+  1, ⌘T ⌘T → 1 more, `1` → a row on `--resume` of that save. That save, now open, was no longer
+  offered; D wrote `in_progress: false`; with none left ⌘T started a claude at once. ⌘L over the offer
+  replaced it.
+- **Headless Chrome** (mocked backend): ↑↓ wrap, Tab, digits, D twice, D on the Hebrew layout, ⌘D ignored,
+  a failed load stays open, 15 saves scroll with the selection, a resting pointer doesn't select.
+- **Not measured**: the native ⌘T accelerator while the popup holds focus (driven through
+  `handleMenu`), and a remote host.

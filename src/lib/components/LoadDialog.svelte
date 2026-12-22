@@ -6,15 +6,18 @@
   import { rowLabel } from "../agents";
   import { projects } from "../stores";
   import { renderMarkdownAuto } from "../markdown";
+  import { savedWhen } from "../saveTime";
 
   // ⌘L: the repo's saved sessions (`saves.rs`, `mulpex/sessions/`) — whole
   // conversations ⌘S copied there. Enter continues one: a new row resumes it,
   // or the row already running it comes to the front.
   //
-  // A name alone says little, so each row also shows what the session was
-  // started for (its first typed prompt), and the pane beside the list shows
-  // where it stopped (the last prompt and the start of the reply). Texts mix
-  // Hebrew and English, so each one takes its own direction (`dir="auto"`).
+  // Unfinished sessions come first, under their own header. Each row shows the
+  // Hebrew description Sonnet wrote at ⌘S (an older save: its first typed
+  // prompt), and the pane beside the list shows it whole, what the session waits
+  // for, and where it stopped. Texts mix Hebrew and English, so each one takes
+  // its own direction (`dir="auto"`); the description and waiting line are
+  // always Hebrew, so they are RTL even when they open with an English word.
 
   let {
     handle,
@@ -34,15 +37,18 @@
   let sel = $state(0);
   let busy = $state(false);
   let inputEl: HTMLInputElement | undefined = $state();
+  let listEl: HTMLDivElement | undefined = $state();
 
   const rows = $derived.by((): SavedSession[] => {
-    const all = saves ?? [];
+    // In progress first, newest first inside each group (the backend's order).
+    const all = [...(saves ?? [])].sort((a, b) => Number(b.in_progress) - Number(a.in_progress));
     const q = query.trim().toLowerCase();
     if (!q) return all;
     return all.filter((s) =>
-      [s.title, s.first_prompt, s.last_prompt, s.branch].some((f) => f.toLowerCase().includes(q)),
+      [s.title, s.description, s.waiting_for, s.first_prompt, s.last_prompt, s.branch].some((f) => f.toLowerCase().includes(q)),
     );
   });
+  const unfinished = $derived(rows.filter((s) => s.in_progress).length);
   const cur = $derived(rows[sel]);
 
   $effect(() => {
@@ -93,6 +99,17 @@
     await refresh();
   }
 
+  function select(i: number) {
+    sel = i;
+    listEl?.querySelectorAll(".item")[i]?.scrollIntoView({ block: "nearest" });
+  }
+
+  /** Real movement only: a list scrolling under a resting pointer must not move
+   *  the selection. */
+  function hover(e: MouseEvent, i: number) {
+    if (e.movementX || e.movementY) sel = i;
+  }
+
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -102,21 +119,11 @@
       void choose(cur);
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (rows.length) sel = (sel + 1) % rows.length;
+      if (rows.length) select((sel + 1) % rows.length);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      if (rows.length) sel = (sel - 1 + rows.length) % rows.length;
+      if (rows.length) select((sel - 1 + rows.length) % rows.length);
     }
-  }
-
-  function when(secs: number): string {
-    if (!secs) return "";
-    const d = new Date(secs * 1000);
-    const days = Math.floor((Date.now() - d.getTime()) / 86_400_000);
-    const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    if (days < 1 && d.getDate() === new Date().getDate()) return `today ${time}`;
-    if (days < 2) return `yesterday ${time}`;
-    return d.toLocaleDateString([], { day: "numeric", month: "short", year: days > 300 ? "numeric" : undefined });
   }
 
   function size(n: number): string {
@@ -146,7 +153,7 @@
       <div class="error" dir="auto">{error}</div>
     {/if}
     <div class="body">
-      <div class="list">
+      <div class="list" bind:this={listEl}>
         {#if saves == null}
           <div class="empty">…</div>
         {:else if saves.length === 0}
@@ -155,15 +162,29 @@
           <div class="empty">No match.</div>
         {:else}
           {#each rows as s, i (s.id)}
-            <div class="item" class:sel={i === sel}>
-              <button class="main" onmouseenter={() => (sel = i)} onclick={() => void choose(s)} disabled={busy}>
+            {#if i === 0 || s.in_progress !== rows[i - 1].in_progress}
+              <!-- "Other", not "Done": an old save has no known status. No header
+                   over a plain list with nothing unfinished in it. -->
+              {#if s.in_progress}
+                <div class="group">In progress ({unfinished})</div>
+              {:else if unfinished}
+                <div class="group">Other ({rows.length - unfinished})</div>
+              {/if}
+            {/if}
+            <div class="item" class:sel={i === sel} data-id={s.id}>
+              <button class="main" onmousemove={(e) => hover(e, i)} onclick={() => void choose(s)} disabled={busy}>
                 <div class="title" dir="auto">
                   {s.title}
+                  {#if s.in_progress}<span class="badge">IN PROGRESS</span>{/if}
                   {#if s.open_as != null}<span class="open">open as {openLabel(s.open_as)}</span>{/if}
                 </div>
-                {#if s.first_prompt}<div class="first" dir="auto">{s.first_prompt}</div>{/if}
+                {#if s.description}
+                  <div class="first" dir="rtl">{s.description}</div>
+                {:else if s.first_prompt}
+                  <div class="first" dir="auto">{s.first_prompt}</div>
+                {/if}
                 <div class="meta">
-                  {when(s.saved_at)} · {size(s.size)}{#if s.branch} · <span class="branch">{s.branch}</span>{/if}
+                  {savedWhen(s.saved_at)} · {size(s.size)}{#if s.branch} · <span class="branch">{s.branch}</span>{/if}
                 </div>
               </button>
               <button class="trash" title="Delete" onclick={() => void remove(s)}>🗑</button>
@@ -171,8 +192,20 @@
           {/each}
         {/if}
       </div>
-      <aside class="preview" aria-label="Where it stopped">
+      <aside class="preview" aria-label="About this session">
         {#if cur}
+          {#if cur.description}
+            <div class="plabel">About</div>
+            <div class="about" dir="rtl">{cur.description}</div>
+          {/if}
+          {#if cur.in_progress && cur.waiting_for}
+            <div class="plabel">Waiting for / next</div>
+            <div class="waiting" dir="rtl">{cur.waiting_for}</div>
+          {/if}
+          {#if cur.first_prompt && cur.first_prompt !== cur.last_prompt}
+            <div class="plabel">First message</div>
+            <div class="you" dir="auto">{cur.first_prompt}</div>
+          {/if}
           {#if cur.last_prompt}
             <div class="plabel">Last message</div>
             <div class="you" dir="auto">{cur.last_prompt}</div>
@@ -182,7 +215,7 @@
             <!-- Sanitized in renderMarkdownAuto. -->
             <div class="reply">{@html renderMarkdownAuto(cur.last_reply)}</div>
           {/if}
-          {#if !cur.last_prompt && !cur.last_reply}
+          {#if !cur.description && !cur.last_prompt && !cur.last_reply}
             <div class="empty">Nothing to preview.</div>
           {/if}
         {/if}
@@ -293,6 +326,37 @@
     font-size: 0.95rem;
     unicode-bidi: plaintext;
   }
+  .group {
+    margin: 0.7rem 0.6rem 0.3rem;
+    color: var(--label);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .group:first-child {
+    margin-top: 0.2rem;
+  }
+  .badge {
+    display: inline-block;
+    margin-inline-start: 0.4rem;
+    padding: 0 0.35rem;
+    border: 1px solid var(--warn, #e0a34a);
+    border-radius: 999px;
+    color: var(--warn, #e0a34a);
+    font-size: 0.62rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    vertical-align: middle;
+    unicode-bidi: isolate;
+  }
+  .about,
+  .waiting {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .waiting {
+    color: var(--warn, #e0a34a);
+  }
   .open {
     margin-inline-start: 0.4rem;
     font-weight: 400;
@@ -309,6 +373,11 @@
     line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+  /* The Hebrew description: `plaintext` would take its direction from its first
+     letter, so one opening with an English word came out left to right. */
+  .first[dir="rtl"] {
+    unicode-bidi: isolate;
   }
   .meta {
     margin-top: 3px;

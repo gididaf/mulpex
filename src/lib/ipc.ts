@@ -729,14 +729,30 @@ export const saveCheck = (projectHandle: ProjectHandle, id: number) =>
   call<string | null>("save_check", { projectHandle, id });
 
 /** ⌘S: copy claude#id's conversation into the repo's `mulpex/sessions/`
- *  (`saves.rs`), named after its row. Instant; the claude keeps running. */
-export const saveSession = (projectHandle: ProjectHandle, id: number) =>
-  call<SavedSession>("save_session", { projectHandle, id });
+ *  (`saves.rs`), named after its row. Instant; the claude keeps running.
+ *  Without a `description` an earlier save's is kept. */
+export const saveSession = (projectHandle: ProjectHandle, id: number, description: SessionDescription | null) =>
+  call<SavedSession>("save_session", { projectHandle, id, description });
 
-/** ⌘S name box ▸ Suggest: Sonnet reads claude#id's prompts and replies and
- *  suggests a short name for the save (`saves::suggest_name`). Takes seconds. */
-export const suggestSessionName = (projectHandle: ProjectHandle, id: number) =>
-  call<string>("suggest_session_name", { projectHandle, id });
+/** What Sonnet made of a conversation (`saves::describe`). */
+export interface SessionDescription {
+  name: string;
+  /** Always Hebrew. */
+  description: string;
+  /** Unfinished work the user has to come back to. */
+  in_progress: boolean;
+  /** Hebrew; empty unless `in_progress`. */
+  waiting_for: string;
+}
+
+/** ⌘S's popup: Sonnet reads claude#id's prompts and replies, names and
+ *  describes the session and says whether it is unfinished. Takes seconds. */
+export const describeSession = (projectHandle: ProjectHandle, id: number, reqId: string) =>
+  call<SessionDescription>("describe_session", { projectHandle, id, reqId });
+
+/** The popup closed first: kill that `describeSession`. */
+export const cancelDescribe = (projectHandle: ProjectHandle, reqId: string) =>
+  call<void>("cancel_describe", { projectHandle, reqId });
 
 /** ⌘⇧E Explain: the first `question` of claude#id's side chat, answered in a
  *  fresh fork of its conversation (`explain.rs`). Resolves once the fork is running;
@@ -772,6 +788,12 @@ export interface SavedSession {
   id: string;
   /** The row's name when it was saved. */
   title: string;
+  /** What it is about, in Hebrew; empty for an old save. */
+  description: string;
+  /** Unfinished: ⌘L lists these first. */
+  in_progress: boolean;
+  /** What an unfinished one waits for, in Hebrew; may be empty. */
+  waiting_for: string;
   /** Unix seconds of the last ⌘S. */
   saved_at: number;
   size: number;
@@ -799,6 +821,10 @@ export const listSaves = (projectHandle: ProjectHandle) =>
 /** Delete one saved session. */
 export const deleteSave = (projectHandle: ProjectHandle, id: string) =>
   call<void>("delete_save", { projectHandle, id });
+
+/** Mark a saved session unfinished or done (the ⌘T offer's D key). */
+export const setSaveInProgress = (projectHandle: ProjectHandle, id: string, inProgress: boolean) =>
+  call<void>("set_save_in_progress", { projectHandle, id, inProgress });
 
 /** Continue a saved session: resume it in a new row named after it, or hand
  *  back the row already running it. */

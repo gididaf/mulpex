@@ -846,11 +846,13 @@ pub fn save_check(
 
 /// ⌘S: copy claude#`id`'s conversation into the repo (`saves.rs`), named after
 /// its row. Instant, and the claude keeps running; a second ⌘S updates the copy.
+/// `description` is what [`describe_session`] said; without it an earlier save's stays.
 #[tauri::command]
 pub fn save_session(
     state: State<AppState>,
     project_handle: ProjectHandle,
     id: usize,
+    description: Option<crate::saves::Description>,
 ) -> Result<crate::saves::SavedSession, String> {
     let (dir, uuid, title, agent) = {
         let ws = state.ws.lock().unwrap();
@@ -866,35 +868,54 @@ pub fn save_session(
         let title = core.names.get(&id).cloned().unwrap_or_else(|| format!("{}#{id}", agent.word()));
         (core.project_dir.clone(), s.session_id.clone(), title, agent)
     };
-    crate::saves::save(&dir, &uuid, &title, agent)
+    crate::saves::save(&dir, &uuid, &title, agent, description)
 }
 
-/// ⌘S name box ▸ Suggest: Sonnet reads claude#`id`'s conversation and names it
-/// (`saves::suggest_name`). Takes seconds, so it runs off the main thread.
+/// ⌘S's popup: Sonnet reads claude#`id`'s conversation, names and describes it
+/// and says whether it is unfinished (`saves::describe`). Takes seconds, so it
+/// runs off the main thread; [`cancel_describe`] with `req_id` stops it.
 #[tauri::command]
-pub async fn suggest_session_name(app: AppHandle, project_handle: ProjectHandle, id: usize) -> Result<String, String> {
+pub async fn describe_session(
+    app: AppHandle,
+    project_handle: ProjectHandle,
+    id: usize,
+    req_id: String,
+) -> Result<crate::saves::Description, String> {
     use tauri::Manager as _;
     tauri::async_runtime::spawn_blocking(move || {
-        suggest_session_name_blocking(&app.state::<AppState>(), project_handle, id)
+        describe_session_blocking(&app.state::<AppState>(), project_handle, id, &req_id)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// [`suggest_session_name`] on the caller's thread (a remote host's RPC thread).
-pub fn suggest_session_name_blocking(state: &AppState, project_handle: ProjectHandle, id: usize) -> Result<String, String> {
-    let (dir, uuid) = {
+/// [`describe_session`] on the caller's thread (a remote host's RPC thread).
+pub fn describe_session_blocking(
+    state: &AppState,
+    project_handle: ProjectHandle,
+    id: usize,
+    req_id: &str,
+) -> Result<crate::saves::Description, String> {
+    let (dir, uuid, name) = {
         let ws = state.ws.lock().unwrap();
         let core = ws.project(project_handle).ok_or("no such project")?;
         let s = core.sessions.iter().find(|s| s.id == id).ok_or(format!("#{id} is not open"))?;
         match s.kind.agent() {
             Some(mulpex_core::agent::Agent::Claude | mulpex_core::agent::Agent::Local) => {}
-            Some(_) => return Err("naming a codex conversation isn't supported yet".into()),
+            Some(_) => return Err("saving a codex conversation isn't supported yet".into()),
             None => return Err(format!("term#{id} is a terminal — only a claude can be saved")),
         }
-        (core.project_dir.clone(), s.session_id.clone())
+        (core.project_dir.clone(), s.session_id.clone(), core.names.get(&id).cloned())
     };
-    crate::saves::suggest_name(&dir, &uuid)
+    crate::saves::describe_as(req_id, &dir, &uuid, name)
+}
+
+/// The ⌘S popup closed before `req_id`'s [`describe_session`] answered.
+/// Takes the project only so a remote one's reaches its own host.
+#[tauri::command]
+pub fn cancel_describe(project_handle: ProjectHandle, req_id: String) {
+    let _ = project_handle;
+    crate::saves::cancel_describe(&req_id);
 }
 
 /// ⌘⇧E Explain: the first `question` of claude#`id`'s side chat
@@ -1166,6 +1187,17 @@ fn open_row_for(state: &State<AppState>, h: ProjectHandle, uuid: &str) -> Option
 #[tauri::command]
 pub fn delete_save(state: State<AppState>, project_handle: ProjectHandle, id: String) -> Result<(), String> {
     crate::saves::delete(&project_dir(&state, project_handle)?, &id)
+}
+
+/// Mark one saved session unfinished or done (D in the ⌘T offer).
+#[tauri::command]
+pub fn set_save_in_progress(
+    state: State<AppState>,
+    project_handle: ProjectHandle,
+    id: String,
+    in_progress: bool,
+) -> Result<(), String> {
+    crate::saves::set_in_progress(&project_dir(&state, project_handle)?, &id, in_progress)
 }
 
 /// What `load_save` did: started a new row, or (`existing`) found the
