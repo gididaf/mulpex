@@ -44,6 +44,7 @@
     oncontextempty,
     onsaveretry,
     onrestart,
+    onsave,
   }: {
     onselect: (id: number) => void;
     /** Toggle mute for any row, without selecting it first. */
@@ -66,7 +67,16 @@
     onsaveretry: (id: number) => void;
     /** ⌘⇧R this row (the ↻ badge) — the same confirm as the menu. */
     onrestart: (id: number) => void;
+    /** ⌘S this row (the disk icon) — the same popup as the menu. */
+    onsave: (id: number) => void;
   } = $props();
+
+  function saveTitle(m: { at: number; changed: boolean }): string {
+    const when = new Date(m.at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    return m.changed
+      ? `Changed since it was saved (${when}) — click to save again`
+      : `Saved ${when} — nothing new since. Click to save again`;
+  }
 
   const SAVE_LABEL = {
     writing: "handing off…",
@@ -437,6 +447,30 @@
           {#if !shell && !s.failed && !s.muted && waitOn(s.id) != null}
             <span class="wait" title="waiting on #{waitOn(s.id)}">⏳</span>
           {/if}
+          {#if s.save && !s.failed}
+            <!-- It has a ⌘S save (saves.rs): gray while the save is up to date,
+                 amber with a dot once the conversation moved on. An SVG, since 💾
+                 can't be tinted. Its own click: saving must not select the row. -->
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+            <span
+              class="disk"
+              class:changed={s.save.changed}
+              title={saveTitle(s.save)}
+              onpointerdown={(e) => e.stopPropagation()}
+              onclick={(e) => {
+                e.stopPropagation();
+                onsave(s.id);
+              }}
+            >
+              <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  fill-rule="evenodd"
+                  d="M2.5 1A1.5 1.5 0 0 0 1 2.5v11A1.5 1.5 0 0 0 2.5 15h11a1.5 1.5 0 0 0 1.5-1.5V4.4L11.6 1zM4 2.5h6.5V6H4zM8 8a2.4 2.4 0 1 1 0 4.8A2.4 2.4 0 0 1 8 8z"
+                />
+              </svg>{#if s.save.changed}<span class="ddot"></span>{/if}
+            </span>
+          {/if}
           {#if s.kind === "codex" && !s.failed && !s.muted}
             {@const wm = wakeMark(s.id)}
             {#if wm}
@@ -803,6 +837,28 @@
     height: 0.35rem;
     border-radius: 50%;
     background: var(--accent);
+  }
+  /* The ⌘S save: quiet, until the save is behind the conversation. */
+  .disk {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.15rem;
+    color: var(--text-faint);
+    line-height: 1;
+    cursor: pointer;
+  }
+  .disk:hover {
+    color: var(--text);
+  }
+  .disk.changed {
+    color: var(--dot-working);
+  }
+  .disk .ddot {
+    width: 0.35rem;
+    height: 0.35rem;
+    border-radius: 50%;
+    background: currentColor;
   }
   .outdated {
     flex-shrink: 0;

@@ -2157,6 +2157,10 @@
         oncontext={openRowMenu}
         oncontextempty={openEmptyMenu}
         onsaveretry={retrySave}
+        onsave={(id) => {
+          const h = get(activeProjectHandle);
+          if (h != null) saveInstance(h, id);
+        }}
         onrestart={(id) => {
           const h = get(activeProjectHandle);
           if (h != null) void restartInstance(h, id);

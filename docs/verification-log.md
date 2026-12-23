@@ -2913,3 +2913,13 @@ Hidden-window app (`target/headless`), fresh home, two throwaway sheets on the l
   a failed load stays open, 15 saves scroll with the selection, a resting pointer doesn't select.
 - **Not measured**: the native ⌘T accelerator while the popup holds focus (driven through
   `handleMenu`), and a remote host.
+
+## 2026-12-23 — the saved-row disk icon (docs/saves.md)
+
+- **Hidden-window app, a real claude**: no save → no mark; ⌘S → up to date; one more turn → changed;
+  a click on the icon + Save → up to date; closed and loaded → up to date with nothing typed; a turn
+  after the load → changed. Both states survived an app crash (row adopted) and a daemon restart (row
+  resumed); deleting the save removed the mark.
+- **Headless Chrome**, the real `InstanceList`: gray / amber + dot / dimmed on a muted row / none for an
+  older host's row; a click saves and does not select the row.
+- **Not measured**: a remote host's row.

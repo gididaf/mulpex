@@ -554,6 +554,8 @@ pub struct Core {
     /// Claude rows down for `DEAF_AFTER_SECS` or more — the sidebar's red tag,
     /// mirrored to `deaf/<id>` for the helper.
     deaf: HashSet<usize>,
+    /// Rows whose conversation has a ⌘S save, written by `saves::watch_marks`.
+    pub save_marks: HashMap<usize, crate::snapshot::SaveMark>,
 }
 
 /// Minimum gap between launching two `hub_spawn` children. Each `claude` cold
@@ -886,6 +888,7 @@ impl Core {
             codex_settled_at: None,
             listener_down_since: HashMap::new(),
             deaf: HashSet::new(),
+            save_marks: HashMap::new(),
         };
         // The row that had focus before the restart has it again.
         if let Some(id) = adopted_active {
@@ -937,6 +940,7 @@ impl Core {
                     board_urgent: board.urgent,
                     outdated: s.outdated(),
                     worked: self.worked.contains(&s.id),
+                    save: self.save_marks.get(&s.id).copied(),
                     closing_at: self.self_closing.get(&s.id).map(|&(_, ms, _)| ms),
                     closing_by: self
                         .self_closing
@@ -1174,6 +1178,7 @@ impl Core {
             board_urgent: 0,
             outdated: false,
             worked: false,
+            save: None,
             closing_at: None,
             closing_by: None,
         })
@@ -1232,6 +1237,7 @@ impl Core {
             board_urgent: 0,
             outdated: false,
             worked: false,
+            save: None,
             closing_at: None,
             closing_by: None,
         })

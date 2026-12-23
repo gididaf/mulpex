@@ -21,14 +21,17 @@
 //! What this replaced: a three-step Opus pipeline writing a Hebrew handoff doc
 //! (`handoff_doc.rs`, still used by ⌘⌥S), Guides and Import Docs.
 
+use std::collections::HashMap;
+use std::io::{BufRead, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::handoff_doc::{repo_root, transcript_path};
+use crate::snapshot::SaveMark;
 
 /// Where saved sessions live, relative to the repo root.
 pub const SESSIONS_DIR: &str = "mulpex/sessions";
@@ -283,6 +286,149 @@ fn set_in_progress_in(out: &Path, id: &str, on: bool) -> Result<(), String> {
     m.in_progress = on;
     let json = serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?;
     write_atomic(&out.join(format!("{id}.json")), json.as_bytes())
+}
+
+/// How often the sidebar's disk icons are brought up to date.
+const MARK_EVERY: Duration = Duration::from_secs(1);
+/// How long a project's sessions folder is remembered (finding it runs `git`).
+const ROOT_TTL: Duration = Duration::from_secs(60);
+
+/// The sidebar's disk icon: every second, which open rows have a save and
+/// whether their conversation moved on since (docs/saves.md). Its own thread,
+/// with every file read done outside the workspace lock: the first look at a
+/// conversation can be tens of MB.
+pub fn watch_marks(app: tauri::AppHandle) {
+    use mulpex_core::agent::Agent;
+    use tauri::Manager as _;
+    std::thread::spawn(move || {
+        let mut roots: HashMap<PathBuf, (Instant, PathBuf)> = HashMap::new();
+        let mut scans: HashMap<PathBuf, Scan> = HashMap::new();
+        loop {
+            std::thread::sleep(MARK_EVERY);
+            let state = app.state::<crate::state::AppState>();
+            let rows: Vec<_> = {
+                let ws = state.ws.lock().unwrap();
+                ws.projects
+                    .iter()
+                    .map(|c| {
+                        let ids: Vec<(usize, String)> = c
+                            .sessions
+                            .iter()
+                            .filter(|s| matches!(s.kind.agent(), Some(Agent::Claude | Agent::Local)))
+                            .map(|s| (s.id, s.session_id.clone()))
+                            .collect();
+                        (c.handle, c.project_dir.clone(), ids)
+                    })
+                    .collect()
+            };
+            let mut live = std::collections::HashSet::new();
+            let mut found = Vec::new();
+            for (handle, dir, ids) in rows {
+                let mut marks = HashMap::new();
+                if !ids.is_empty() {
+                    let fresh = roots.get(&dir).filter(|(t, _)| t.elapsed() < ROOT_TTL).map(|(_, r)| r.clone());
+                    let out = fresh.unwrap_or_else(|| {
+                        let r = sessions_dir(&dir);
+                        roots.insert(dir.clone(), (Instant::now(), r.clone()));
+                        r
+                    });
+                    for (id, uuid) in ids {
+                        let local = transcript_path(&dir, &uuid);
+                        if let Some(m) = mark(&out, &local, &uuid, &mut scans) {
+                            marks.insert(id, m);
+                        }
+                        live.insert(local);
+                    }
+                }
+                found.push((handle, marks));
+            }
+            scans.retain(|p, _| live.contains(p));
+            // The hub poll's session diff publishes a change.
+            let mut ws = state.ws.lock().unwrap();
+            for (handle, marks) in found {
+                if let Some(c) = ws.project_mut(handle) {
+                    c.save_marks = marks;
+                }
+            }
+        }
+    });
+}
+
+/// How far one conversation was checked against one save of it.
+struct Scan {
+    /// The save's `(saved_at, size)`; a new ⌘S starts over.
+    save: (u64, u64),
+    /// Bytes of the local transcript already looked at.
+    upto: u64,
+    changed: bool,
+}
+
+/// The mark of conversation `id`, whose live transcript is `local`: `None` when
+/// `out` holds no save of it.
+fn mark(out: &Path, local: &Path, id: &str, scans: &mut HashMap<PathBuf, Scan>) -> Option<SaveMark> {
+    if !valid_id(id) {
+        return None;
+    }
+    let md = std::fs::metadata(out.join(format!("{id}.jsonl"))).ok()?;
+    // A copy without its `.json` counts too, as in `list_in`.
+    let save = read_meta(out, id).map(|m| (m.saved_at, m.size)).unwrap_or_else(|| {
+        let at = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        (at.map_or(0, |d| d.as_secs()), md.len())
+    });
+    let scan = scans.entry(local.to_path_buf()).or_insert(Scan { save, upto: save.1, changed: false });
+    if scan.save != save {
+        *scan = Scan { save, upto: save.1, changed: false };
+    }
+    if !scan.changed {
+        scan_new_turns(local, scan);
+    }
+    Some(SaveMark { at: save.0, changed: scan.changed })
+}
+
+/// Look for a new turn in what `local` gained since the last look. The copy is
+/// a prefix of the transcript, which only grows, so everything past the save's
+/// size came after it. A half-written last line waits for the next look.
+fn scan_new_turns(local: &Path, scan: &mut Scan) {
+    let len = std::fs::metadata(local).map_or(0, |m| m.len());
+    if len < scan.upto {
+        scan.upto = scan.save.1;
+    }
+    if len <= scan.upto {
+        return;
+    }
+    let Ok(mut f) = std::fs::File::open(local) else { return };
+    if f.seek(std::io::SeekFrom::Start(scan.upto)).is_err() {
+        return;
+    }
+    let mut r = std::io::BufReader::new(f);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match r.read_until(b'\n', &mut line) {
+            Ok(n) if n > 0 && line.ends_with(b"\n") => scan.upto += n as u64,
+            _ => return,
+        }
+        if serde_json::from_slice::<serde_json::Value>(&line).is_ok_and(|v| is_turn(&v)) {
+            scan.changed = true;
+            return;
+        }
+    }
+}
+
+/// A transcript line that is conversation: a typed prompt, or anything the
+/// model said or did. File growth alone is not: opening, resuming and closing a
+/// claude append bookkeeping lines (measured: `cost-state`, `last-prompt`,
+/// `queue-operation`). Nor is what Claude Code writes in the model's or the
+/// user's name (`<synthetic>` replies, a compact's summary).
+fn is_turn(v: &serde_json::Value) -> bool {
+    let is = |k: &str| v.get(k).and_then(|x| x.as_bool()) == Some(true);
+    if is("isSidechain") || is("isCompactSummary") {
+        return false;
+    }
+    if v.get("type").and_then(|t| t.as_str()) == Some("assistant") {
+        return v.pointer("/message/model").and_then(|m| m.as_str()) != Some("<synthetic>");
+    }
+    typed_text(v).is_some()
 }
 
 /// Delete saved session `id` (the ⌘L 🗑, after its confirm): the copy, its
@@ -858,6 +1004,60 @@ mod tests {
         assert!(list_in(&out).is_empty());
         assert!(!out.join(ID).exists() && !out.join(format!("{ID}.json")).exists());
         assert!(restore_to(&out, &local, ID).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The disk icon: none without a save, quiet through bookkeeping lines,
+    /// changed on a prompt or a reply, quiet again after the next save.
+    #[test]
+    fn a_mark_changes_only_on_a_real_turn() {
+        let root = std::env::temp_dir().join(format!("mulpex-marks-{}", mulpex_core::persist::new_uuid()));
+        let out = root.join(SESSIONS_DIR);
+        let local = root.join(format!("{ID}.jsonl"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&local, transcript()).unwrap();
+        let mut scans = HashMap::new();
+        let mut changed = |scans: &mut HashMap<PathBuf, Scan>| mark(&out, &local, ID, scans).map(|m| m.changed);
+        let add = |s: &str| {
+            use std::io::Write;
+            std::fs::OpenOptions::new().append(true).open(&local).unwrap().write_all(s.as_bytes()).unwrap();
+        };
+        let save = || save_from(&local, &out, ID, "x", Agent::Claude, None).unwrap();
+
+        assert_eq!(changed(&mut scans), None, "never saved");
+        save();
+        assert_eq!(changed(&mut scans), Some(false));
+        for quiet in [
+            json!({"type":"cost-state"}),
+            json!({"type":"queue-operation"}),
+            json!({"type":"system","subtype":"turn_duration"}),
+            json!({"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}),
+            json!({"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"sub"}]}}),
+            json!({"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued"}}),
+            json!({"type":"user","message":{"content":"<command-name>/model</command-name>"}}),
+        ] {
+            add(&line(quiet.clone()));
+            assert_eq!(changed(&mut scans), Some(false), "{quiet}");
+        }
+        // A half-written line is read once it is whole.
+        let reply = line(json!({"type":"assistant","message":{"model":"claude","content":[{"type":"tool_use","name":"Edit"}]}}));
+        add(&reply[..20]);
+        assert_eq!(changed(&mut scans), Some(false));
+        add(&reply[20..]);
+        assert_eq!(changed(&mut scans), Some(true));
+        assert_eq!(changed(&mut HashMap::new()), Some(true), "and after a Mulpex restart");
+        save();
+        assert_eq!(changed(&mut scans), Some(false));
+        add(&line(json!({"type":"user","origin":{"kind":"human"},"message":{"content":"more"}})));
+        assert_eq!(changed(&mut scans), Some(true));
+        // Saved by hand-copy: no `.json`.
+        std::fs::remove_file(out.join(format!("{ID}.json"))).unwrap();
+        assert_eq!(changed(&mut scans), Some(true));
+        // This machine's copy is gone or shorter: nothing new here.
+        std::fs::remove_file(&local).unwrap();
+        assert_eq!(changed(&mut HashMap::new()), Some(false));
+        delete_in(&out, ID).unwrap();
+        assert_eq!(changed(&mut scans), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

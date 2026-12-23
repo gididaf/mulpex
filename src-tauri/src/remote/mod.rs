@@ -2209,6 +2209,7 @@ mod tests {
             board_urgent: 0,
             outdated: false,
             worked: false,
+            save: None,
             closing_at: None,
             closing_by: None,
         };

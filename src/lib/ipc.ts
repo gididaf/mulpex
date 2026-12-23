@@ -66,6 +66,10 @@ export interface SessionInfo {
   outdated: boolean;
   /** It has taken a prompt: ⌘⇧R resumes it rather than starting it fresh. */
   worked: boolean;
+  /** Its conversation was saved with ⌘S or loaded with ⌘L: when (epoch seconds),
+   *  and whether it had a new turn since. Null when it has no save; absent from
+   *  an older remote host. */
+  save?: { at: number; changed: boolean } | null;
   /** It closed itself (`hub_close` "self") and will be closed at this moment
    *  (epoch ms): the pane's countdown banner and the row's timer. */
   closing_at: number | null;

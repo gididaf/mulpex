@@ -85,6 +85,15 @@ impl From<mulpex_core::agent::Agent> for SessionKind {
     }
 }
 
+/// A row's conversation has a ⌘S save (`saves::watch_marks`): the sidebar's disk icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct SaveMark {
+    /// Unix seconds of the last ⌘S.
+    pub at: u64,
+    /// The conversation had a new turn since: worth saving again.
+    pub changed: bool,
+}
+
 /// One session as the sidebar shows it.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct SessionInfo {
@@ -133,6 +142,9 @@ pub struct SessionInfo {
     /// It has taken a prompt, so ⌘⇧R resumes its conversation; otherwise ⌘⇧R
     /// starts it fresh.
     pub worked: bool,
+    /// Its conversation was saved with ⌘S (or loaded with ⌘L), and whether it
+    /// moved on since. `None`: never saved, or the save was deleted.
+    pub save: Option<SaveMark>,
     /// It closed itself (`hub_close` "self") and will be closed at this moment
     /// (epoch ms): the pane's countdown banner and the row's timer. `None`
     /// otherwise.

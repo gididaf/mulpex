@@ -415,6 +415,7 @@ pub fn run() {
             remote::init(app.handle().clone());
             remote::client::init(app.handle().clone());
             hub::start(app.handle().clone());
+            saves::watch_marks(app.handle().clone());
             instance::watch_focus(app.handle().clone());
             Ok(())
         })

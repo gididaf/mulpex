@@ -96,6 +96,23 @@ repos untouched; ⌘L no longer lists them.
   "Other". Read by `e.code`, so it works on the Hebrew layout.
 - The saves can't be read, or a remote host doesn't answer within 2 s → a new claude, no popup.
 
+## The disk icon on a row (since 2026-12-23)
+
+- A claude or local coder whose conversation has a save shows a **disk** in the sidebar: gray while the
+  save is up to date, **amber with a dot** once the conversation moved on, so you know to ⌘S again. A
+  click opens the ⌘S popup; hover says when it was saved. Any save counts (IN PROGRESS or done); no
+  save, or one deleted in ⌘L, no icon. A muted row's is dimmed with the row. Not on the phone.
+- **Changed = a new turn after the saved bytes** (`saves::mark`): a typed prompt, or any reply or tool
+  call of the model — so hub mail and background work count, and so does the end of an answer that was
+  still being written when it was saved.
+- **Not file growth:** resuming and closing append bookkeeping lines (measured: `cost-state`,
+  `last-prompt`, `queue-operation`), which would turn every loaded session amber at once. Subagent
+  lines, `<synthetic>` replies, a compact's summary and slash commands don't count either.
+- The copy is a prefix of the transcript, so the check starts at the save's `size` and reads only what
+  was added since the last look; it stops at the first turn. It runs on its own thread
+  (`saves::watch_marks`, 1 s), with no file read under the workspace lock — the first look can be
+  tens of MB. Nothing is stored, so it is right again after any restart.
+
 ## Load (Enter)
 
 - **Already open in a row** (`session_id` matches) → that row comes to the front; two claudes on
