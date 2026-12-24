@@ -1,8 +1,9 @@
 <script lang="ts">
   // ⌘O on a remote host: open a project on THAT machine. There is no native
   // folder dialog onto another disk, so this lists the host's recent projects
-  // and lets you walk its folders (`browse_dir`, run there).
-  import { browseDir, listRecentProjects, type DirListing } from "../ipc";
+  // and lets you walk its folders (`browse_dir`, run there)
+  // or make a new one (`make_dir`) and step into it.
+  import { browseDir, listRecentProjects, makeDir, type DirListing } from "../ipc";
   import { hostName } from "../hosts";
 
   let {
@@ -19,10 +20,14 @@
   let dir = $state<DirListing | null>(null);
   let typed = $state("");
   let error = $state("");
+  // The "New folder" name box: null while closed.
+  let newName = $state<string | null>(null);
+  let making = $state(false);
   let sheet: HTMLDivElement | undefined = $state();
 
   async function go(path: string) {
     error = "";
+    newName = null;
     try {
       dir = await browseDir(path, host);
       typed = dir.path;
@@ -30,6 +35,30 @@
       error = String(e);
     }
   }
+
+  async function make() {
+    if (!dir || making || !newName?.trim()) return;
+    error = "";
+    making = true;
+    try {
+      dir = await makeDir(dir.path, newName, host);
+      typed = dir.path;
+      newName = null;
+      sheet?.focus();
+    } catch (e) {
+      error = String(e);
+    } finally {
+      making = false;
+    }
+  }
+
+  function cancelNew() {
+    newName = null;
+    error = "";
+    sheet?.focus();
+  }
+
+  const focusOnMount = (el: HTMLInputElement) => el.focus();
 
   $effect(() => {
     listRecentProjects(host)
@@ -87,7 +116,33 @@
         }}
       />
       <button class="primary" disabled={!dir} onclick={() => dir && onopen(dir.path, host)}>Open this folder</button>
+      <button class="new" disabled={!dir} onclick={() => (newName === null ? (newName = "") : cancelNew())}>New folder</button>
     </div>
+    {#if newName !== null}
+      <div class="row naming">
+        <input
+          bind:value={newName}
+          use:focusOnMount
+          dir="auto"
+          placeholder="Name of the new folder"
+          aria-label="Name of the new folder"
+          spellcheck="false"
+          onkeydown={(e) => {
+            if (e.isComposing) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void make();
+            } else if (e.key === "Escape") {
+              // Closes the name box only, not the whole dialog.
+              e.preventDefault();
+              e.stopPropagation();
+              cancelNew();
+            }
+          }}
+        />
+        <button class="primary" disabled={!newName.trim() || making} onclick={make}>Create</button>
+      </div>
+    {/if}
     {#if dir}
       <div class="list">
         {#if dir.parent}
@@ -209,6 +264,16 @@
   button.primary {
     border-color: var(--border-focus);
     flex: none;
+  }
+  button.new {
+    flex: none;
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .row.naming {
+    margin-top: 0.4rem;
   }
   .error {
     color: #f85149;

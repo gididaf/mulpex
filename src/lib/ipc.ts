@@ -244,6 +244,9 @@ export interface DirListing {
   dirs: string[];
 }
 export const browseDir = (path: string, host: number) => call<DirListing>("browse_dir", { path }, host);
+/** Make the folder `name` inside `path` on `host`; returns the new folder's listing. */
+export const makeDir = (path: string, name: string, host: number) =>
+  call<DirListing>("make_dir", { path, name }, host);
 
 /** Whether Mulpex has Full Disk Access (applies only after a relaunch). */
 export const hasFullDiskAccess = () => invoke<boolean>("has_full_disk_access");

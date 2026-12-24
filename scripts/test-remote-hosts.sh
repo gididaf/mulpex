@@ -194,4 +194,25 @@ req '{"op":"open","label":"after","seed":"echo new run"}'
 sleep 14
 check "the host restarted" 1
 
+# "New folder" in that same dialog: made on the host, stepped into, and opened.
+# Last, because it leaves the Mac on another project. Esc closes only the name
+# box, and a name already taken is an error that changes nothing.
+UI="$WORK/B/dump/ui.txt"
+drive '{"click":".hosts .host","text":"◆"}'
+drive '{"menu":"open_project"}'
+drive "{\"focus\":\".sheet input\",\"type\":\"$WORK/proj\",\"key\":{\"key\":\"Enter\"}}"
+drive '{"click":"button.new"}'
+drive '{"type":"nope","key":{"key":"Escape"}}'
+grep -q '"pickerHost": 1' "$UI" && [ ! -e "$WORK/proj/nope" ] && echo "  ✓ Esc closed only the name box" || { echo "  ✗ Esc in the name box"; FAIL=1; }
+mkdir "$WORK/proj/taken"
+drive '{"click":"button.new"}'
+drive '{"type":"taken"}'
+drive '{"key":{"key":"Enter"}}'
+grep -q 'already exists here' "$UI" && echo "  ✓ a taken name is refused" || { echo "  ✗ a taken name was not refused"; FAIL=1; }
+drive '{"type":"חדש new"}'
+drive '{"key":{"key":"Enter"}}'
+[ -d "$WORK/proj/חדש new" ] && echo "  ✓ New folder made it on the host" || { echo "  ✗ New folder made nothing"; FAIL=1; }
+drive '{"click":"button.primary","text":"Open this folder"}'; sleep 3
+grep -q "/proj/חדש new$" "$WORK/A/open.txt" && echo "  ✓ …and it opened there" || { echo "  ✗ the new folder did not open on the host"; FAIL=1; }
+
 [ "$FAIL" = 0 ] && echo "all IDENTICAL" || { echo "FAILED — logs in $WORK (KEEP=1 keeps them)"; exit 1; }

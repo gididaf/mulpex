@@ -261,6 +261,7 @@ pub fn run() {
             commands::resize_terminals,
             commands::geometry_take_back,
             commands::browse_dir,
+            commands::make_dir,
             commands::remote_snapshot_reply,
             commands::debug_dump_enabled,
             commands::debug_dump,

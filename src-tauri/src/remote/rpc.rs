@@ -90,6 +90,7 @@ pub const ALLOWED: &[&str] = &[
     "live_token_get",
     "live_token_switch",
     "browse_dir",
+    "make_dir",
     "checkpoint_stop",
     "checkpoint_progress",
     "checkpoint_cancel",
@@ -321,6 +322,7 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
         "live_token_get" => out(c::live_token_get()),
         "live_token_switch" => out(c::live_token_switch(arg(args, "id")?)?),
         "browse_dir" => out(c::browse_dir(arg(args, "path")?)?),
+        "make_dir" => out(c::make_dir(arg(args, "path")?, arg(args, "name")?)?),
         // ⌘⇧Q on a remote tab: the remote desktop runs the panel, this host
         // stops its own claudes. It always ends in a restart nobody here will
         // answer a "Wake all" for, so the checkpoint wakes by itself.

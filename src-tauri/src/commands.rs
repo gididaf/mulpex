@@ -649,6 +649,48 @@ pub fn browse_dir(path: String) -> Result<DirListing, String> {
     })
 }
 
+/// Make the folder `name` inside `path`, for the same picker; returns the new
+/// folder's own listing, so the picker can step into it. `name` is one folder,
+/// never a path, and one that exists already is an error, not a success.
+#[tauri::command]
+pub fn make_dir(path: String, name: String) -> Result<DirListing, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Type a name for the folder.".into());
+    }
+    if name == "." || name == ".." || name.contains(['/', '\0']) {
+        return Err(format!("\"{name}\" can't be a folder name."));
+    }
+    let dir = std::path::Path::new(&path).join(name);
+    std::fs::create_dir(&dir).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("\"{name}\" already exists here."),
+        _ => format!("{}: {e}", dir.display()),
+    })?;
+    browse_dir(dir.display().to_string())
+}
+
+#[cfg(test)]
+mod make_dir_tests {
+    use super::make_dir;
+
+    #[test]
+    fn makes_one_folder_and_lists_it() {
+        let root = std::env::temp_dir().join(format!("mulpex-mkdir-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let at = root.display().to_string();
+
+        let made = make_dir(at.clone(), " משחק new ".into()).unwrap();
+        assert!(made.path.ends_with("/משחק new") && made.dirs.is_empty());
+        assert!(root.join("משחק new").is_dir());
+        assert!(make_dir(at.clone(), "משחק new".into()).is_err(), "already there");
+        for bad in ["", "  ", ".", "..", "a/b", "/tmp/x", "../x"] {
+            assert!(make_dir(at.clone(), bad.into()).is_err(), "{bad:?}");
+        }
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
 /// The frontend's answer to a `host-serialize` (`remote/desktop.rs`): one
 /// xterm's screen and scrollback, serialized at stream offset `offset`.
 #[tauri::command]

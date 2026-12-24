@@ -2016,6 +2016,7 @@
           if (a.context) el?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }));
           else el?.click();
         }
+        if (a.focus) document.querySelector<HTMLElement>(a.focus)?.focus();
         if (a.type != null) {
           const el = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
           if (el && "value" in el) {

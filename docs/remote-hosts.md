@@ -34,7 +34,9 @@ Mac:  frontend ─ ipc.ts call() ─► host_invoke ─► remote/client.rs ─w
 - **Frontend**:
   - `hosts.ts`: the vocabulary.
   - `remoteHosts.ts`: the lifecycle.
-  - `HostSwitcher.svelte`, `ConnectHostDialog.svelte`, `RemoteProjectPicker.svelte`.
+  - `HostSwitcher.svelte`, `ConnectHostDialog.svelte`, `RemoteProjectPicker.svelte` (⌘O on a host:
+    recents, folder walking via `browse_dir`, and **New folder** via `make_dir` — one folder name,
+    never a path; an existing one is an error — which then steps into the new folder).
   - `ipc.ts::call`: the one router.
   - `terminals.ts`: mirrors, `serialize`, the geometry lock.
 
