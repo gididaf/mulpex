@@ -15,8 +15,11 @@ doc *before* the code:
 Everything else about this directory — dropped paths (bracketed paste, and why the trailing space is
 *inside* the markers), the sidebar's claudes-then-terminals split and its right-click menu, mute
 ordering, drag-to-reorder clamping, the tab badges (two counts, plus ▤ for pending Board column proposals), the dock badge and notifications, and why
-the hub panel is Messages-only, and the always-shown side panel (Board ⌘⇧B with the questions strip, ⌘⇧A · Docs ⌘⇧F · Pins ⌘⇧P · Explain ⌘⇧E) — is in
+the hub panel is Messages-only, and the always-shown side panel (Board ⌘⇧B with the questions strip, ⌘⇧A · Docs ⌘⇧F · Roles ⌘⇧L · Pins ⌘⇧P · Explain ⌘⇧E) — is in
 [../docs/frontend.md](../docs/frontend.md).
+
+**An empty role is a sidebar row with no process** (`SessionInfo.role.held === false`): never attach,
+send to, resize or count it as running. → [../docs/roles.md](../docs/roles.md)
 
 **`DocsTab.svelte` must stay mounted, its iframes never reordered**: a moved or remounted iframe
 reloads and loses an unsaved edit. → [../docs/docs-sheets.md](../docs/docs-sheets.md)

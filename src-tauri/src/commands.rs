@@ -11,6 +11,7 @@ use crate::snapshot::{
     AgentStatus, BootstrapInfo, ClaudeStatus, HubSnapshot, ProjectHandle, SessionInfo, WorkspaceInfo,
 };
 use mulpex_core::agent::Agent;
+use crate::roles::Settings;
 use crate::state::{AppState, Core};
 
 /// Every open project + the active handle, for the frontend's initial paint.
@@ -383,6 +384,120 @@ pub fn docs_delete(state: State<AppState>, project_handle: ProjectHandle, url: S
 pub fn docs_refresh(state: State<AppState>, project_handle: ProjectHandle) -> Result<(), String> {
     docs_of(&state, project_handle)?.refresh();
     Ok(())
+}
+
+/// Run `f` on the project's `Core`, under the workspace lock.
+fn on_core<T>(
+    state: &State<AppState>,
+    handle: ProjectHandle,
+    f: impl FnOnce(&mut crate::state::Core) -> Result<T, String>,
+) -> Result<T, String> {
+    f(state.ws.lock().unwrap().project_mut(handle).ok_or("that project is closed")?)
+}
+
+/// The project's roles and role drafts (`roles.rs`); null when it is closed.
+/// `roles-changed` follows any change from the poll loop.
+#[tauri::command]
+pub fn roles_get(state: State<AppState>, project_handle: ProjectHandle) -> serde_json::Value {
+    on_core(&state, project_handle, |c| Ok(c.roles_view())).unwrap_or(serde_json::Value::Null)
+}
+
+/// One role or draft: its files, and what changed since the user last looked.
+#[tauri::command]
+pub fn role_read(state: State<AppState>, project_handle: ProjectHandle, slug: String) -> Result<serde_json::Value, String> {
+    on_core(&state, project_handle, |c| c.role_detail(&slug))
+}
+
+/// "Make this a role…": the claude on `id` drafts its own job. Returns the slug.
+#[tauri::command]
+pub fn role_from_row(
+    state: State<AppState>,
+    project_handle: ProjectHandle,
+    id: usize,
+    name: String,
+    words: String,
+    settings: Settings,
+) -> Result<String, String> {
+    on_core(&state, project_handle, |c| c.role_from_row(id, &name, &words, settings))
+}
+
+/// New role: a fresh claude asks what it needs and drafts it.
+#[tauri::command]
+pub fn role_new(
+    state: State<AppState>,
+    project_handle: ProjectHandle,
+    name: String,
+    words: String,
+    settings: Settings,
+) -> Result<SessionInfo, String> {
+    on_core(&state, project_handle, |c| c.role_new(&name, &words, settings))
+}
+
+/// Create the role a draft holds: `{id, held, ignored}`.
+#[tauri::command]
+pub fn role_create(
+    state: State<AppState>,
+    project_handle: ProjectHandle,
+    slug: String,
+    name: String,
+    desc: String,
+    settings: Settings,
+    take: bool,
+) -> Result<serde_json::Value, String> {
+    on_core(&state, project_handle, |c| c.role_create(&slug, &name, &desc, settings, take))
+}
+
+/// Send a draft back to the claude that wrote it.
+#[tauri::command]
+pub fn role_ask_changes(state: State<AppState>, project_handle: ProjectHandle, slug: String, text: String) -> Result<(), String> {
+    on_core(&state, project_handle, |c| c.role_ask_changes(&slug, &text))
+}
+
+#[tauri::command]
+pub fn role_discard(state: State<AppState>, project_handle: ProjectHandle, slug: String) -> Result<(), String> {
+    on_core(&state, project_handle, |c| c.role_discard(&slug))
+}
+
+/// Put a fresh claude on an empty role. `anyway`: the user was asked about
+/// another computer running it.
+#[tauri::command]
+pub fn role_start(state: State<AppState>, project_handle: ProjectHandle, slug: String, anyway: bool) -> Result<SessionInfo, String> {
+    on_core(&state, project_handle, |c| c.role_start(&slug, anyway, true))
+}
+
+/// `action`: `start` (save the notes first), `now`, `cancel`.
+#[tauri::command]
+pub fn role_handover(state: State<AppState>, project_handle: ProjectHandle, slug: String, action: String) -> Result<(), String> {
+    on_core(&state, project_handle, |c| c.role_handover(&slug, &action))
+}
+
+#[tauri::command]
+pub fn role_settings(
+    state: State<AppState>,
+    project_handle: ProjectHandle,
+    slug: String,
+    name: String,
+    desc: String,
+    settings: Settings,
+) -> Result<(), String> {
+    on_core(&state, project_handle, |c| c.role_settings(&slug, &name, &desc, settings))
+}
+
+/// The user has seen the role's changes (OK).
+#[tauri::command]
+pub fn role_seen(state: State<AppState>, project_handle: ProjectHandle, slug: String) -> Result<(), String> {
+    on_core(&state, project_handle, |c| c.role_seen(&slug))
+}
+
+/// Put one file of the role back as the user last saw it.
+#[tauri::command]
+pub fn role_undo(state: State<AppState>, project_handle: ProjectHandle, slug: String, path: String) -> Result<(), String> {
+    on_core(&state, project_handle, |c| c.role_undo(&slug, &path))
+}
+
+#[tauri::command]
+pub fn role_delete(state: State<AppState>, project_handle: ProjectHandle, slug: String) -> Result<(), String> {
+    on_core(&state, project_handle, |c| c.role_delete(&slug))
 }
 
 /// The project's Board (`board.rs`), plus `sending`: the claudes a message

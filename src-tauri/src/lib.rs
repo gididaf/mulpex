@@ -21,6 +21,7 @@ mod docs;
 mod pty;
 mod ptyd;
 mod remote;
+mod roles;
 mod explain;
 mod fda;
 mod handoff_doc;
@@ -92,6 +93,7 @@ fn is_forwarded(id: &str) -> bool {
             | "show_board"
             | "show_docs"
             | "show_questions"
+            | "show_roles"
             | "request_compact"
             | "ask_all"
             | "minimize"
@@ -245,6 +247,19 @@ pub fn run() {
             commands::docs_remove,
             commands::docs_delete,
             commands::docs_refresh,
+            commands::roles_get,
+            commands::role_read,
+            commands::role_from_row,
+            commands::role_new,
+            commands::role_create,
+            commands::role_ask_changes,
+            commands::role_discard,
+            commands::role_start,
+            commands::role_handover,
+            commands::role_settings,
+            commands::role_seen,
+            commands::role_undo,
+            commands::role_delete,
             commands::board_get,
             commands::board_archived,
             commands::board_edit,

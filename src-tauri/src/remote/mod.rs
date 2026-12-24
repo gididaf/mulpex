@@ -617,6 +617,12 @@ pub fn project_view(
                 "board_unread": s.board_unread,
                 "board_urgent": s.board_urgent,
                 "questions": questions,
+                // A saved job (docs/roles.md). `held: false`: nobody is on it,
+                // so the phone offers Start instead of a chat.
+                "role": s.role.as_ref().map(|r| json!({
+                    "slug": r.slug, "desc": r.desc, "held": r.held, "mail": r.mail,
+                    "missing": r.missing, "known_here": r.known_here,
+                })),
             })
         })
         .collect();
@@ -1467,6 +1473,21 @@ impl Server {
                 let msg = json!({"t": "typed", "rid": rid, "ok": ok, "why": why, "value": value});
                 self.send_sealed(ws, cid, &msg.to_string())?;
             }
+            // Start on an empty role (docs/roles.md): the desktop's own `Core`
+            // call, without pulling this Mulpex's window to the new row.
+            Some("role-start") => {
+                let rid = req.get("rid").and_then(Value::as_str).unwrap_or("").chars().take(64).collect::<String>();
+                let handle = req.get("handle").and_then(Value::as_u64).unwrap_or(0);
+                let slug = req.get("slug").and_then(Value::as_str).unwrap_or("").to_string();
+                let anyway = req.get("anyway").and_then(Value::as_bool).unwrap_or(false);
+                let result = with_core(handle, |c| c.role_start(&slug, anyway, false))
+                    .unwrap_or_else(|| Err("That project is closed".into()));
+                let msg = match result {
+                    Ok(info) => json!({"t": "typed", "rid": rid, "ok": true, "id": info.id}),
+                    Err(why) => json!({"t": "typed", "rid": rid, "ok": false, "why": why}),
+                };
+                self.send_sealed(ws, cid, &msg.to_string())?;
+            }
             // An async question answered or dismissed on the phone: the same
             // `Core` calls as the desktop's card (docs/hub.md "Async questions").
             Some(t @ ("question-answer" | "question-dismiss")) => {
@@ -2212,12 +2233,25 @@ mod tests {
             save: None,
             closing_at: None,
             closing_by: None,
+            role: None,
+        };
+        let empty = crate::snapshot::RoleMark {
+            slug: "deployer".into(),
+            desc: String::new(),
+            held: false,
+            mail: 2,
+            changed: false,
+            missing: false,
+            handover: None,
+            known_here: true,
         };
         let sessions = vec![
             mk(1, SessionKind::Claude, None),
             mk(2, SessionKind::Claude, Some("boom")),
             mk(3, SessionKind::Shell, None),
             mk(4, SessionKind::Codex, None),
+            // An empty role: a row with no process behind it.
+            SessionInfo { role: Some(empty), ..mk(5, SessionKind::Claude, None) },
         ];
         let snap = HubSnapshot {
             statuses: vec![StatusEntry {
@@ -2250,6 +2284,9 @@ mod tests {
         assert_eq!((&v["sessions"][3]["kind"], &v["sessions"][3]["agent"]), (&json!("claude"), &json!("codex")));
         assert!(v["sessions"][2]["agent"].is_null());
         assert_eq!(v["sessions"][0]["questions"], json!([]));
+        assert!(v["sessions"][0]["role"].is_null());
+        assert!(v["sessions"][4]["status"].is_null());
+        assert_eq!((&v["sessions"][4]["role"]["held"], &v["sessions"][4]["role"]["mail"]), (&json!(false), &json!(2)));
 
         // Open async questions ride on their claude's row, oldest first.
         let dir = std::env::temp_dir().join(format!("mpx-view-q-{}", std::process::id()));

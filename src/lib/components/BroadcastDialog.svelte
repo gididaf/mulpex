@@ -60,6 +60,12 @@
     return out;
   }
 
+  /** The ones holding a role (docs/roles.md): "Only roles" asks just these. */
+  const hasRole = (h: number, id: number) => !!$projects.get(h)?.sessions.find((s) => s.id === id)?.role?.held;
+  const holders = $derived(targets.filter((t) => hasRole(t.handle, t.id)));
+  const rolesPicked = $derived(
+    holders.length > 0 && picked.size === holders.length && holders.every((t) => picked.has(key(t.handle, t.id))),
+  );
   const allPicked = $derived(targets.length > 0 && picked.size === targets.length);
 
   function toggle(k: string) {
@@ -162,10 +168,21 @@
       {#if targets.length === 0}
         <p class="note">No claudes are running.</p>
       {:else}
-        <label class="all">
-          <input type="checkbox" checked={allPicked} onchange={toggleAll} />
-          All claudes ({picked.size} / {targets.length})
-        </label>
+        <div class="all">
+          <label>
+            <input type="checkbox" checked={allPicked} onchange={toggleAll} />
+            All claudes ({picked.size} / {targets.length})
+          </label>
+          {#if holders.length}
+            <button
+              class="only"
+              class:on={rolesPicked}
+              aria-pressed={rolesPicked}
+              title={rolesPicked ? "Back to every claude" : "Ask only the claudes that hold a role"}
+              onclick={() => (picked = new Set((rolesPicked ? targets : holders).map((t) => key(t.handle, t.id))))}
+            >⚑ Only roles ({holders.length})</button>
+          {/if}
+        </div>
         <div class="list">
           {#each group(targets) as g (g.project)}
             <div class="proj">{g.project}</div>
@@ -174,6 +191,7 @@
                 <input type="checkbox" checked={picked.has(key(t.handle, t.id))} onchange={() => toggle(key(t.handle, t.id))} />
                 <span class="dot {t.status}"></span>
                 <span class="id">{addrIn($projects.get(t.handle)?.sessions ?? [], t.id)}</span>
+                {#if hasRole(t.handle, t.id)}<span class="flag" title="Holds a role">⚑</span>{/if}
                 {#if t.name}<span class="name" dir="auto">{t.name}</span>{/if}
               </label>
             {/each}
@@ -315,8 +333,33 @@
   .all {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 0.4rem;
     color: var(--text-dim);
+  }
+  .all label {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .only {
+    padding: 0.1rem 0.6rem;
+    border: 1px solid var(--border);
+    border-radius: 1rem;
+    background: none;
+    color: var(--text-dim);
+    font: inherit;
+    cursor: pointer;
+  }
+  .only.on {
+    border-color: var(--border-focus);
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    color: var(--text);
+  }
+  .flag {
+    flex: none;
+    color: var(--accent);
+    font-size: 0.75rem;
   }
   .list {
     flex: 1 1 auto;

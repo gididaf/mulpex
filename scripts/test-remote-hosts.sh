@@ -113,6 +113,31 @@ if [ -n "${CLAUDE:-}" ]; then
   check "a real claude TUI" 3
 fi
 
+# A role nobody is on (docs/roles.md): the host's row shows on this Mac with
+# Start and no terminal behind it, and Start puts a claude on it ON the host.
+# It ran there once before, or Start would ask about "another computer".
+if command -v claude >/dev/null; then
+  mkdir -p "$WORK/proj/mulpex/roles/deployer" "$WORK/A/drive"
+  echo "# Deployer" >"$WORK/proj/mulpex/roles/deployer/ROLE.md"
+  echo '{"v":1,"name":"Deployer","desc":"Deploys","agent":"claude"}' >"$WORK/proj/mulpex/roles/deployer/role.json"
+  sleep 4
+  on_a() { printf '%s' "$1" >"$WORK/A/drive/$(date +%s%N).json"; sleep 4; }
+  on_a '{"invoke":"role_start","args":{"projectHandle":1,"slug":"deployer","anyway":true}}'
+  ROLE_ID=$(python3 -c 'import json,glob,sys; print([s["id"] for s in json.load(open(glob.glob(sys.argv[1]+"/A/roles/*.json")[0]))["seats"]][0])' "$WORK")
+  on_a "{\"invoke\":\"close_session\",\"args\":{\"projectHandle\":1,\"id\":$ROLE_ID}}"
+  row() { python3 -c 'import json,sys; print(next((r for r in json.load(open(sys.argv[1]))["rows"] if "Deployer" in r), "none"))' "$WORK/B/dump/ui.txt"; }
+  mkdir -p "$WORK/B/drive"
+  case "$(row)" in *Start*) echo "  ✓ the host's empty role shows on this Mac: $(row)" ;; *) echo "  ✗ no empty role on this Mac: $(row)"; FAIL=1 ;; esac
+  printf '{"click":".row .body","text":"Deployer"}' >"$WORK/B/drive/$(date +%s%N).json"; sleep 2
+  grep -q 'Nobody is on this role now' "$WORK/B/dump/ui.txt" && echo "  ✓ …and its card instead of a terminal" || { echo "  ✗ no card for the empty role"; FAIL=1; }
+  printf '{"click":"main .card button.main"}' >"$WORK/B/drive/$(date +%s%N).json"; sleep 8
+  if [ -s "$(SD)/pids/$ROLE_ID" ] || [ -s "$WORK/B/dump/4294967297-$ROLE_ID.txt" ]; then
+    case "$(row)" in *Start*) echo "  ✗ still empty after Start"; FAIL=1 ;; *) echo "  ✓ Start from this Mac put a claude on it, on the host" ;; esac
+  else
+    echo "  ✗ Start from this Mac started nothing"; FAIL=1
+  fi
+fi
+
 # The Mac's own UI, driven like a user (MULPEX_DEBUG_DUMP's `drive/` queue):
 # host button, ⌘O, Open this folder — the project must open ON THE HOST (it
 # once opened on the Mac: the picker closed before the host was read).

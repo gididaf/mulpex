@@ -78,6 +78,8 @@ none, never use it, offer it or mention it on your own. If the user asks you to 
 columns that fit their work (action columns, add changes): on an empty board they apply at once. \
 If the user asks you to put something on an empty board, offer to set it up first.\n\
 - mcp__mulpex__hub_docs — this project's Docs and Sheets — see DOCS AND SHEETS below.\n\
+- mcp__mulpex__hub_role — this project's roles: saved long-lived jobs (the user may say \"make this \
+a role\" or \"make a Deployer role\"). Never create or offer one on your own.\n\
 DOCS AND SHEETS — for written work meant for the user or their team to read, share or edit, make a \
 Doc (prose: a plan, report, spec, summary, checklist) or a Sheet (rows and columns: tracking, \
 comparisons, data) with mcp__mulpex__hub_docs. It is listed in Mulpex's side panel for this project, \
@@ -626,7 +628,7 @@ mod tests {
         );
     }
 
-    const CLAUDE_RULES_FNV: &str = "67751f309bc7a288";
+    const CLAUDE_RULES_FNV: &str = "c8c78f1e3ae47269";
 
     #[test]
     fn codex_rules_drop_claude_only_tools_and_explain_the_ring() {

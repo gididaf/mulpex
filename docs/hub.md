@@ -34,7 +34,9 @@ against the *local* hub:
   [the 30-minute cap, and how the arming moved off the model](#the-30-minute-cap-and-how-the-arming-moved-off-the-model).
   The `UserPromptSubmit` arm nudge survives as the **crash-only fallback**: it still fires only
   while `listener_armed(ctx)` is false (i.e. `state_dir/armed/<id>`'s mtime is stale), which the
-  living listener refreshes every second — so it is silent in normal operation and comes back on
+  living listener refreshes every second (and not in a claude's first 30 s: one started with a
+  task on argv prompts before Claude Code has started the monitor, and armed a second listener —
+  `hook::just_started`) — so it is silent in normal operation and comes back on
   its own if the monitor dies or a Claude Code version drops the feature. One more trigger since
   the deaf-instance fix: the turn on which Claude Code reports a Monitor ending, when no listener
   process holds `listeners/<id>` (see "A Monitor ending is a turn that may re-arm" below). *(`hub_spawn` children
@@ -867,6 +869,8 @@ not, so pushing into the inbox is the durable way to watch something.
 `broadcast.rs` sends one question to the picked claudes of every open project, through
 `send_app_message` like the senders above.
 
+- **⚑ Only roles (N)** picks exactly the claudes that hold a role ([roles.md](roles.md)); hidden when
+  there are none. It is only a selection: the backend gets the same `targets`.
 - **It follows the host in front.** With Local in front it asks this Mulpex's claudes; with a remote
   host in front, that host's (`broadcast_*` are allowed in `remote/rpc.rs`, and `client.rs::lower`
   translates `targets[].handle`). The round and its Sonnet summary run on that host;

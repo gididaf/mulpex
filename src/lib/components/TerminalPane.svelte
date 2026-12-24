@@ -1,15 +1,16 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { projects, activeProject, activeId, saves, toast, daemonLost } from "../stores";
+  import { projects, activeProject, activeId, saves, toast, daemonLost, isEmptyRole } from "../stores";
   import { terminals } from "../terminals";
   import TerminalView from "./TerminalView.svelte";
   import RightPanel from "./RightPanel.svelte";
-  import { rightPanel } from "../rightPanel";
+  import { rightPanel, tabsWidth, panelWidth } from "../rightPanel";
   import SaveOverlay from "./SaveOverlay.svelte";
   import { activeHost, activeHostOnline, geometryDriver, hostName, hosts } from "../hosts";
   import { claimHost } from "../remoteHosts";
   import { geometryTakeBack, cancelSelfClose } from "../ipc";
   import Countdown from "./Countdown.svelte";
+  import RoleCard from "./RoleCard.svelte";
 
   let {
     onsaveclose,
@@ -27,10 +28,11 @@
 
   // Every session across ALL open projects, so background projects' terminals
   // stay mounted (alive-while-hidden). Only the active project's active session
-  // is visible; the rest are visibility:hidden but keep rendering.
+  // is visible; the rest are visibility:hidden but keep rendering. A role with
+  // nobody on it has no process, so it must never get an xterm.
   const all = $derived(
     [...$projects.values()].flatMap((p) =>
-      p.sessions.map((s) => ({
+      p.sessions.filter((s) => !isEmptyRole(s)).map((s) => ({
         handle: p.handle,
         id: s.id,
         kind: s.kind,
@@ -39,12 +41,12 @@
     ),
   );
   // A claude that closed itself: shown for a few seconds first (state.rs SELF_CLOSE_GRACE).
-  const closingRow = $derived(
+  const activeRow = $derived(
     $activeId != null ? $activeProject?.sessions.find((s) => s.id === $activeId) : undefined,
   );
-  const closingAt = $derived(closingRow?.closing_at ?? null);
+  const closingAt = $derived(activeRow?.closing_at ?? null);
   // Another instance closed it (hub_close found it busy and waited): say who.
-  const closingBy = $derived(closingRow?.closing_by ?? null);
+  const closingBy = $derived(activeRow?.closing_by ?? null);
   const activeEmpty = $derived(($activeProject?.sessions.length ?? 0) === 0);
   // Remote Hosts: who sizes the panes in front, and whether their host is up.
   const hostSt = $derived($activeHost ? $hosts.get($activeHost) : undefined);
@@ -86,6 +88,10 @@
           ◆ {hostName($activeHost)} is {hostSt?.state === "connecting" ? "connecting…" : "not reachable"}{hostSt?.error ? ` — ${hostSt.error}` : ""}
         {/if}
       </div>
+    {:else if activeRow && isEmptyRole(activeRow)}
+      {#key activeRow.id}
+        <RoleCard handle={$activeProject.handle} row={activeRow} />
+      {/key}
     {:else if activeEmpty}
       <div class="empty">
         Nothing running — press ⌘T for a Claude instance, ⌘⌥T for Codex, ⌘⌥L for a local coder, ⌘⇧T for a terminal
@@ -123,7 +129,7 @@
       <div class="toast" role="status">{$toast}</div>
     {/if}
   </div>
-  <div class="side-col" style="width:{$rightPanel.frac * 100}%">
+  <div class="side-col" style="width:{panelWidth($rightPanel.frac, $tabsWidth)}">
     <RightPanel row={rowEl} />
   </div>
 </div>

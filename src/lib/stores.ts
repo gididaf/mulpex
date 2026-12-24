@@ -65,8 +65,8 @@ export const activeProject = derived(
 // ---- display order: kind split + mute sinking, and the drag clamp they imply ----
 
 /**
- * The block a row belongs to, top to bottom: unmuted claudes (0), muted claudes
- * (1), terminals (2).
+ * The block a row belongs to, top to bottom: roles (0), unmuted claudes (1),
+ * muted claudes (2), terminals (3). A role keeps its fixed place, muted or not.
  *
  * Kind is the OUTER grouping — every terminal sits below every claude, muted
  * ones included — because the two are different things you switch between, not
@@ -75,11 +75,15 @@ export const activeProject = derived(
  * silences), so a terminal's own flag is never trusted here either.
  */
 function groupOf(s: SessionInfo): number {
-  return s.kind === "shell" ? 2 : Number(s.muted);
+  return s.kind === "shell" ? 3 : s.role ? 0 : 1 + Number(s.muted);
 }
 
+/** A role with nobody on it: a row with no process, so no pane to show, type
+ *  into, restart, save or count (docs/roles.md). */
+export const isEmptyRole = (s: SessionInfo | undefined): boolean => !!s?.role && !s.role.held;
+
 /**
- * Sidebar order: claudes first (unmuted, then muted), then terminals, each block
+ * Sidebar order: roles, then claudes (unmuted, then muted), then terminals, each block
  * keeping its creation/drag order. `Array.prototype.sort` is required to be
  * stable, so a plain key sort is enough — a muted instance keeps its place
  * relative to other muted ones, and unmuting drops it straight back where it
@@ -285,12 +289,12 @@ export function dragOrder(
 }
 
 /** Whether row `from` may be dropped INTO row `target` (drag-to-nest): both
- *  claudes, the target outside `from`'s own family (a cycle), and not already
+ *  claudes, `from` not a role (a role is always top level), the target outside `from`'s own family (a cycle), and not already
  *  its parent (a drop that would only shuffle it among its siblings). */
 export function canNest(list: SessionInfo[], from: number, target: number): boolean {
   const row = list[from];
   const t = list[target];
-  if (!row || !t || row.kind === "shell" || t.kind === "shell") return false;
+  if (!row || !t || row.role || row.kind === "shell" || t.kind === "shell") return false;
   if (t.id === row.id || parentOf(list, row)?.id === t.id) return false;
   return !descendantsOf(list, row.id).some((s) => s.id === t.id);
 }
@@ -318,10 +322,18 @@ export function nestOrder(list: SessionInfo[], from: number, target: number): nu
   return rest;
 }
 
+/** The first row under the Roles block: where a row pulled out of a role's
+ *  family can start. */
+export function rolesEnd(list: SessionInfo[]): number {
+  const depths = treeDepths(list);
+  const i = list.findIndex((s) => !s.role && (depths.get(s.id) ?? 0) === 0);
+  return i < 0 ? list.length : i;
+}
+
 /** The new top-to-bottom id order after pulling nested row `from` (with its
  *  family) out to the top level, set down before row `at` — or after the last
  *  claude when `at` is `list.length`, since claudes always draw above
- *  terminals. */
+ *  terminals. Never among the roles: they are a block of their own. */
 export function unnestOrder(list: SessionInfo[], from: number, at: number): number[] {
   const ids = list.map((s) => s.id);
   if (!list[from]) return ids;
@@ -333,6 +345,7 @@ export function unnestOrder(list: SessionInfo[], from: number, at: number): numb
     const firstShell = list.findIndex((s) => s.kind === "shell");
     at = firstShell >= 0 ? firstShell : list.length;
   }
+  at = Math.max(at, rolesEnd(list));
   const moved = ids.slice(from, end);
   const rest = [...ids.slice(0, from), ...ids.slice(end)];
   rest.splice(at > from ? at - moved.length : at, 0, ...moved);

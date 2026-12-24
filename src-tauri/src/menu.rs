@@ -224,6 +224,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let show_questions = MenuItemBuilder::with_id("show_questions", "Show First Question")
         .accelerator("Cmd+Shift+A")
         .build(app)?;
+    // The project's roles (`roles.rs`, `RolesTab.svelte`). Also claimed in the
+    // webview, like the other tabs' keys.
+    let show_roles = MenuItemBuilder::with_id("show_roles", "Show Roles")
+        .accelerator("Cmd+Shift+L")
+        .build(app)?;
     // A chat about the focused claude's conversation, in Hebrew (`explain.rs`,
     // `ExplainTab.svelte`).
     let explain = MenuItemBuilder::with_id("explain", "Explain…")
@@ -283,6 +288,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .separator()
         .item(&show_board)
         .item(&show_docs)
+        .item(&show_roles)
         .item(&show_questions)
         .item(&pin)
         .item(&explain)

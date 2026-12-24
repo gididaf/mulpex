@@ -4,7 +4,7 @@
   import ExplainQuote from "./ExplainQuote.svelte";
   import { terminals } from "../terminals";
   import { renderMarkdown } from "../markdown";
-  import { activeProjectHandle, activeId, sessions } from "../stores";
+  import { activeProjectHandle, activeId, isEmptyRole, sessions } from "../stores";
   import { addr } from "../agents";
   import { IS_LINUX } from "../platform";
 
@@ -14,7 +14,7 @@
   // (and its fork); switching tabs or instances keeps it.
   const handle = $derived($activeProjectHandle);
   const id = $derived($activeId);
-  const kind = $derived(id != null ? $sessions.find((s) => s.id === id)?.kind : undefined);
+  const kind = $derived(id != null ? $sessions.find((s) => s.id === id && !isEmptyRole(s))?.kind : undefined);
   const who = $derived(id != null ? addr(kind, id) : "");
   const canAsk = $derived(id != null && kind != null && kind !== "shell");
 

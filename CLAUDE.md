@@ -26,6 +26,7 @@ reasoning in `docs/`.
 | [docs/frontend.md](docs/frontend.md) | Sidebar order (claudes above terminals), context menu, dropped paths, mute, drag-reorder, tab badges, attention/dock, hub panel, the always-shown side panel (⌘⇧B Board with the open questions in a strip on top, ⌘⇧A opens one · ⌘⇧F Docs · ⌘⇧P Pins · ⌘⇧E Explain) — Board (`hub_board`: one per project, the user's columns + descriptions claudes follow, edits told by themselves ~2 s after the user pauses (real changes only; no UPDATE button since 2026-12-02), question cards = AskUserQuestion's dialog, answered at once, images; in use only while it has columns — no on/off switch, and claudes leave an empty board alone) · Pins · Explain tabs (one global column — every PTY shares one geometry) | `src/lib/components/*`, `stores.ts`, `attention.ts`, `App.svelte` |
 | [docs/sessions.md](docs/sessions.md) | One Mulpex per home (`app.lock`; a second launch focuses the first and exits; a restart waits); finding the `claude` binary + login env; status words (`needs`/`working`); watchers vs work in flight (`watchers.txt`, agentalk); failed starts; stable instance numbers; failed restores; ⌘⇧R restart-in-place; ⌘⇧K Request Compact (checkpoint note → `/compact` → resume prompt) and the right-click auto-compact rule for an orchestrator and its claudes; the update checkpoint (every claude stops via an app-sent hub message, `checkpoint.json`, wake after relaunch once each listener is up; ⌘⇧Q Checkpoint & Quit removed 2026-11-30) | `instance.rs`, `main.rs`, `claude_bin.rs`, `pty.rs` spawn, `hook.rs` status writes, `persist.rs`, `reap_dead` |
 | [docs/hub.md](docs/hub.md) | Idle-wake listener, ⌘⇧D Ask All Claudes (`hub_reply_broadcast`), `hub_set_name`, cross-project `<project>#<n>`, `hub_spawn` + argv task delivery and its hook-side verification, `hub_close`, `hub_send` to a list (`cc`, skipped recipients) or to a sidebar name (`hub_instances` shows names), the Board (`hub_board`: what a claude sees, the outbox, the store, migration from To Do), async questions (AskUserQuestion + `metadata.source: "async"` → hook deny → the Board tab's questions strip → `[async qN]` mail) | `mcp.rs`, `hook.rs`, `registry.rs`, `state.rs` poll-loop handshakes |
+| [docs/roles.md](docs/roles.md) | ⌘⇧L Roles: a saved long-lived job of a project — a folder in the repo (`mulpex/roles/<slug>/`), a fixed sidebar row and number that outlive its claude; drafts, converting a claude, Start, hand over, diff + Undo, mail that waits; empty roles are rows without a process | `roles.rs` (both crates), `state/role_ops.rs`, `RolesTab/RoleDialog/RoleCard.svelte`, `lib/roles.ts`, `hub_role`, `reap_dead`, `next_id` |
 | [docs/shell-terminals.md](docs/shell-terminals.md) | ⌘⇧T shells, `vtgrid` transcript + screen frames, `hub_terminal_*`, is-a-command-running, killing jobs | `vtgrid.rs`, `termlog.rs`, `SessionKind`, the daemon's `DSession::kill` + `procs.rs` (tty sweep, kill sequence), terminal MCP tools |
 | [docs/remote-peers.md](docs/remote-peers.md) | `hub_remote_open`, base64-argv task delivery + its 32 k cap, the `<<<MPX …>>>` marker, screen-only reads | `remote.rs`, the remote watcher in `state.rs` |
 | [docs/explain.md](docs/explain.md) | ⌘⇧E Explain: the side panel's Explain tab is a `/btw`-style chat about a claude's conversation, answered in simple Hebrew; a hidden Sonnet `--fork-session` of the conversation writes it (streamed, markdown sanitized, hard RTL); follow-ups `--resume` that fork (cache: $0.12 vs $0.91 for a re-fork), which Mulpex deletes on close; gated on the transcript file, not `worked`. Replaced Explain Selection (2026-11-30), `/explain` (2026-10-08) and the Explainer panel before it | `explain.rs`, `explain_prompt.md`, `lib/explain.ts`, `ExplainTab.svelte`, `lib/markdown.ts`, `Core::explain_target` |
@@ -69,6 +70,8 @@ crates/mulpex-core/   headless lib: hook, mcp, persist, config (copied verbatim 
                         hook announces — docs/secrets.md)
                       + agent + codex (the `Agent` type and every Codex launch fact —
                         docs/codex.md)
+                      + roles (`roles.json`: what hooks and hub tools know about
+                        the project's roles — docs/roles.md)
                       + send (`mulpex-helper send`: a script outside any claude
                         drops mail and wakes an instance — docs/hub.md)
                       + questions (async AskUserQuestion cards: the hook saves them,
@@ -116,6 +119,8 @@ src-tauri/            the Tauri app (Rust backend)
   src/board.rs        the Board (hub_board): one per project — columns, cards, comments,
                       images, question cards, the outbox, store, To Do migration —
                       docs/hub.md + docs/frontend.md
+  src/roles.rs, state/role_ops.rs  ⌘⇧L Roles: the store, the folders, the texts claudes get;
+                      who holds one, Start, hand over — docs/roles.md
   src/docs.rs         ⌘⇧F Docs & Sheets: each project's list of pages; webdialogs.rs gives
                       pages alert/confirm/prompt on macOS — docs/docs-sheets.md
   src/remote/         ⌘⇧O Remote Control, the Mac side: connection, crypto, chat, dialogs,
@@ -140,10 +145,11 @@ src/                  Svelte/Vite frontend
   lib/stores.ts       per-project state map + derived active-project projections (PTY bytes bypass)
   lib/updater.ts      update check/download/apply + the cross-project busy-session count
   lib/pins.ts         ⌘⇧P: reads an xterm selection with its colours (also ⌘⇧E's reader)
-  lib/rightPanel.ts   the always-shown side panel: width/tab (Board + questions · Docs · Pins · Explain)
+  lib/rightPanel.ts   the always-shown side panel: width/tab (Board + questions · Docs · Roles · Pins · Explain)
   lib/board.ts        Board mirror of the backend; edits, chunked images, drops
   lib/questions.ts    async questions per project; the Board tab's strip (`QuestionsStrip.svelte`)
   lib/liveToken.ts    Live Token status per machine, for the bottom bar + the popup
+  lib/roles.ts        ⌘⇧L Roles mirror of the backend
   lib/docs.ts         ⌘⇧F Docs mirror of the backend
   lib/explain.ts      ⌘⇧E panel state; lib/markdown.ts sanitizes what the panel renders
   lib/components/*     ProjectTabBar, CommandPalette, TopBar, InstanceList, HubPanel,
@@ -288,7 +294,7 @@ stale reference resolves to a no-op) and its **own scratch dir** `temp/mulpex-<d
 
 ## Keyboard
 
-Native macOS menu accelerators (⌘T/**⌘⇧T**/⌘W/⌘R/**⌘⇧R** restart instance/**⌘S** save session/**⌘L** load session/**⌘⇧E** explain/**⌘K** secrets/**⌘⇧P** pin selection/**⌘⇧B** board/**⌘⇧F** docs/**⌘⇧A** questions/**⌘⇧K** request compact/**⌘⇧D** ask all claudes/**⌘⇧O** remote control/⌘M/⌘⇧M/⌘[ ⌘]/⌘O/⌘Q, plus **⌘⇧W** close project,
+Native macOS menu accelerators (⌘T/**⌘⇧T**/⌘W/⌘R/**⌘⇧R** restart instance/**⌘S** save session/**⌘L** load session/**⌘⇧E** explain/**⌘K** secrets/**⌘⇧P** pin selection/**⌘⇧B** board/**⌘⇧F** docs/**⌘⇧L** roles/**⌘⇧A** questions/**⌘⇧K** request compact/**⌘⇧D** ask all claudes/**⌘⇧O** remote control/⌘M/⌘⇧M/⌘[ ⌘]/⌘O/⌘Q, plus **⌘⇧W** close project,
 **⌘⌥T** new codex, **⌘⌥L** new local coder, **⌘⌥S** continue in the other agent (both also claimed in the webview by `e.code`), **⌘⇧] / ⌘⇧[** next/prev project, **⌘⇧← / ⌘⇧→** move the active project's tab and
 **⌘⇧↑ / ⌘⇧↓** move the focused instance's sidebar row, **⌘⌥[ / ⌘⌥]** previous/next remote host —
 claimed in the webview by `e.code` too, since Option changes the bracket's character) are intercepted
@@ -305,7 +311,7 @@ AppKit never falls through to the main menu. Since focus is almost always in the
 accelerator that competes with a text-editing binding is effectively dead.
 
 So **⌘⇧] / ⌘⇧[, ⌘⇧← / ⌘⇧→ and ⌘⇧↑ / ⌘⇧↓ are declared in the menu but claimed in the webview**
-(as are ⌘⇧P / ⌘⇧B / ⌘⇧F / ⌘⇧A / ⌘⇧E / ⌘⇧K / ⌘⇧D)
+(as are ⌘⇧P / ⌘⇧B / ⌘⇧F / ⌘⇧L / ⌘⇧A / ⌘⇧E / ⌘⇧K / ⌘⇧D)
 (`App.svelte::onGlobalKey`), where a DOM keydown runs *before* that default action. Matched on
 `e.code` — `e.key` is `}`/`{` for the brackets and layout-dependent. Why the brackets failed is
 *not* established (they are not a text-editing binding; AppKit matching a shifted-punctuation key

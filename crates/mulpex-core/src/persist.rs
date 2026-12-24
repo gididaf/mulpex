@@ -439,7 +439,7 @@ mod tests {
     fn save_load_round_trips_ids_names_and_mute() {
         let dir = std::env::temp_dir().join(format!("mulpex-persisttest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let store = SessionStore::new(&dir);
+        let store = SessionStore::in_home(&dir, &dir);
 
         // A tab/newline in a name is sanitized to spaces so the line format holds.
         // `uuid-d` is the awkward case: muted with no name, so the name column is
@@ -465,7 +465,7 @@ mod tests {
         // Files written before names existed are just `# dir` + bare uuids.
         let dir = std::env::temp_dir().join(format!("mulpex-legacytest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let store = SessionStore::new(&dir);
+        let store = SessionStore::in_home(&dir, &dir);
         if let Some(parent) = store.path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -482,7 +482,7 @@ mod tests {
         // which must still load as unmuted rather than being rejected.
         let dir = std::env::temp_dir().join(format!("mulpex-premutetest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let store = SessionStore::new(&dir);
+        let store = SessionStore::in_home(&dir, &dir);
         if let Some(parent) = store.path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -505,7 +505,7 @@ mod tests {
 /// store filename unique per project path without relying on `DefaultHasher`
 /// (whose output isn't guaranteed stable across builds). Also reused by the
 /// lock coordinator (`hook.rs`) to key a file path to a lock/history entry.
-pub(crate) fn fnv1a(data: &[u8]) -> u64 {
+pub fn fnv1a(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in data {
         h ^= b as u64;

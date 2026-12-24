@@ -26,6 +26,7 @@ pub mod persist;
 pub mod questions;
 pub mod registry;
 pub mod remote;
+pub mod roles;
 pub mod rules;
 pub mod secrets;
 pub mod send;

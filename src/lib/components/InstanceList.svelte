@@ -19,7 +19,15 @@
     activeProject,
     activeProjectHandle,
     wakeStuck,
+    isEmptyRole,
   } from "../stores";
+  import { said, showRole, startRole, swapNow } from "../roles";
+  import { roleHandover } from "../ipc";
+
+  const onRole = (f: (h: number) => unknown) => {
+    const h = get(activeProjectHandle);
+    if (h != null) f(h);
+  };
 
   /** The row's "?" badge: the Board tab with this claude's first question open. */
   function openQuestionsOf(id: number) {
@@ -243,7 +251,7 @@
       lastBottom = Math.max(lastBottom, r.bottom);
       if (y < r.top || y >= r.bottom) continue;
       const s = $sessions[i];
-      const root = s.kind !== "shell" && (depths.get(s.id) ?? 0) === 0;
+      const root = s.kind !== "shell" && !s.role && (depths.get(s.id) ?? 0) === 0;
       return root && y < r.top + r.height / 4 ? i : null;
     }
     return y >= lastBottom ? $sessions.length : null;
@@ -265,6 +273,12 @@
     }
     return { idx: last, below: true };
   });
+
+  /** The first row under the Roles block (a worker under a role is still in
+   *  it), or -1 when there is no such block or nothing under it. */
+  const underRoles = $derived(
+    $sessions[0]?.role ? $sessions.findIndex((s) => !s.role && (depths.get(s.id) ?? 0) === 0) : -1,
+  );
 
   /** The last row on screen — where the "lands at the end" line is drawn. */
   const lastVisible = $derived.by(() => {
@@ -353,7 +367,10 @@
          than emitted once after the loop, so it lands in the right place no
          matter how the list is ordered, and only when there is actually a claude
          above it to separate from. -->
-    {#if s.kind === "shell" && i > 0 && $sessions[i - 1].kind !== "shell"}
+    {#if i === 0 && s.role}
+      <div class="group">Roles</div>
+    {/if}
+    {#if i === underRoles || (s.kind === "shell" && i > 0 && $sessions[i - 1].kind !== "shell")}
       <div class="split" aria-hidden="true"></div>
     {/if}
     <!-- A muted row drops every attention signal — dot, status word, ⏳ — and
@@ -361,7 +378,9 @@
          "this one died". The mute toggle is a sibling of the select button, not
          nested inside it (a button inside a button is invalid HTML). -->
     {@const shell = s.kind === "shell"}
-    {@const pct = shell || s.failed ? undefined : $ctx.get(s.id)}
+    <!-- A role with nobody on it: no process, so no status, task or context. -->
+    {@const empty = isEmptyRole(s)}
+    {@const pct = shell || empty || s.failed ? undefined : $ctx.get(s.id)}
     {@const depth = depths.get(s.id) ?? 0}
     {@const fam = shell ? { count: 0, needs: false } : familyOf(s.id)}
     {#if !hidden.has(s.id)}
@@ -373,6 +392,7 @@
       class:active={s.id === $activeId}
       class:muted={s.muted}
       class:shell
+      class:empty
       class:dragging={inDrag(i)}
       class:drop-target={reorderLine?.idx === i && !reorderLine.below}
       class:drop-after-row={reorderLine?.idx === i && reorderLine.below}
@@ -424,12 +444,27 @@
                unknown-id default — "ready". Painting that would say a session
                that never started is waiting for you, so the failure has to win
                over the status dot rather than sit beside it. -->
-          {#if shell}
+          {#if empty}
+            <span class="sigil" aria-hidden="true">○</span>
+          {:else if shell}
             <span class="sigil" aria-hidden="true">$</span>
           {:else if s.failed}
             <span class="sigil failed" aria-hidden="true">⚠</span>
           {:else if !s.muted}
             <span class="dot" style:background={DOT[st]}></span>
+          {/if}
+          {#if s.role}
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+            <span
+              class="role"
+              title={(s.role.changed ? "Its files changed since you looked — click to see. " : "") + (s.role.desc || "Role")}
+              onpointerdown={(e) => e.stopPropagation()}
+              onclick={(e) => {
+                e.stopPropagation();
+                const slug = s.role!.slug;
+                onRole((h) => showRole(h, slug));
+              }}>⚑{#if s.role.changed}<span class="ddot"></span>{/if}</span
+            >
           {/if}
           <span class="id">{label(s)}</span>
           {#if s.kind === "codex"}
@@ -444,7 +479,7 @@
               +{fam.count}
             </span>
           {/if}
-          {#if !shell && !s.failed && !s.muted && waitOn(s.id) != null}
+          {#if !shell && !empty && !s.failed && !s.muted && waitOn(s.id) != null}
             <span class="wait" title="waiting on #{waitOn(s.id)}">⏳</span>
           {/if}
           {#if s.save && !s.failed}
@@ -471,7 +506,7 @@
               </svg>{#if s.save.changed}<span class="ddot"></span>{/if}
             </span>
           {/if}
-          {#if s.kind === "codex" && !s.failed && !s.muted}
+          {#if s.kind === "codex" && !empty && !s.failed && !s.muted}
             {@const wm = wakeMark(s.id)}
             {#if wm}
               <span class="wake" class:stuck={wm.stuck} style:opacity={wm.fade} title={wm.title}
@@ -479,21 +514,38 @@
               >
             {/if}
           {/if}
-          {#if runsClaudeCode(s.kind) && !s.failed && !s.muted && $activeProject?.deaf?.has(s.id)}
+          {#if runsClaudeCode(s.kind) && !empty && !s.failed && !s.muted && $activeProject?.deaf?.has(s.id)}
             <span
               class="deaf"
               title="Hub listener is down — peer mail won't wake it. Type anything here to revive it."
               >deaf</span
             >
           {/if}
-          {#if shell}
+          {#if empty && s.role}
+            {#if s.role.mail > 0}
+              <span class="mail" title="{s.role.mail} message(s) wait for whoever you start on it">✉ {s.role.mail}</span>
+            {/if}
+            <!-- svelte-ignore a11y_click_events_have_key_events -->
+            <span
+              class="start"
+              role="button"
+              tabindex="-1"
+              title="Start a claude on this role: it reads the role and continues the job"
+              onpointerdown={(e) => e.stopPropagation()}
+              onclick={(e) => {
+                e.stopPropagation();
+                const slug = s.role!.slug;
+                onRole((h) => startRole(h, slug));
+              }}>Start</span
+            >
+          {:else if shell}
             <span class="st">{s.exited ? "exited" : "running"}</span>
           {:else if s.failed}
             <span class="st failed" title={s.failed}>failed to start</span>
           {:else if !s.muted}
             <span class="st">{LABEL[st]}</span>
           {/if}
-          {#if !shell && s.auto_compact != null}
+          {#if !shell && !empty && s.auto_compact != null}
             <span
               class="auto"
               title="Auto-compact: Mulpex compacts this row and its claudes at {s.auto_compact}% context (right-click to change)"
@@ -524,7 +576,7 @@
             <!-- It closed itself; the row goes when this reaches 0 (Keep open is on the pane). -->
             <span class="closing" title={s.closing_by ? `Closed by ${s.closing_by} — open it to press Keep open` : "Closing itself — open it to press Keep open"}>⏻ <Countdown at={s.closing_at} /></span>
           {/if}
-          {#if !shell && s.outdated && !s.failed}
+          {#if !shell && !empty && s.outdated && !s.failed}
             <!-- Started on an older build's hub rules/tools (spawnprint.rs).
                  Its own click: restarting must not also select the row. -->
             <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -538,12 +590,12 @@
             >
           {/if}
         </div>
-        {#if s.name || (!shell && $tasks.get(s.id)) || pct != null}
+        {#if s.name || (!shell && !empty && $tasks.get(s.id)) || pct != null}
           <!-- Name/task on the left, context % under the status word. -->
           <div class="sub">
             {#if s.name}
               <div class="name">{s.name}</div>
-            {:else if !shell && $tasks.get(s.id)}
+            {:else if !shell && !empty && $tasks.get(s.id)}
               <div class="task">{$tasks.get(s.id)}</div>
             {/if}
             {#if pct != null}
@@ -554,7 +606,7 @@
       </button>
       <!-- Mute is meaningless for a terminal: it produces none of the signals
            mute silences, and the backend refuses to record the flag. -->
-      {#if !shell}
+      {#if !shell && !empty}
         <button
           class="mute"
           class:on={s.muted}
@@ -577,6 +629,23 @@
           {#if sv.state === "error"}
             <button class="save-btn" onclick={() => onsaveretry(s.id)}>Retry</button>
           {/if}
+        </div>
+      {/if}
+      {#if s.role?.missing}
+        <div class="save err">
+          <span class="save-text" title="mulpex/roles/{s.role.slug} is not in the project — maybe another branch is checked out"
+            >role folder missing</span
+          >
+        </div>
+      {/if}
+      {#if s.role?.handover}
+        {@const slug = s.role.slug}
+        <div class="save">
+          <span class="save-text" title="It writes its notes first, then a fresh one starts on this row"
+            >{s.role.handover === "ready" ? "handing over…" : "writing its notes…"}</span
+          >
+          <button class="save-btn" onclick={() => onRole((h) => swapNow(h, slug, s.name ?? slug))}>Swap now</button>
+          <button class="save-btn" onclick={() => onRole((h) => said(roleHandover(h, slug, "cancel")))}>Cancel</button>
         </div>
       {/if}
       <!-- ⌘⇧K compact request (`lib/compact.ts`), styled like the save line. -->
@@ -657,6 +726,61 @@
     height: 1px;
     background: var(--border);
     margin: 0.45rem 0.35rem 0.55rem;
+  }
+  .group {
+    padding: 0.1rem 0.5rem 0.3rem;
+    color: var(--text-faint);
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+  }
+  .row.empty .id,
+  .row.empty .name {
+    color: var(--text-dim);
+    font-weight: 500;
+  }
+  .role {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.15rem;
+    color: var(--accent);
+    font-size: 0.78rem;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .row.empty .role {
+    color: var(--text-dim);
+  }
+  .role .ddot {
+    width: 0.35rem;
+    height: 0.35rem;
+    border-radius: 50%;
+    background: var(--dot-working);
+  }
+  .mail {
+    flex: none;
+    margin-left: auto;
+    color: var(--text);
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .start {
+    flex: none;
+    margin-left: auto;
+    padding: 0 0.5rem;
+    border: 1px solid var(--border-focus);
+    border-radius: 4px;
+    color: var(--text);
+    font-size: 0.72rem;
+    line-height: 1.15rem;
+    cursor: pointer;
+  }
+  .mail + .start {
+    margin-left: 0.2rem;
+  }
+  .start:hover {
+    background: var(--border);
   }
   .row.active {
     border-color: var(--border-focus);

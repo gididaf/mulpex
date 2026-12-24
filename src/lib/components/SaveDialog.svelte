@@ -19,8 +19,9 @@
   let busy = false;
   let sheet: HTMLDivElement | undefined = $state();
 
-  const kind = target && get(projects).get(target.handle)?.sessions.find((x) => x.id === target.id)?.kind;
-  const subject = target ? rowLabel(kind ?? undefined, target.id) : "";
+  const row = target ? get(projects).get(target.handle)?.sessions.find((x) => x.id === target.id) : undefined;
+  const kind = row?.kind;
+  const subject = target ? rowLabel(kind, target.id) : "";
 
   onMount(() => {
     // Nothing here takes typing, so the sheet itself holds the keyboard: keys
@@ -64,7 +65,8 @@
     busy = true;
     close();
     try {
-      if (d && d.name !== target.current) {
+      // A role's row keeps the role's name; the save still gets its own.
+      if (d && d.name !== target.current && !row?.role) {
         await renameSession(target.handle, target.id, d.name);
         const p = get(projects).get(target.handle);
         if (p) {

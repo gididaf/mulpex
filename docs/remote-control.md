@@ -204,6 +204,11 @@ refuses the answer; the reason shows on the card). An open question counts as **
 everywhere: row word, tab and chip badges, and the push summary (`summary_for` treats a row with
 questions as `needs`).
 
+## Roles on the phone (2026-12-24)
+
+Role rows come first; one with nobody on it shows its waiting mail and **Start** (`role-start`, with
+the second-computer question). See and start only → [roles.md](roles.md).
+
 ## Another Mulpex as the client
 
 A second Mulpex can pair the same way (the dialog's **Copy link**) and drive this one as a remote

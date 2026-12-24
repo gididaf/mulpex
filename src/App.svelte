@@ -80,6 +80,7 @@
     saves,
     saveStatusOf,
     displayOrder,
+    isEmptyRole,
     stepSlot,
     dragOrder,
     nestOrder,
@@ -116,6 +117,8 @@
   import { dropBoard, loadBoard, takeDrop } from "./lib/board";
   import { closePage, dropDocs, loadDocs } from "./lib/docs";
   import { dropQuestions, loadQuestions, showQuestion } from "./lib/questions";
+  import { deleteRole, dropRoles, handOver, loadRoles, roleDialog, roles, setRoleStarter, showRole, startRole } from "./lib/roles";
+  import { roleStart } from "./lib/ipc";
   import { autoCompactTick, dropCompact, toggleCompact } from "./lib/compact";
   import { applyExplainProgress, addQuote, dropExplains, focusExplain, takeChatSelection, setPromptTyper } from "./lib/explain";
   import { initAttention } from "./lib/attention";
@@ -139,6 +142,7 @@
   import CommandPalette from "./lib/components/CommandPalette.svelte";
   import RenameDialog from "./lib/components/RenameDialog.svelte";
   import SaveDialog from "./lib/components/SaveDialog.svelte";
+  import RoleDialog from "./lib/components/RoleDialog.svelte";
   import LoadDialog from "./lib/components/LoadDialog.svelte";
   import NewClaudeDialog from "./lib/components/NewClaudeDialog.svelte";
   import SecretsDialog from "./lib/components/SecretsDialog.svelte";
@@ -187,10 +191,29 @@
     void loadBoard(info.handle);
     void loadDocs(info.handle);
     void loadQuestions(info.handle, true);
+    void loadRoles(info.handle);
     await tick(); // let TerminalView children mount + create their terminals
     const snap = await getHubSnapshot(info.handle).catch(() => null);
     if (snap) applyHubFor(info.handle, snap);
     if (makeActive) selectProject(info.handle);
+  }
+
+  /** The session in `handle` with this id, if it is still there. */
+  const rowOf = (handle: ProjectHandle, id: number | null | undefined): SessionInfo | undefined =>
+    id == null ? undefined : get(projects).get(handle)?.sessions.find((s) => s.id === id);
+
+  /** Show row `id`'s pane and give it the keyboard. A role with nobody on it has
+   *  no process: its card shows instead (TerminalPane), and no terminal. */
+  function focusPane(handle: ProjectHandle, id: number) {
+    if (isEmptyRole(rowOf(handle, id))) {
+      terminals.focus(handle, -1);
+      // Reached by key (⌘]), the keyboard would stay in the pane just hidden.
+      const el = document.activeElement as HTMLElement | null;
+      if (el?.classList.contains("xterm-helper-textarea")) el.blur();
+      return;
+    }
+    focusSession(handle, id);
+    terminals.focus(handle, id);
   }
 
   /** The project last in front on each host, to come back to (`selectHost`). */
@@ -207,8 +230,7 @@
     const p = get(projects).get(handle);
     const aid = p?.activeSessionId ?? null;
     if (aid != null) {
-      focusSession(handle, aid);
-      terminals.focus(handle, aid);
+      focusPane(handle, aid);
     } else {
       // Project with no sessions: hide every terminal (no key matches).
       terminals.focus(handle, -1);
@@ -246,6 +268,7 @@
     dropBoard(handle);
     dropDocs(handle);
     dropQuestions(handle);
+    dropRoles(handle);
     dropExplains(handle);
     removeProject(handle);
   }
@@ -551,7 +574,39 @@
     const agent = agentOf(s.kind);
     // Only the focused row's menu carries key hints (see above).
     const key = (k: string) => (get(activeId) === s.id ? k : undefined);
+    const role = s.role;
+    const name = s.name ?? role?.slug ?? "";
+    if (role && !role.held) {
+      ctx = {
+        x: e.clientX,
+        y: e.clientY,
+        items: [
+          { label: "Start", run: () => void startRole(h, role.slug) },
+          { label: "Show role", run: () => showRole(h, role.slug) },
+          { label: "Role settings…", run: () => roleDialog.set({ mode: "settings", handle: h, slug: role.slug }) },
+          { label: "Rename…", hint: key("⌘R"), run: () => rename.set({ handle: h, id: s.id, value: name }) },
+          { label: "Copy address", run: () => copyText(instanceAddress(s)) },
+          { sep: true },
+          { label: "Delete role…", danger: true, run: () => void deleteRole(h, role.slug, name, false) },
+        ],
+      };
+      return;
+    }
+    const draft = get(roles).get(h)?.drafts.find((d) => d.instance === s.id);
+    const roleItems: CtxItem[] = role
+      ? [
+          ...(role.handover ? [] : [{ label: "Hand over to a fresh claude…", run: () => void handOver(h, role.slug, name) }]),
+          { label: "Show role", run: () => showRole(h, role.slug) },
+          { label: "Role settings…", run: () => roleDialog.set({ mode: "settings", handle: h, slug: role.slug }) },
+          { sep: true },
+        ]
+      : draft
+        ? [{ label: draft.ready ? "Review role draft" : "Show role draft", run: () => showRole(h, draft.slug) }, { sep: true }]
+        : (agent === "claude" || agent === "codex") && !s.failed
+          ? [{ label: "Make this a role…", run: () => roleDialog.set({ mode: "convert", handle: h, id: s.id }) }, { sep: true }]
+          : [];
     const items: CtxItem[] = [
+      ...roleItems,
       {
         label: "Rename…",
         hint: key("⌘R"),
@@ -616,7 +671,12 @@
               })),
             },
           ]),
-      { label: "Close", hint: key("⌘W"), danger: true, run: () => closeInstance(h, s.id) },
+      {
+        label: role ? "Close (the role stays)" : "Close",
+        hint: key("⌘W"),
+        danger: true,
+        run: () => closeInstance(h, s.id),
+      },
     ];
     ctx = { x: e.clientX, y: e.clientY, items };
   }
@@ -624,7 +684,8 @@
   /** The gap below the last row. These two act on the active project rather than
    *  on any row, so their hints are unconditional. */
   function openEmptyMenu(e: MouseEvent) {
-    if (get(activeProjectHandle) == null) return;
+    const h = get(activeProjectHandle);
+    if (h == null) return;
     ctx = {
       x: e.clientX,
       y: e.clientY,
@@ -632,6 +693,7 @@
         { label: "New Session", hint: "⌘T", run: () => void newClaude() },
         { label: "New Codex Session", hint: "⌘⌥T", run: () => void newSession("codex") },
         { label: "New Terminal", hint: "⌘⇧T", run: () => void newTerminal() },
+        { label: "New Role…", run: () => roleDialog.set({ mode: "new", handle: h }) },
       ],
     };
   }
@@ -641,7 +703,7 @@
     chosen?.run?.();
     // Rename opens a dialog that wants the keyboard; everything else should hand
     // it straight back to the terminal, which the menu took focus from.
-    if (!get(rename) && !get(saveDialog)) terminals.refocus();
+    if (!get(rename) && !get(saveDialog) && !get(roleDialog)) terminals.refocus();
   }
 
   /**
@@ -662,8 +724,7 @@
     selectProject(handle);
     unfoldTo(handle, id);
     setActiveSession(handle, id);
-    focusSession(handle, id);
-    terminals.focus(handle, id);
+    focusPane(handle, id);
   }
 
   function selectSession(id: number) {
@@ -671,8 +732,7 @@
     if (h == null) return;
     unfoldTo(h, id);
     setActiveSession(h, id);
-    focusSession(h, id);
-    terminals.focus(h, id);
+    focusPane(h, id);
   }
 
   /**
@@ -790,6 +850,10 @@
       for (const path of paths) openOrFocusProject(path);
       return;
     }
+    if (isEmptyRole(rowOf(h, id))) {
+      nobodyOn(rowOf(h, id));
+      return;
+    }
     // A remote host's claude can't read this Mac's disk: the files (folders
     // too) go there first, and their paths THERE are what get pasted.
     if (isRemote(h)) {
@@ -832,8 +896,9 @@
   async function closeProjectHandle(handle: ProjectHandle) {
     const p = get(projects).get(handle);
     if (!p || confirmingClose) return;
-    const agents = p.sessions.filter((s) => isAgent(s.kind)).length;
-    const shells = p.sessions.length - agents;
+    const running = p.sessions.filter((s) => !isEmptyRole(s));
+    const agents = running.filter((s) => isAgent(s.kind)).length;
+    const shells = running.length - agents;
     const working = p.sessions.filter((s) => p.statuses.get(s.id) === "working").length;
     const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
     const open = [
@@ -938,6 +1003,59 @@
     }
     selectSession(info.id);
   }
+
+  /** A row a command just made or filled: in the list (in place of an empty
+   *  role's row, or of itself if `sessions-changed` came first), then focused. */
+  async function takeRow(h: ProjectHandle, info: SessionInfo) {
+    const list = get(projects).get(h)?.sessions ?? [];
+    const known = list.some((s) => s.id === info.id);
+    setSessionsFor(h, known ? list.map((s) => (s.id === info.id ? info : s)) : [...list, info]);
+    await tick();
+    if (get(activeProjectHandle) === h) selectSession(info.id);
+    else setActiveSession(h, info.id);
+  }
+
+  const nobodyOn = (s: SessionInfo | undefined) => flashToast(`Nobody is on "${s?.name ?? "this role"}" — press Start first`);
+
+  /** Start pressed twice (row and card) is one claude. */
+  const starting = new Set<string>();
+  /** Start on an empty role: a fresh claude (or codex) takes it over. */
+  async function startRoleRow(h: ProjectHandle, slug: string) {
+    const key = `${h} ${slug}`;
+    const row = get(projects).get(h)?.sessions.find((s) => s.role?.slug === slug);
+    if (!row?.role || row.role.held || starting.has(key)) return;
+    starting.add(key);
+    try {
+      const anyway = !row.role.known_here;
+      if (anyway) {
+        const ok = await confirm(
+          `"${row.name ?? slug}" never ran on this computer.\n\n` +
+            `This role may already run on another computer. Start here?`,
+          { title: "Start Role", kind: "warning", okLabel: "Start here", cancelLabel: "Cancel" },
+        );
+        if (!ok) return;
+      }
+      await takeRow(h, await roleStart(h, slug, anyway));
+    } catch (e) {
+      flashNotice(`Could not start "${row.name ?? slug}": ${e}`, 8000);
+    } finally {
+      starting.delete(key);
+    }
+  }
+  setRoleStarter(startRoleRow);
+
+  /** Menu commands that act on the focused row's process: on a role nobody is
+   *  on they only say so. */
+  const NEEDS_PROCESS = new Set([
+    "close_session",
+    "restart",
+    "continue_other_agent",
+    "save_session",
+    "secrets",
+    "pin_selection",
+    "request_compact",
+    "mute",
+  ]);
 
   /** ⌘T (a claude), ⌘⌥T (a codex) or ⌘⌥L (a local coder). */
   async function newSession(agent: Agent = "claude") {
@@ -1522,6 +1640,15 @@
     // Any other command answers the ⌘T offer with "neither"; two dialogs would
     // fight over the keyboard.
     if (offer && id !== "new_session") closeOffer();
+    if (h != null && NEEDS_PROCESS.has(id)) {
+      const row = rowOf(h, get(activeId));
+      if (isEmptyRole(row)) {
+        nobodyOn(row);
+        // The check item ticked itself before we heard of it.
+        if (id === "mute") syncMuteMenu(true);
+        return;
+      }
+    }
     switch (id) {
       case "open_project":
         await pickAndOpen();
@@ -1644,6 +1771,9 @@
         break;
       case "show_docs":
         openPanel("docs");
+        break;
+      case "show_roles":
+        openPanel("roles");
         break;
       case "show_questions":
         if (h != null) showQuestion(h);
@@ -1806,6 +1936,12 @@
         void handleMenu("show_docs");
         return;
       }
+      // ⌘⇧L — the Roles tab, claimed here for the same reason.
+      if (e.code === "KeyL") {
+        e.preventDefault();
+        void handleMenu("show_roles");
+        return;
+      }
       // ⌘⇧K — Request Compact, claimed here for the same reason.
       if (e.code === "KeyK") {
         e.preventDefault();
@@ -1919,6 +2055,7 @@
         terminals.refocus();
       }),
       listen<{ handle: ProjectHandle }>("docs-changed", (e) => void loadDocs(e.payload.handle)),
+      listen<{ handle: ProjectHandle }>("roles-changed", (e) => void loadRoles(e.payload.handle)),
       listen<{ handle: ProjectHandle }>("board-changed", (e) => void loadBoard(e.payload.handle)),
       listen<{ handle: ProjectHandle }>("questions-changed", (e) => void loadQuestions(e.payload.handle)),
       // A remote desktop opened, closed or reordered a project here.
@@ -1946,10 +2083,11 @@
       }),
       listen<SessionsChangedEvent>("sessions-changed", async (e) => {
         const { handle, sessions: list } = e.payload;
+        const wasEmpty = isEmptyRole(rowOf(handle, get(projects).get(handle)?.activeSessionId));
         setSessionsFor(handle, list);
         const cur = get(projects).get(handle)?.activeSessionId ?? null;
         if (cur == null || !list.some((s) => s.id === cur)) {
-          const first = list[0]?.id ?? null;
+          const first = (list.find((s) => !isEmptyRole(s)) ?? list[0])?.id ?? null;
           setActiveSession(handle, first);
           if (handle === get(activeProjectHandle)) {
             if (first != null) selectSession(first);
@@ -1960,6 +2098,9 @@
         // and their PTYs, spawned at the default size — to the shared geometry,
         // even for a background project.
         await tick();
+        // The role in front was started, or left: its pane, or its card.
+        if (cur != null && handle === get(activeProjectHandle) && cur === get(activeId) && isEmptyRole(rowOf(handle, cur)) !== wasEmpty)
+          focusPane(handle, cur);
         terminals.refit();
       }),
       // Drop files/folders onto the window to type their paths at the prompt.
@@ -1991,6 +2132,9 @@
           hosts: [...get(hosts).values()].map((h) => ({ slot: h.slot, name: h.name, state: h.state, error: h.error, geo: h.geo, update: h.update, version: h.version, wire: h.wire })),
           projects: [...get(projects).values()].map((p) => ({ handle: p.handle, name: p.name, dir: p.dir, sessions: p.sessions.map((s) => s.id) })),
           text: [...document.querySelectorAll(".empty, .banner, .toast, .notice, [role=dialog], [role=menu]")].map((e) => e.textContent?.trim()),
+          rows: [...document.querySelectorAll<HTMLElement>(".sidebar .row, .sidebar .group")].map((e) => e.innerText.replace(/\s+/g, " ").trim()),
+          pane: document.querySelector<HTMLElement>("main .card")?.innerText ?? null,
+          panel: document.querySelector<HTMLElement>(".roles")?.innerText ?? null,
           dialogs: { pickerHost, showConnect, renameHostFor: renameHostFor?.slot ?? null },
           compactsHeld: get(compactsHeld),
         };
@@ -2202,6 +2346,9 @@
   {/if}
   {#if $saveDialog}
     <SaveDialog />
+  {/if}
+  {#if $roleDialog}
+    <RoleDialog onnew={takeRow} />
   {/if}
   {#if pickerHost != null}
     <RemoteProjectPicker

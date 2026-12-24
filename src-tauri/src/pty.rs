@@ -111,6 +111,9 @@ pub enum SpawnSpec<'a> {
         /// no whitespace collapsing — as if the user had typed it (⌘L Load).
         /// Still argv, never typed into the TUI. Ignored when `initial_task` is set.
         plain_prompt: Option<String>,
+        /// The model a role names for its holder (`roles.rs`); `None` = whatever
+        /// the agent picks, and then the command line says nothing about it.
+        model: Option<String>,
     },
     Shell {
         state_dir: &'a Path,
@@ -708,9 +711,10 @@ impl Session {
                 initial_task,
                 parent_agent,
                 plain_prompt,
+                model,
             } => {
                 let prompt = spawn_prompt_for(initial_task.as_ref(), parent_agent);
-                let cmd = codex_command(dir, state_dir, helper_path, id, session_id, resume, prompt, plain_prompt)?;
+                let cmd = codex_command(dir, state_dir, helper_path, id, session_id, resume, prompt, plain_prompt, model)?;
                 (
                     cmd,
                     state_dir.to_path_buf(),
@@ -729,6 +733,7 @@ impl Session {
                 initial_task,
                 parent_agent,
                 plain_prompt,
+                model,
             } => {
                 let local = agent == Agent::Local;
                 // A local coder's env first: refuse before anything starts when
@@ -745,6 +750,9 @@ impl Session {
                 if local {
                     cmd.arg("--model");
                     cmd.arg(crate::local_coder::LOCAL_MODEL_ARG);
+                } else if let Some(model) = &model {
+                    cmd.arg("--model");
+                    cmd.arg(model);
                 }
                 if resume {
                     cmd.arg("--resume");
@@ -1324,6 +1332,7 @@ fn codex_command(
     resume: bool,
     task_prompt: Option<String>,
     plain_prompt: Option<String>,
+    model: Option<String>,
 ) -> anyhow::Result<Cmd> {
     let bin = claude_bin::resolve(Agent::Codex).ok_or_else(|| {
         anyhow::anyhow!(
@@ -1357,6 +1366,10 @@ fn codex_command(
     }
     for a in replace.unwrap_or_default() {
         cmd.arg(a);
+    }
+    if let Some(model) = model {
+        cmd.arg("-m");
+        cmd.arg(model);
     }
     if resume && !session_id.is_empty() {
         cmd.arg("resume");

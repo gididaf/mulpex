@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { sessions, activeId, notice, unread } from "../stores";
+  import { sessions, activeId, notice, unread, isEmptyRole } from "../stores";
   import { rowLabel } from "../agents";
   import { activeLiveToken, limitBars, PACE_HELP, watchLiveToken, weeklyPace } from "../liveToken";
 
@@ -27,8 +27,11 @@
   const activeLabel = $derived(
     active == null
       ? "no active session"
-      : rowLabel(active.kind, active.id),
+      : isEmptyRole(active)
+        ? `${active.name ?? "role"} — nobody on it`
+        : rowLabel(active.kind, active.id),
   );
+  const running = $derived($sessions.filter((s) => !isEmptyRole(s)).length);
 
   /**
    * The keys that apply to what's focused *right now* — not the whole
@@ -50,6 +53,12 @@
         { keys: "⌘T", label: "new" },
         { keys: "⌘⇧T", label: "terminal" },
         { keys: "⌘O", label: "open" },
+      );
+    } else if (isEmptyRole(active)) {
+      out.push(
+        { keys: "⌘T", label: "new" },
+        { keys: "⌘R", label: "rename" },
+        { keys: "⌘⇧L", label: "roles" },
       );
     } else if (active.kind === "shell") {
       out.push(
@@ -75,7 +84,7 @@
 <footer class="bottom">
   <span class="active">{activeLabel}</span>
   <span class="sep">·</span>
-  <span class="count">{$sessions.length} running</span>
+  <span class="count">{running} running</span>
   {#if $activeLiveToken}
     {@const a = $activeLiveToken.account}
     <span class="sep">·</span>

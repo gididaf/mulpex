@@ -196,7 +196,7 @@ pub(crate) fn tool_defs() -> Value {
                         "items": { "type": "string" },
                         "description": "One task per new instance to create. Each string is the full assignment that instance will start on (e.g. one ticket's title + details).",
                     },
-                    "agent": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Optional: which coding agent the new instances run — \"claude\" (Claude Code), \"codex\" (OpenAI Codex CLI) or \"local\" (a local coder: Claude Code on the user's self-hosted model, shown as local#N). Defaults to your own kind. Spawn \"local\" ONLY when the user explicitly asks for a local coder — never on your own judgment." },
+                    "agent": { "type": "string", "enum": ["claude", "codex", "local"], "description": "Optional: which coding agent the new instances run — \"claude\" (Claude Code), \"codex\" (OpenAI Codex CLI) or \"local\" (a local coder: Claude Code on the user's self-hosted model, shown as local#N). Defaults to your own kind, or to what the user set for the workers of the role you hold. Spawn \"local\" ONLY when the user explicitly asks for a local coder — never on your own judgment." },
                 },
                 "required": ["tasks"],
             },
@@ -229,6 +229,19 @@ pub(crate) fn tool_defs() -> Value {
                     "name": { "type": "string", "description": "For `create`: the page's title, one line, in the user's language." },
                     "text": { "type": "string", "description": "For `create` with kind `doc`: its first content, Markdown. A sheet starts empty; fill it through its API." },
                     "url": { "type": "string", "description": "For `add`: a https://docs.dreamvps.com/d/… or https://sheets.dreamvps.com/s/… link." },
+                },
+                "required": ["action"],
+            },
+        },
+        {
+            "name": "hub_role",
+            "description": "The project's roles: saved long-lived jobs (a deployer, a bug autopilot, an orchestrator), each with a fixed row in the sidebar, its own number and its own folder under mulpex/roles/. One instance holds a role at a time; when nobody does it is empty, and mail to it waits until the user starts it. ONLY the user decides that a role should exist, so use `draft` and `submit` only when the user asked you for one. A role you hold needs no tool: edit its files directly.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "draft", "submit", "handover_ready"], "description": "`list`: the project's roles, who holds each, and its folder. `draft` (with `name` and `about`): start a new role the user asked for; the reply gives the folder to write in and how to write it. `submit`: the draft is written; the user now reviews it, and Mulpex messages you their answer. `handover_ready`: Mulpex asked you to hand your role over and your notes are saved; a fresh instance takes the row when this turn ends." },
+                    "name": { "type": "string", "description": "For `draft`: the role's name as the sidebar shows it, 1-4 words, in the user's language." },
+                    "about": { "type": "string", "description": "For `draft` and `submit`: one short sentence saying what the role does." },
                 },
                 "required": ["action"],
             },
@@ -423,6 +436,7 @@ fn call_tool(ctx: &Ctx, params: Option<&Value>) -> Result<String, String> {
         "hub_remote_open" => hub_remote_open(ctx, &args),
         "hub_board" => hub_board(ctx, &args),
         "hub_docs" => hub_docs(ctx, &args),
+        "hub_role" => hub_role(ctx, &args),
         // A claude whose tool list predates the Board.
         "hub_todo" => Err("hub_todo was replaced by the project's Board — use mcp__mulpex__hub_board.".into()),
         "hub_reply_broadcast" => hub_reply_broadcast(ctx, &args),
@@ -444,6 +458,7 @@ fn hub_instances(ctx: &Ctx) -> String {
     let reg = Registry::read_for(&ctx.state_dir);
     let project = my_project_name(ctx, &reg);
     let mine = reg.project_for_dir(&ctx.project_dir);
+    let roles = crate::roles::read(&ctx.state_dir);
     let list: Vec<Value> = live_ids(ctx)
         .into_iter()
         .map(|id| {
@@ -463,6 +478,10 @@ fn hub_instances(ctx: &Ctx) -> String {
                 "name_set_by": local_name(mine, id).map(|i| i.name_by.clone()),
                 "holds": holds.get(&id).cloned().unwrap_or_default(),
             });
+            // The saved job this instance holds, only when it holds one.
+            if let Some(r) = roles.iter().find(|r| r.held && r.id == id) {
+                e["role"] = json!({ "name": r.name, "about": r.desc, "dir": r.dir });
+            }
             // A spawned child whose task has not been typed into it yet looks
             // EXACTLY like an idle one — `waiting` is what `status_of` reports
             // when the status file does not exist. Say which it is, or a spawner
@@ -483,7 +502,7 @@ fn hub_instances(ctx: &Ctx) -> String {
             e
         })
         .collect();
-    json!({
+    let mut out = json!({
         "project": project,
         "your_address": format!("{project}#{}", ctx.instance),
         "instances": list,
@@ -496,8 +515,43 @@ fn hub_instances(ctx: &Ctx) -> String {
         // case, so it costs nothing there; when it isn't, it is the only way an
         // instance can learn a cross-project address exists at all.
         "other_projects": other_projects(ctx, &reg),
-    })
-    .to_string()
+    });
+    add_empty_roles(&mut out, &roles, |id| crate::addr(&ctx.state_dir, id));
+    out.to_string()
+}
+
+/// List the roles nobody is on, apart from the instances: they can be sent mail,
+/// but nothing answers until the user starts them. Absent when there are none.
+fn add_empty_roles(out: &mut Value, roles: &[crate::roles::RoleEntry], addr: impl Fn(usize) -> String) {
+    let empty: Vec<Value> = roles
+        .iter()
+        .filter(|r| !r.held)
+        .map(|r| json!({ "name": r.name, "about": r.desc, "address": addr(r.id) }))
+        .collect();
+    if !empty.is_empty() {
+        out["empty_roles"] = json!(empty);
+        out["empty_roles_note"] = json!(
+            "nobody is on these saved jobs now: a message to one waits until the user starts it"
+        );
+    }
+}
+
+/// What a sender is told when a recipient is an empty role.
+fn add_waits_note(out: &mut Value, waiting: Vec<String>) {
+    if waiting.is_empty() {
+        return;
+    }
+    out["waits_for_start"] = json!(waiting);
+    out["waits_for_start_note"] = json!(format!(
+        "Kept, not read yet: nobody is on {} now. The message waits until the user starts the \
+         role, so don't wait on a reply; tell the user if it is urgent.",
+        waiting.join(", ")
+    ));
+}
+
+/// How an empty role reads in a reply: `the role "Deployer" (claude#7)`.
+fn role_label(r: &crate::roles::RoleEntry, addr: &str) -> String {
+    format!("the role \"{}\" ({addr})", r.name)
 }
 
 /// The registry row for instance `id` of my project, when it has a name.
@@ -511,6 +565,11 @@ fn local_name(mine: Option<&ProjectEntry>, id: usize) -> Option<&registry::Insta
 /// Several matches are refused outright — a role name that two rows carry is a
 /// question for the sender, not something to guess at.
 fn resolve_name(ctx: &Ctx, reg: &Registry, word: &str) -> Result<Option<usize>, String> {
+    // A role's name is its own: no other row can take it, and it is reachable
+    // with nobody on it.
+    if let Some(role) = crate::roles::by_name(&ctx.state_dir, word) {
+        return Ok(Some(role.id));
+    }
     let want = word.trim().to_lowercase();
     let live = live_ids(ctx);
     let hits: Vec<usize> = reg
@@ -587,7 +646,9 @@ fn other_projects(ctx: &Ctx, reg: &Registry) -> Vec<Value> {
                     e
                 })
                 .collect();
-            json!({ "project": p.name, "dir": p.dir, "instances": instances })
+            let mut e = json!({ "project": p.name, "dir": p.dir, "instances": instances });
+            add_empty_roles(&mut e, &crate::roles::read(Path::new(&p.state_dir)), |id| p.address(id));
+            e
         })
         .collect()
 }
@@ -678,6 +739,26 @@ fn hub_set_name(ctx: &Ctx, args: &Value) -> Result<String, String> {
     let name = flatten_label(raw);
     if name.is_empty() {
         return Err("'name' is empty — give a short label for this instance.".to_string());
+    }
+    // A role carries its own name, and lends it to nobody.
+    let roles = crate::roles::read(&ctx.state_dir);
+    if let Some(mine) = roles.iter().find(|r| r.id == ctx.instance) {
+        mark_named(ctx);
+        return Ok(json!({
+            "ok": false,
+            "refused": true,
+            "name": mine.name,
+            "note": "Not renamed: you hold this role, and the row always carries the role's name.",
+        })
+        .to_string());
+    }
+    if let Some(r) = roles.iter().find(|r| r.name.to_lowercase() == name.to_lowercase()) {
+        return Err(format!(
+            "\"{}\" is the name of a role in this project ({}), so no other row can have it. Pick \
+             another name.",
+            r.name,
+            crate::addr(&ctx.state_dir, r.id)
+        ));
     }
     // The user's name wins, and the model should hear that rather than be told
     // the rename worked. The registry can lag a fresh ⌘R by a poll tick, so
@@ -782,7 +863,7 @@ fn hub_send(ctx: &Ctx, args: &Value) -> Result<String, String> {
                     crate::addr(&ctx.state_dir, id)
                 ));
             }
-            if !live_ids(ctx).contains(&id) {
+            if !can_receive(ctx, id) {
                 return Err(format!(
                     "{} is not a running instance — it has closed, so it can't receive \
                      messages and nothing was sent. Call mcp__mulpex__hub_instances to see who is \
@@ -794,6 +875,12 @@ fn hub_send(ctx: &Ctx, args: &Value) -> Result<String, String> {
         }
         Address::Foreign { qualifier, id } => send_foreign(ctx, &qualifier, id, message),
     }
+}
+
+/// Whether mail to `id` of my project will ever be read: it is running, or it is
+/// a role that keeps its mail for its next holder.
+fn can_receive(ctx: &Ctx, id: usize) -> bool {
+    live_ids(ctx).contains(&id) || crate::roles::empty_with_id(&ctx.state_dir, id).is_some()
 }
 
 /// Deliver to instances in MY OWN project — the original path, unchanged: a JSON
@@ -835,8 +922,14 @@ fn send_local(
         .filter(|&&id| crate::is_deaf(&ctx.state_dir, id))
         .map(|&id| crate::addr(&ctx.state_dir, id))
         .collect();
+    let waiting: Vec<String> = delivered
+        .iter()
+        .filter_map(|&id| crate::roles::empty_with_id(&ctx.state_dir, id))
+        .map(|r| role_label(&r, &crate::addr(&ctx.state_dir, r.id)))
+        .collect();
     let mut out = json!({ "ok": !delivered.is_empty(), "delivered_to": delivered });
     add_deaf_note(&mut out, deaf);
+    add_waits_note(&mut out, waiting);
     Ok(out.to_string())
 }
 
@@ -933,7 +1026,9 @@ fn send_many(ctx: &Ctx, entries: &[Value], message: &str) -> Result<String, Stri
             None => {
                 let reason = if id == ctx.instance {
                     Some("that is you".to_string())
-                } else if !live.contains(&id) {
+                } else if !live.contains(&id)
+                    && crate::roles::empty_with_id(&ctx.state_dir, id).is_none()
+                {
                     Some(format!("{} is not a running instance — it has closed", crate::addr(&ctx.state_dir, id)))
                 } else {
                     None
@@ -955,7 +1050,9 @@ fn send_many(ctx: &Ctx, entries: &[Value], message: &str) -> Result<String, Stri
                 });
             }
             Some(t) => {
-                if !t.has_instance(id) {
+                if !t.has_instance(id)
+                    && crate::roles::empty_with_id(Path::new(&t.state_dir), id).is_none()
+                {
                     skipped.push(json!({
                         "to": word,
                         "reason": format!("{} is not a running instance", t.address(id)),
@@ -1053,6 +1150,15 @@ fn send_many(ctx: &Ctx, entries: &[Value], message: &str) -> Result<String, Stri
         .map(|t| t.label_from(&my_dir))
         .collect();
     add_deaf_note(&mut out, deaf);
+    let waiting: Vec<String> = delivered
+        .iter()
+        .filter_map(|t| {
+            let sd = t.inbox.parent().and_then(Path::parent)?;
+            let role = crate::roles::empty_with_id(sd, t.id)?;
+            Some(role_label(&role, &t.label_from(&my_dir)))
+        })
+        .collect();
+    add_waits_note(&mut out, waiting);
     if delivered.iter().any(|t| !t.local) {
         out["note"] = json!(format!(
             "Some recipients are in another PROJECT — a different repository and working tree — \
@@ -1082,7 +1188,7 @@ fn send_foreign(ctx: &Ctx, qualifier: &str, id: usize, message: &str) -> Result<
     // Naming my own project by name is simply a local send. Cheaper to honour
     // than to explain.
     if target.is_dir(&ctx.project_dir) {
-        if !live_ids(ctx).contains(&id) {
+        if !can_receive(ctx, id) {
             return Err(format!(
                 "{} is not a running instance in this project ({}). Call \
                  mcp__mulpex__hub_instances to see who is still active.",
@@ -1093,7 +1199,8 @@ fn send_foreign(ctx: &Ctx, qualifier: &str, id: usize, message: &str) -> Result<
         return send_local(ctx, vec![id], &crate::addr(&ctx.state_dir, id), message);
     }
 
-    if !target.has_instance(id) {
+    let empty_role = crate::roles::empty_with_id(Path::new(&target.state_dir), id);
+    if !target.has_instance(id) && empty_role.is_none() {
         let live: Vec<String> = target
             .instances
             .iter()
@@ -1145,7 +1252,9 @@ fn send_foreign(ctx: &Ctx, qualifier: &str, id: usize, message: &str) -> Result<
     });
     // `<state_dir>/inbox/<id>` → that project's state dir.
     let deaf = dir.parent().and_then(Path::parent).is_some_and(|sd| crate::is_deaf(sd, id));
+    let waiting: Vec<String> = empty_role.iter().map(|r| role_label(r, &to_addr)).collect();
     add_deaf_note(&mut out, if deaf { vec![to_addr] } else { vec![] });
+    add_waits_note(&mut out, waiting);
     Ok(out.to_string())
 }
 
@@ -1270,11 +1379,14 @@ fn hub_spawn(ctx: &Ctx, args: &Value) -> Result<String, String> {
         ));
     }
 
-    // Which agent the new instances run: as asked, else the spawner's own —
-    // its ROW's kind (`agents/<id>`), not this helper's dialect, which is
-    // Claude for a local coder too.
+    // Which agent the new instances run: as asked, else what the user set for the
+    // workers of the role the spawner holds, else the spawner's own — its ROW's
+    // kind (`agents/<id>`), not this helper's dialect, which is Claude for a
+    // local coder too.
     let agent = match args.get("agent").and_then(|a| a.as_str()) {
-        None => crate::agent_of(&ctx.state_dir, ctx.instance),
+        None => crate::roles::held_by(&ctx.state_dir, ctx.instance)
+            .and_then(|r| crate::agent::Agent::parse(r.worker_agent.as_deref()?))
+            .unwrap_or_else(|| crate::agent_of(&ctx.state_dir, ctx.instance)),
         Some(word) => crate::agent::Agent::parse(word).ok_or_else(|| {
             format!("unknown agent \"{word}\" — use \"claude\", \"codex\" or \"local\".")
         })?,
@@ -1612,6 +1724,23 @@ fn hub_board(ctx: &Ctx, args: &Value) -> Result<String, String> {
         out["done"] = json!(note);
     }
     Ok(out.to_string())
+}
+
+/// `hub_role`: the app owns the roles; this only forwards as the caller.
+fn hub_role(ctx: &Ctx, args: &Value) -> Result<String, String> {
+    let action = args.get("action").and_then(|x| x.as_str()).unwrap_or("");
+    if !matches!(action, "list" | "draft" | "submit" | "handover_ready") {
+        return Err("`action` must be list, draft, submit or handover_ready".into());
+    }
+    let mut body = args.clone();
+    let obj = body.as_object_mut().ok_or("arguments must be an object")?;
+    obj.insert("op".into(), json!("role"));
+    obj.insert("from".into(), json!(ctx.instance));
+    let mut reply = app_request(ctx, body)?;
+    if let Some(o) = reply.as_object_mut() {
+        o.remove("ok");
+    }
+    Ok(reply.to_string())
 }
 
 /// `hub_docs`: the app keeps the list and talks to the service, so a page an
@@ -4723,6 +4852,63 @@ mod tests {
         assert_eq!(reply["waited_for"], "completion");
         assert!(now_ms() - started >= 400, "full read did not wait");
         assert!(reply["new_output"].as_str().unwrap().contains("out"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn role(id: usize, name: &str, held: bool, worker: Option<&str>) -> crate::roles::RoleEntry {
+        crate::roles::RoleEntry {
+            slug: name.to_lowercase(),
+            name: name.into(),
+            desc: "ships it".into(),
+            id,
+            held,
+            dir: format!("mulpex/roles/{}", name.to_lowercase()),
+            worker_agent: worker.map(str::to_string),
+        }
+    }
+
+    /// Mail to a role nobody is on is kept and the reply says so; a closed row
+    /// that is no role is still refused, and a broadcast skips empty roles.
+    #[test]
+    fn mail_to_an_empty_role_is_kept_by_name_or_number() {
+        let dir = tmpdir("role-mail");
+        let ctx = test_ctx(&dir, 1);
+        crate::roles::write(&ctx.state_dir, &[role(7, "Deployer", false, None)]);
+        for to in ["Deployer", "deployer", "7", "claude#7"] {
+            let r: Value = serde_json::from_str(&hub_send(&ctx, &json!({"to": to, "message": "hi"})).unwrap()).unwrap();
+            assert_eq!(r["ok"], json!(true), "{to}: {r}");
+            assert!(r["waits_for_start_note"].as_str().unwrap().contains("Deployer"), "{r}");
+        }
+        assert_eq!(std::fs::read_dir(ctx.inbox_dir.join("7")).unwrap().count(), 4);
+        let r: Value = serde_json::from_str(&hub_send(&ctx, &json!({"to": ["7"], "message": "hi"})).unwrap()).unwrap();
+        assert!(r.get("waits_for_start").is_some() && r.get("skipped").is_none(), "{r}");
+        assert!(hub_send(&ctx, &json!({"to": "8", "message": "hi"})).unwrap_err().contains("closed"));
+        let all: Value = serde_json::from_str(&hub_send(&ctx, &json!({"to": "all", "message": "hi"})).unwrap()).unwrap();
+        assert_ne!(all["delivered_to"], json!([7]), "{all}");
+        let seen: Value = serde_json::from_str(&hub_instances(&ctx)).unwrap();
+        assert_eq!(seen["empty_roles"][0]["name"], json!("Deployer"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_role_name_belongs_to_the_role() {
+        let dir = tmpdir("role-name");
+        crate::roles::write(&test_ctx(&dir, 1).state_dir, &[role(7, "Deployer", true, None)]);
+        let other = test_ctx(&dir, 2);
+        assert!(hub_set_name(&other, &json!({"name": "deployer"})).unwrap_err().contains("role"));
+        assert!(!crate::name_request_path(&other.state_dir, 2).exists());
+        let holder = test_ctx(&dir, 7);
+        let r: Value = serde_json::from_str(&hub_set_name(&holder, &json!({"name": "x"})).unwrap()).unwrap();
+        assert_eq!(r["refused"], json!(true));
+        assert!(!crate::name_request_path(&holder.state_dir, 7).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_role_tool_forwards_known_actions_only() {
+        let dir = tmpdir("role-tool");
+        let ctx = test_ctx(&dir, 1);
+        assert!(hub_role(&ctx, &json!({"action": "create"})).unwrap_err().contains("draft"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

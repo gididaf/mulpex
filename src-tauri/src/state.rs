@@ -15,6 +15,8 @@ use mulpex_core::agent::Agent;
 use mulpex_core::persist::{self, NameSource, SessionStore};
 use mulpex_core::registry;
 
+mod role_ops;
+
 use crate::pty::{self, Session, SpawnSpec, SpawnTask};
 use crate::snapshot::{
     BootstrapInfo, HubSnapshot, LockEntry, MsgEntry, PendingEntry, ProjectHandle, SessionInfo,
@@ -543,6 +545,12 @@ pub struct Core {
     /// The project's Docs & Sheets (`docs.rs`). Shared with the threads that talk
     /// to the service, which finish long after the workspace lock is let go.
     pub docs: std::sync::Arc<crate::docs::DocStore>,
+    /// The project's roles (`roles.rs`): saved jobs that keep their number and
+    /// their row with nobody on them. The methods are in `state/role_ops.rs`.
+    pub roles: crate::roles::RoleStore,
+    /// Rows that changed hands since the poll loop last looked, for its
+    /// `session-restarted`.
+    role_swaps: Vec<usize>,
     /// Each codex row's wake ring (`wake.rs`).
     wakes: crate::wake::Wakes,
     /// When `settle_codex_turns` last looked.
@@ -650,6 +658,7 @@ impl Core {
         mulpex_core::state_dir::write_state_dir(&state_dir, helper_path)?;
 
         let store = SessionStore::new(&project_dir);
+        let roles = crate::roles::RoleStore::beside(store.path(), &project_dir);
         let mut sessions: Vec<Session> = Vec::new();
         let mut worked: HashSet<usize> = HashSet::new();
         let mut names: HashMap<usize, String> = HashMap::new();
@@ -754,7 +763,7 @@ impl Core {
             let id = match saved.id {
                 Some(n) if n >= 1 && !used.contains(&n) => n,
                 _ => {
-                    while used.contains(&next_free) {
+                    while used.contains(&next_free) || roles.is_seat(next_free) {
                         next_free += 1;
                     }
                     next_free
@@ -780,6 +789,7 @@ impl Core {
                     initial_task: None,
                     parent_agent: Agent::Claude,
                     plain_prompt: None,
+                    model: roles.model_for(id, saved.agent),
                 },
             ) {
                 worked.insert(id);
@@ -825,7 +835,19 @@ impl Core {
         // hides every terminal and `TerminalPane` shows its ⌘T empty state.
         // A parent that did not come back (failed restore, hand-edited store)
         // leaves its children top-level rather than linked to nothing.
-        parents.retain(|_, p| sessions.iter().any(|s| s.id == *p));
+        // A role keeps its workers with nobody on it.
+        parents.retain(|_, p| roles.is_seat(*p) || sessions.iter().any(|s| s.id == *p));
+        for seat in &roles.seats {
+            used.insert(seat.id);
+            if !sessions.iter().any(|s| s.id == seat.id) {
+                if seat.muted {
+                    muted.insert(seat.id);
+                }
+                if seat.collapsed {
+                    collapsed.insert(seat.id);
+                }
+            }
+        }
         // Continue past the highest number ever handed out, so a new ⌘T can never
         // collide with a restored instance (or with the gap a failed one left).
         let next_id = used.iter().copied().max().unwrap_or(0) + 1;
@@ -850,6 +872,8 @@ impl Core {
             helper_path: helper_path.to_path_buf(),
             board,
             docs,
+            roles,
+            role_swaps: Vec::new(),
             store,
             // A restored name the USER set (⌘R, a save's title — or one from a
             // store too old to say who set it) stays the user's, so the instance
@@ -894,6 +918,7 @@ impl Core {
         if let Some(id) = adopted_active {
             core.set_active(id);
         }
+        core.tick_roles(true);
         core.persist_sessions();
         core.sync_board_flag();
         core.write_live_instances();
@@ -910,18 +935,23 @@ impl Core {
 
     /// `BootstrapInfo` for the frontend to build one xterm per session.
     pub fn bootstrap_info(&self) -> BootstrapInfo {
+        let sessions = self.session_infos();
+        // The index is into `sessions` as sent: roles come first there.
+        let focused = self.sessions.get(self.active).map(|s| s.id);
+        let active = focused.and_then(|id| sessions.iter().position(|s| s.id == id)).unwrap_or(0);
         BootstrapInfo {
             handle: self.handle,
             project_dir: self.project_dir.display().to_string(),
             project_name: self.project_name.clone(),
-            sessions: self.session_infos(),
-            active: self.active,
+            sessions,
+            active,
         }
     }
 
     /// The live sessions as the sidebar shows them, in order.
     pub fn session_infos(&self) -> Vec<SessionInfo> {
-        self.sessions
+        let rows: Vec<SessionInfo> = self
+            .sessions
             .iter()
             .map(|s| {
                 let board = self.board.with(|b| b.counts(s.id));
@@ -947,9 +977,11 @@ impl Core {
                         .get(&s.id)
                         .and_then(|&(_, _, by)| by)
                         .map(|by| mulpex_core::addr(&self.state_dir, by)),
+                    role: self.role_mark(s.id),
                 }
             })
-            .collect()
+            .collect();
+        self.with_role_rows(rows)
     }
 
     /// Spawn a fresh Claude in the project dir and focus it (⌘T / the frontend
@@ -1046,7 +1078,7 @@ impl Core {
         let _ = std::fs::create_dir_all(&tasks_dir);
         let _ = std::fs::write(tasks_dir.join(id.to_string()), task.trim());
         pty::mark_delivery_pending(&self.state_dir, id);
-        let info = match self.spawn_with_parent(agent, Some(SpawnTask { parent_id, task }), parent_agent, None, None, false) {
+        let info = match self.spawn_with_parent(None, agent, Some(SpawnTask { parent_id, task }), parent_agent, None, None, false) {
             Ok(info) => info,
             Err(e) => {
                 // Nothing to deliver to; don't leave the markers behind for a
@@ -1106,11 +1138,14 @@ impl Core {
         resume_uuid: Option<String>,
         focus: bool,
     ) -> anyhow::Result<SessionInfo> {
-        self.spawn_with_parent(agent, initial_task, Agent::Claude, plain_prompt, resume_uuid, focus)
+        self.spawn_with_parent(None, agent, initial_task, Agent::Claude, plain_prompt, resume_uuid, focus)
     }
 
+    /// `number`: a role's own (`role_start`), or `None` for the next free one.
+    #[allow(clippy::too_many_arguments)]
     fn spawn_with_parent(
         &mut self,
+        number: Option<usize>,
         agent: Agent,
         initial_task: Option<SpawnTask>,
         parent_agent: Agent,
@@ -1127,7 +1162,7 @@ impl Core {
             anyhow::bail!(reason);
         }
         self.ensure_state_dir()?;
-        let id = self.next_id;
+        let id = number.unwrap_or(self.next_id);
         let resume = resume_uuid.is_some();
         let session_id = resume_uuid.unwrap_or_else(|| fresh_session_id(agent));
         let session = Session::spawn(
@@ -1145,9 +1180,10 @@ impl Core {
                 initial_task,
                 parent_agent,
                 plain_prompt,
+                model: self.roles.model_for(id, agent),
             },
         )?;
-        self.next_id += 1;
+        self.next_id = self.next_id.max(id + 1);
         self.started.insert(id, Instant::now());
         self.sessions.push(session);
         if focus {
@@ -1181,6 +1217,7 @@ impl Core {
             save: None,
             closing_at: None,
             closing_by: None,
+            role: None,
         })
     }
 
@@ -1240,6 +1277,7 @@ impl Core {
             save: None,
             closing_at: None,
             closing_by: None,
+            role: None,
         })
     }
 
@@ -1430,6 +1468,7 @@ impl Core {
         let id = v.get("id").and_then(|x| x.as_u64()).map(|n| n as usize);
 
         match op {
+            "role" => self.role_request(&v),
             "open" => match self.spawn_terminal(str_of("seed"), str_of("label"), false) {
                 Ok(info) => (serde_json::json!({ "ok": true, "id": info.id }), true),
                 Err(e) => (
@@ -1689,6 +1728,12 @@ impl Core {
     /// which is the only way to undo an auto-name you didn't like.
     pub fn rename(&mut self, id: usize, name: &str) {
         let name = name.trim();
+        // A role's row carries the role's name; it can't be cleared, and a name a
+        // role can't have changes nothing (the dialog has said why).
+        if self.roles.is_seat(id) {
+            let _ = self.role_rename(id, name);
+            return;
+        }
         // Either way the user has spoken, so a provisional label is done: clearing
         // a name must actually clear the row, not fall back to Mulpex's guess.
         self.fallback_names.remove(&id);
@@ -1735,6 +1780,11 @@ impl Core {
                 self.manual_names.contains(&id),
                 self.names.get(&id).map(String::as_str),
             );
+            // A role's name is its own (`mcp::hub_set_name` says so to the caller).
+            let of_a_role = self.roles.seats.iter().any(|s| s.meta.name.to_lowercase() == name.trim().to_lowercase());
+            if of_a_role {
+                continue;
+            }
             if let NameVerdict::Apply(name) = verdict {
                 self.names.insert(id, name);
                 self.name_by.insert(id, NameSource::Instance);
@@ -1963,6 +2013,7 @@ impl Core {
             Some(p) => self.auto_compact.insert(id, p),
             None => self.auto_compact.remove(&id),
         };
+        self.role_auto_compact(id, pct);
         self.persist_sessions();
         let agent = self.agent_of(id).unwrap_or_default();
         self.send_app_message(id, &auto_compact_message(agent, pct));
@@ -2025,12 +2076,13 @@ impl Core {
     /// frontend's tree walks assume can never exist. Returns whether it applied.
     pub fn reparent(&mut self, id: usize, parent: Option<usize>, ids: &[usize]) -> bool {
         let is_claude = |id: usize| self.sessions.iter().any(|s| s.id == id && !s.is_shell());
-        if !is_claude(id) {
+        // A role is always top level; rows may go under one nobody is on.
+        if !is_claude(id) || (self.roles.is_seat(id) && parent.is_some()) {
             return false;
         }
         match parent {
             Some(p) => {
-                if !is_claude(p) || self.family_of(id).contains(&p) {
+                if !(is_claude(p) || self.roles.is_seat(p)) || self.family_of(id).contains(&p) {
                     return false;
                 }
                 self.parents.insert(id, p);
@@ -2130,6 +2182,7 @@ impl Core {
         }
         ordered.append(&mut self.sessions);
         self.sessions = ordered;
+        self.reorder_roles(ids);
         self.active = focused
             .and_then(|id| self.sessions.iter().position(|s| s.id == id))
             .unwrap_or(0);
@@ -2392,6 +2445,7 @@ impl Core {
         let settings_path = self.settings_path.clone();
         let state_dir = self.state_dir.clone();
         let helper_path = self.helper_path.clone();
+        let model = self.roles.model_for(id, agent);
         let session = Session::spawn(
             id,
             &self.project_dir,
@@ -2407,6 +2461,7 @@ impl Core {
                 initial_task: None,
                 parent_agent: Agent::Claude,
                 plain_prompt,
+                model,
             },
         )?;
         // Dropping the old `Session` here `kill`s it a second time, which is
@@ -2563,12 +2618,14 @@ impl Core {
         self.names.retain(|id, _| self.sessions.iter().any(|s| s.id == *id));
         self.fallback_names
             .retain(|id, _| self.sessions.iter().any(|s| s.id == *id));
-        self.muted.retain(|id| self.sessions.iter().any(|s| s.id == *id));
+        // A role outlives its claude: how its row looks and who is under it stay.
+        let roles = &self.roles;
+        self.muted.retain(|id| roles.is_seat(*id) || self.sessions.iter().any(|s| s.id == *id));
         // A removed parent's children move up one level, to its own parent or
         // to the top. Order-independent: a removed child of a removed parent
         // hands its children up first or second, and both end at the nearest
         // live ancestor.
-        for gone in &removed {
+        for gone in removed.iter().filter(|id| !self.roles.is_seat(**id)) {
             let up = self.parents.remove(gone);
             let kids: Vec<usize> = self
                 .parents
@@ -2584,7 +2641,7 @@ impl Core {
             }
         }
         self.parents.retain(|id, _| self.sessions.iter().any(|s| s.id == *id));
-        self.collapsed.retain(|id| self.sessions.iter().any(|s| s.id == *id));
+        self.collapsed.retain(|id| self.roles.is_seat(*id) || self.sessions.iter().any(|s| s.id == *id));
         self.auto_compact.retain(|id, _| self.sessions.iter().any(|s| s.id == *id));
         self.closing.retain(|id| self.sessions.iter().any(|s| s.id == *id));
         self.saving.retain(|id| self.sessions.iter().any(|s| s.id == *id));
@@ -3021,7 +3078,8 @@ impl Core {
         }
         // A row that is gone for good (⌘W) takes its queue with it; a restored
         // one keeps its row, so its queue waits.
-        let rows: HashSet<usize> = self.sessions.iter().map(|s| s.id).collect();
+        let rows: HashSet<usize> =
+            self.sessions.iter().map(|s| s.id).chain(self.roles.seats.iter().map(|s| s.id)).collect();
         if self.board.with_outbox(|o| o.sending_ids().iter().any(|id| !rows.contains(id))) {
             self.board.outbox(|o, _| o.forget(|id| rows.contains(&id)));
         }
@@ -3508,6 +3566,10 @@ impl Core {
                 else {
                     continue;
                 };
+                // An empty role keeps its mail (`tick_roles` stores it).
+                if self.roles.is_seat(id) && !live.contains(&id) {
+                    continue;
+                }
                 if !live.contains(&id) {
                     bounce_dead_inbox(
                         &self.state_dir,
@@ -3673,7 +3735,8 @@ impl Core {
         }
         self.store.save(&sessions);
         // A pin lives as long as its row in the store (`pins.rs`).
-        let saved: HashSet<usize> = sessions.iter().filter_map(|s| s.id).collect();
+        let saved: HashSet<usize> =
+            sessions.iter().filter_map(|s| s.id).chain(self.roles.seats.iter().map(|s| s.id)).collect();
         self.pin_store().retain(&saved);
     }
 
@@ -4451,7 +4514,7 @@ mod tests {
     /// What `Workspace::geometry` hands a `Core` at open. Deliberately not the
     /// DEFAULT pair, so a test asserting a spawn used the *workspace's* size
     /// can't pass by accidentally reading the default.
-    const TEST_GEOMETRY: (u16, u16) = (100, 40);
+    pub(super) const TEST_GEOMETRY: (u16, u16) = (100, 40);
 
     /// Opening a project must never start a `claude` the user didn't ask for.
     /// With nothing to restore the project comes up empty and waits for ⌘T.

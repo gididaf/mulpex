@@ -4,7 +4,7 @@
   // claude's colors — so it reads like the lines it was lifted from, but never
   // wrapped: each pin scrolls sideways. The column itself is `RightPanel.svelte`.
   import { tick } from "svelte";
-  import { activeProjectHandle, activeId, sessions, flashToast } from "../stores";
+  import { activeProjectHandle, activeId, isEmptyRole, sessions, flashToast } from "../stores";
   import { pins, pinKey, removePin, togglePin, clearPins } from "../pins";
   import type { PinRun } from "../pins";
   import { FONT_FAMILY, FONT_SIZE, LINE_HEIGHT, terminals } from "../terminals";
@@ -12,7 +12,7 @@
 
   const h = $derived($activeProjectHandle);
   const id = $derived($activeId);
-  const kind = $derived(id != null ? $sessions.find((s) => s.id === id)?.kind : undefined);
+  const kind = $derived(id != null ? $sessions.find((s) => s.id === id && !isEmptyRole(s))?.kind : undefined);
   const label = $derived(id == null ? "" : addr(kind, id));
   const list = $derived(h != null && id != null ? ($pins.get(pinKey(h, id)) ?? []) : []);
 

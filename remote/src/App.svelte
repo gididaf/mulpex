@@ -59,6 +59,9 @@
     /** Open async questions (AskUserQuestion with `metadata.source: "async"`),
      *  oldest first. Absent from an older host. */
     questions?: Ask[];
+    /** A saved job of the project. `held: false`: nobody is on it, so there is
+     *  no chat to open, only Start. Absent from an older host. */
+    role?: { slug: string; desc: string; held: boolean; mail: number; missing: boolean; known_here: boolean } | null;
   };
   /** `board_rev` changes whenever the project's Board does, `docs_rev` its
    *  Docs & Sheets list (absent from an older host: no Docs button). */
@@ -505,6 +508,29 @@
     openChat(handle, { id: r.id, kind: kind === "shell" ? "shell" : "claude", agent: kind === "shell" ? null : kind } as Row);
   }
 
+  /** The role being started: a second tap must not start another. */
+  let roleBusy = $state<string | null>(null);
+  /** Put a fresh claude on an empty role, then open it. */
+  async function startRole(handle: number, row: Row) {
+    const role = row.role;
+    if (!role || roleBusy) return;
+    const anyway = !role.known_here;
+    if (
+      anyway &&
+      !confirm(`"${row.name ?? role.slug}" never ran on this computer.\n\nThis role may already run on another computer. Start here?`)
+    )
+      return;
+    starting = null;
+    roleBusy = role.slug;
+    const r = await request({ t: "role-start", handle, slug: role.slug, anyway }, 20_000);
+    roleBusy = null;
+    if (!r.ok || r.id == null) {
+      starting = r.why ?? "Couldn't start it";
+      return;
+    }
+    openChat(handle, { id: r.id, kind: "claude", agent: row.agent } as Row);
+  }
+
   async function closeInstance(handle: number, id: number, kind: "claude" | "codex" | "shell") {
     const label = `${kind === "shell" ? "term" : kind}#${id}`;
     if (!confirm(`Close ${label}?`)) return;
@@ -640,7 +666,7 @@
   const rows = $derived(shown ? ordered(shown.sessions) : []);
 
   /** Rows that may trade places — the desktop's rule: same parent and the same
-   *  block (unmuted claude / muted claude / terminal). */
+   *  block (role / unmuted claude / muted claude / terminal). */
   function siblings(a: number, b: number): boolean {
     const list = shown?.sessions ?? [];
     const ra = list.find((r) => r.id === a);
@@ -659,7 +685,10 @@
     conn.send({ t: "reorder", handle: shown.handle, ids });
   }
 
-  const rank = (r: Row) => (r.kind === "shell" ? 2 : r.muted ? 1 : 0);
+  const rank = (r: Row) => (r.kind === "shell" ? 3 : r.role ? 0 : r.muted ? 2 : 1);
+  const emptyRole = (r: Row) => !!r.role && !r.role.held;
+  /** The first row under the roles and their workers: a line goes above it. */
+  const underRoles = $derived(rows[0]?.row.role ? rows.find((r) => r.depth === 0 && !r.row.role)?.row.id : undefined);
 
   /** A row's parent, if it is a claude in `list` (`stores.ts::parentOf`). */
   function parentOf(list: Row[], r: Row): number | null {
@@ -668,7 +697,7 @@
     return p && p.kind === "claude" ? p.id : null;
   }
 
-  /** Sidebar order, as the desktop's `displayOrder`: claudes (unmuted, then
+  /** Sidebar order, as the desktop's `displayOrder`: roles, then claudes (unmuted, then
    *  muted) above terminals, each family right under its parent, and every
    *  set of siblings sorted the same way; otherwise the order `rows` come in. */
   function ordered(rows: Row[]): Array<{ row: Row; depth: number }> {
@@ -694,6 +723,7 @@
   }
 
   function statusWord(r: Row): string {
+    if (emptyRole(r)) return "nobody on it";
     if (r.failed) return "failed";
     if (r.kind === "shell") return r.exited ? "exited" : "";
     return r.status === "needs" || r.questions?.length ? "needs you" : (r.status ?? "");
@@ -763,7 +793,7 @@
   }
 
   function readyCount(p: Project): number {
-    return p.sessions.filter((s) => s.status === "waiting" && !s.muted && !s.questions?.length).length;
+    return p.sessions.filter((s) => s.status === "waiting" && !emptyRole(s) && !s.muted && !s.questions?.length).length;
   }
 
   /** The host chips: each host's badges summed over its projects. */
@@ -982,21 +1012,24 @@
           class="rows"
           use:dragSort={{ selector: ".row", canDrop: (a, b) => siblings(Number(a), Number(b)), onDrop: dropRow }}
         >
-          {#each rows as { row, depth } (row.id)}
+          {#each rows as { row, depth }, i (row.id)}
+            {#if i === 0 && row.role}<li class="group">Roles</li>{/if}
             <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
             <li
               class="row"
               data-key={row.id}
               class:muted={row.muted}
-              class:tappable={true}
+              class:tappable={!emptyRole(row)}
+              class:under={row.id === underRoles}
               style="padding-inline-start: {0.9 + depth * 1.1}rem"
-              onclick={() => openChat(shown.handle, row)}
+              onclick={() => !emptyRole(row) && openChat(shown.handle, row)}
             >
-              <span class="dot {row.failed ? 'failed' : (row.status ?? row.kind)}"></span>
+              <span class="dot {emptyRole(row) ? 'nobody' : row.failed ? 'failed' : (row.status ?? row.kind)}"></span>
               <div class="text">
                 <div class="top">
+                  {#if row.role}<span class="flag" aria-label="Role">⚑</span>{/if}
                   <span class="id">{label(row)}</span>
-                  <span class="st {row.questions?.length ? 'needs' : (row.status ?? '')}">{statusWord(row)}</span>
+                  <span class="st {row.questions?.length ? 'needs' : emptyRole(row) ? '' : (row.status ?? '')}">{statusWord(row)}</span>
                   {#if row.questions?.length}
                     <span class="asks" aria-label="Open questions">? {row.questions.length}</span>
                   {/if}
@@ -1012,12 +1045,25 @@
                       }}>▦ {row.board_open ?? 0}</button
                     >
                   {/if}
-                  {#if row.ctx_pct != null}<span class="ctx {ctxLevel(row)}">{row.ctx_pct}%</span>{/if}
+                  {#if emptyRole(row) && row.role?.mail}
+                    <span class="st" aria-label="Messages waiting">✉ {row.role.mail}</span>
+                  {/if}
+                  {#if !emptyRole(row) && row.ctx_pct != null}<span class="ctx {ctxLevel(row)}">{row.ctx_pct}%</span>{/if}
                 </div>
                 {#if row.name || row.task}
                   <div class="name" dir="auto">{row.name ?? row.task}</div>
                 {/if}
               </div>
+              {#if emptyRole(row)}
+                <button
+                  class="start"
+                  disabled={roleBusy != null || !!row.role?.missing}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    void startRole(shown.handle, row);
+                  }}>{roleBusy === row.role?.slug ? "Starting…" : row.role?.missing ? "No folder" : "Start"}</button
+                >
+              {/if}
             </li>
           {:else}
             <li class="none">No instances in this project.</li>
@@ -1253,6 +1299,38 @@
   .dot.needs,
   .dot.failed {
     background: var(--red);
+  }
+  .dot.nobody {
+    background: none;
+    border: 2px solid var(--border);
+    box-sizing: border-box;
+  }
+  .flag {
+    color: var(--accent);
+    font-size: 0.85rem;
+  }
+  .group {
+    padding: 0.6rem 1rem 0.2rem;
+    color: var(--label);
+    font-size: 0.78rem;
+    font-weight: 600;
+  }
+  .row.under {
+    border-top: 3px solid var(--border);
+  }
+  .start {
+    flex: none;
+    align-self: center;
+    padding: 0.4rem 0.9rem;
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: 0.85rem;
+  }
+  .start:disabled {
+    opacity: 0.6;
   }
   .dot.shell {
     background: var(--label);

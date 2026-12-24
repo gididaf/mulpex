@@ -2923,3 +2923,25 @@ Hidden-window app (`target/headless`), fresh home, two throwaway sheets on the l
 - **Headless Chrome**, the real `InstanceList`: gray / amber + dot / dimmed on a muted row / none for an
   older host's row; a click saves and does not select the row.
 - **Not measured**: a remote host's row.
+
+## 2026-12-24 — Roles (docs/roles.md)
+
+- **Hidden-window app, real claudes (Sonnet), a scratch repo shaped like a skill-based Deployer** (skill +
+  scripts, two memory notes, references in `docs/` and `tools/`): convert → ask for changes → discard
+  (repo and memory unchanged) → convert → Create: one commit moved the scripts and fixed both
+  references; the skill and its memory notes were gone, an unrelated note stayed.
+- Closed with two workers; both sent mail; an app crash and relaunch kept the row, both messages and the
+  nesting; Start → the new claude read the role, both messages, and wrote to its workers. The same
+  over a real quit.
+- Hand over, cancel, Swap now. Swap now first failed: the fresh claude obeyed the unread hand over request.
+- `/compact` → the next turn's first tool call read ROLE.md and NOTES.md (transcript).
+- A holder's edit showed as a diff; Undo restored it and the holder left it out.
+- New role with a Hebrew name; a Codex wrote and held one; a holder drafted a role for another claude from
+  chat; delete; rename; a `haiku` model on argv; a missing folder; Only roles asked 3 of 7.
+- **Found on the way**: a claude started with a task on argv ran `UserPromptSubmit` in the same second as
+  its `SessionStart`, before the plugin's listener was up, was nudged, and armed a second one. The nudge
+  now waits out the first 30 s (`hook::just_started`); a Start afterwards had one monitor.
+- **Remote host**: `scripts/test-remote-hosts.sh` has an empty role, its card and Start. **Phone page**
+  in headless Chrome against the real app: refusing and accepting the second-computer question.
+- **Desktop looks** in headless Chrome with answers recorded from the real app, and the Linux menu bar.
+- **Not measured**: the native confirm boxes, dragging role rows by hand, a Linux build, two real computers.

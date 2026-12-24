@@ -59,6 +59,8 @@ to appear.
 
 ## Sidebar order: claudes above terminals
 
+**Roles come first of all** (their own group, empty ones too, workers nested) → [roles.md](roles.md).
+
 The sidebar is **two blocks with a rule between them** — every claude, then every terminal — rather
 than one list in creation order. Before this, a ⌘⇧T shell landed wherever it happened to be
 created, so the two kinds interleaved and the list had to be *read* to find anything.
@@ -377,9 +379,9 @@ already be in `needs` at launch and a burst of stale banners would bury the live
 > **with nothing of its own still running** — see **`needs` must mean "needs YOU"** in
 > [sessions.md](sessions.md).
 
-## The side panel: Board ⌘⇧B (+ questions, ⌘⇧A) · Docs ⌘⇧F · Pins ⌘⇧P · Explain ⌘⇧E
+## The side panel: Board ⌘⇧B (+ questions, ⌘⇧A) · Docs ⌘⇧F · Roles ⌘⇧L · Pins ⌘⇧P · Explain ⌘⇧E
 
-One column right of the terminal with **four fixed tabs**, in that order. **It is always shown**:
+One column right of the terminal with **five fixed tabs**, in that order. **It is always shown**:
 nothing closes, and each tab has its own key (claimed in `App.svelte::onGlobalKey` as well as the
 menu, menu ids `show_board` / `show_docs` / `pin_selection` / `explain`). ⌘⇧A (`show_questions`, "Show First
 Question") shows the Board tab with the first open question expanded in its strip. Questions had a
@@ -404,6 +406,12 @@ unmounted or moved ([docs-sheets.md](docs-sheets.md)).
   So it stays open across instances and each tab says "nothing for claude#N" on one without any.
 - **Dragging its left edge moves a ghost line; the width commits on release**, so the PTYs resize
   once, not on every pointer move. Clamped to 15–60% (`clampFrac`), min 16rem.
+- **The default width is exactly the five tabs on one line** (since 2026-12-24; it was 30%),
+  measured once at mount without the counters (`tabsWidth`, at most 40% of the row) and used while
+  `frac` is null. Double-clicking the edge returns to it. It must not follow the counters: each
+  change would resize every PTY.
+- **The tabs' keys are never hidden** (`fitTabs`, measured): beside the names; tighter and without
+  parentheses when counters take the room; under the names when one line still doesn't fit.
 - **Explain used to be an overlay** so it would never resize a PTY. The column is global now, so
   that reason is gone, and it became a tab (the user's ask: one right panel, not several).
 

@@ -16,6 +16,7 @@ the reason that outlived it.)
 | `statusline.rs` (`mulpex-helper statusline`) | its header — `--settings` replaces the person's own statusline, so it is found (project local > project > user) and run with the same stdin; context % goes to `ctx/<id>`. [../../docs/frontend.md](../../docs/frontend.md) — the sidebar side |
 | `secrets.rs` | [../../docs/secrets.md](../../docs/secrets.md) — the file format both processes read |
 | `mcp.rs` (`hub_send`/`hub_spawn`/`hub_set_name`/`hub_board`/`hub_reply_broadcast`/`hub_question_edit`/`hub_question_cancel`), `questions.rs` (async-question cards — the one format the hook, the MCP tools and the app share) | [../../docs/hub.md](../../docs/hub.md) — `hub_board` only forwards; the board lives app-side (`src-tauri/src/board.rs`) |
+| `roles.rs`, `mcp.rs` (`hub_role`), the holder line and the re-read after a compact in `hook.rs` | [../../docs/roles.md](../../docs/roles.md) |
 | `mcp.rs` (`hub_docs`), `doclink.rs` (the one Docs/Sheets URL parser + what the hook catches) | [../../docs/docs-sheets.md](../../docs/docs-sheets.md) |
 | `mcp.rs` (`hub_terminal_*`), `termlog.rs` | [../../docs/shell-terminals.md](../../docs/shell-terminals.md) |
 | `registry.rs` | [../../docs/hub.md](../../docs/hub.md) — the `<project>#<n>` grammar and its ordered parser |

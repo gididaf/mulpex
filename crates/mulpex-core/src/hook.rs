@@ -1522,6 +1522,16 @@ fn sessionstart(ctx: &Ctx) -> anyhow::Result<()> {
         return Ok(());
     }
     end_compaction(ctx);
+    // A role's holder reads its role again: the summary never carries it whole.
+    if let Some(role) = crate::roles::held_by(&ctx.state_dir, ctx.instance) {
+        let out = serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": crate::roles::reread_line(&role),
+            }
+        });
+        println!("{out}");
+    }
     Ok(())
 }
 
@@ -1540,7 +1550,23 @@ fn postcompact(ctx: &Ctx) -> anyhow::Result<()> {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
     end_compaction(ctx);
+    // `PostCompact` adds no context of its own, so the next hook that does
+    // carries the role's re-read note (`take_role_reread`).
+    if crate::roles::held_by(&ctx.state_dir, ctx.instance).is_some() {
+        let mark = crate::roles::reread_path(&ctx.state_dir, ctx.instance);
+        if let Some(dir) = mark.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(mark, "");
+    }
     Ok(())
+}
+
+/// The re-read note a compaction left for a role's holder, once
+/// (`roles::REREAD_DIR`).
+fn take_role_reread(ctx: &Ctx) -> Option<String> {
+    std::fs::remove_file(crate::roles::reread_path(&ctx.state_dir, ctx.instance)).ok()?;
+    crate::roles::held_by(&ctx.state_dir, ctx.instance).map(|r| crate::roles::reread_line(&r))
 }
 
 /// The `/compact` the app typed for a ⌘⇧K request has finished: hand it back to
@@ -1792,6 +1818,9 @@ fn posttooluse(ctx: &Ctx) -> anyhow::Result<()> {
     let mut context: Vec<String> = Vec::new();
     if !notes.is_empty() {
         context.push(format!("[Mulpex hub] {}", notes.join("\n\n")));
+    }
+    if let Some(note) = take_role_reread(ctx) {
+        context.push(note);
     }
     // (d) The user pressed ⌘⇧K: on every tool call until the turn ends, so a long
     // turn cannot forget it.
@@ -2112,6 +2141,14 @@ fn userpromptsubmit(ctx: &Ctx) -> anyhow::Result<()> {
     if codex_wake_turn {
         parts.push(CODEX_WAKE_NOTE.to_string());
     }
+    // The role this instance holds, if any: on every turn, so a claude that was
+    // already running when it got the role needs no restart to know it.
+    if let Some(note) = take_role_reread(ctx) {
+        parts.push(note);
+    }
+    if let Some(role) = crate::roles::held_by(&ctx.state_dir, ctx.instance) {
+        parts.push(crate::roles::holder_line(&role));
+    }
     // The Board, only while it is in use (has columns). A standing rule, not a one-off
     // ask, so it rides every turn like the peer snapshot: a board change arrives
     // as a hub wake, which is exactly the turn that needs it. It cannot feed
@@ -2134,7 +2171,7 @@ fn userpromptsubmit(ctx: &Ctx) -> anyhow::Result<()> {
         parts.push(names);
     }
     // A codex has no listener: Mulpex rings it (`codex::wake_line`).
-    if welcome && ctx.agent == Agent::Claude && !listener_armed(ctx) {
+    if welcome && ctx.agent == Agent::Claude && !listener_armed(ctx) && !just_started(ctx) {
         parts.push(arm_listener_nudge(ctx));
     } else if !welcome && expiry_turn && !listener_survives_expiry(ctx) {
         // The one system turn allowed to re-arm. Without it a claude whose
@@ -2380,6 +2417,21 @@ fn listener_armed(ctx: &Ctx) -> bool {
         .elapsed()
         .map(|age| age < LISTENER_HEARTBEAT_GRACE)
         .unwrap_or(true)
+}
+
+/// Whether this claude started moments ago and its listener has not come up yet.
+/// One started with a task on its command line (hub_spawn, a role's Start) runs
+/// its first `UserPromptSubmit` in the same second as `SessionStart`, before
+/// Claude Code starts the plugin's monitor — and the nudge then made it arm a
+/// second listener, which delivers every message twice. Measured 2026-12-24.
+fn just_started(ctx: &Ctx) -> bool {
+    let age = |dir: &str| {
+        let m = std::fs::metadata(ctx.state_dir.join(dir).join(ctx.id_str())).and_then(|m| m.modified()).ok()?;
+        m.elapsed().ok()
+    };
+    let Some(up) = age(crate::PIDS_DIR) else { return false };
+    // A heartbeat from before this process belongs to the row's last claude.
+    up < LISTENER_HEARTBEAT_GRACE && age("armed").is_none_or(|beat| beat > up)
 }
 
 /// Hidden reminder injected each turn until this instance has named its own
@@ -3609,6 +3661,15 @@ mod tests {
         let flag = armed.join("4");
 
         assert!(!listener_armed(&ctx), "never armed");
+        // Not up yet is not down: no nudge in a claude's first seconds.
+        assert!(!just_started(&ctx), "no pid known: nothing says it is new");
+        std::fs::create_dir_all(dir.join(crate::PIDS_DIR)).unwrap();
+        let pid = dir.join(crate::PIDS_DIR).join(ctx.id_str());
+        std::fs::write(&pid, "1").unwrap();
+        assert!(just_started(&ctx));
+        let old = std::time::SystemTime::now() - LISTENER_HEARTBEAT_GRACE - Duration::from_secs(1);
+        std::fs::File::options().write(true).open(&pid).unwrap().set_modified(old).unwrap();
+        assert!(!just_started(&ctx), "by now the listener should be up");
 
         std::fs::write(&flag, "").unwrap();
         assert!(listener_armed(&ctx), "just touched — the listener is alive");

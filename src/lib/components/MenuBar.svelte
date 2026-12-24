@@ -98,6 +98,7 @@
         SEP,
         cmd("Show Board", "show_board", "⌘⇧B"),
         cmd("Show Docs", "show_docs", "⌘⇧F"),
+        cmd("Show Roles", "show_roles", "⌘⇧L"),
         cmd("Show First Question", "show_questions", "⌘⇧A"),
         cmd("Pin Selection", "pin_selection", "⌘⇧P"),
         cmd("Explain…", "explain", "⌘⇧E"),

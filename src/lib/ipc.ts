@@ -75,6 +75,75 @@ export interface SessionInfo {
   closing_at: number | null;
   /** Who closed it when that was another instance (`claude#2`), else null. */
   closing_by?: string | null;
+  /** A role's row (docs/roles.md): the claude holding it, or the role with
+   *  nobody on it (`held: false`), which has no process and no pane. Absent
+   *  from an older remote host. */
+  role?: RoleMark | null;
+}
+
+export interface RoleMark {
+  slug: string;
+  desc: string;
+  held: boolean;
+  /** Messages waiting for whoever is started on it next. */
+  mail: number;
+  /** Its files (but the notes) changed since the user last looked. */
+  changed: boolean;
+  /** Its folder is gone from the project. */
+  missing: boolean;
+  /** It is being handed to a fresh claude. */
+  handover: "asked" | "ready" | null;
+  /** It ran on this computer before, so Start need not ask. */
+  known_here: boolean;
+}
+
+/** What a role runs with (`mulpex/roles/<slug>/role.json`). */
+export interface RoleSettings {
+  agent: "claude" | "codex";
+  /** Empty: the agent's own default. */
+  model: string;
+  worker_agent: string | null;
+  auto_compact: number | null;
+}
+
+export interface Role {
+  slug: string;
+  id: number;
+  name: string;
+  desc: string;
+  settings: RoleSettings;
+  mark: RoleMark;
+}
+
+/** A role a claude is writing, or wrote and the user has not answered. */
+export interface RoleDraft {
+  slug: string;
+  name: string;
+  desc: string;
+  /** "Make this a role…", New role, or asked for in a chat. */
+  kind: "convert" | "new" | "chat";
+  ready: boolean;
+  settings: RoleSettings;
+  /** The claude writing it, and whether it is still open. */
+  instance: number;
+  open: boolean;
+  can_hold: boolean;
+}
+
+export interface RoleChange {
+  path: string;
+  before: string | null;
+  after: string | null;
+  /** Not text: only that it changed is known. */
+  opaque: boolean;
+}
+
+export interface RoleDetail {
+  slug: string;
+  dir: string;
+  /** `text` null: not text, or too big to show. */
+  files: { path: string; text: string | null }[];
+  changes: RoleChange[];
 }
 export interface StatusEntry {
   id: number;
@@ -529,6 +598,40 @@ export const docsRemove = (projectHandle: ProjectHandle, url: string, removed: b
 export const docsDelete = (projectHandle: ProjectHandle, url: string) =>
   call<void>("docs_delete", { projectHandle, url });
 export const docsRefresh = (projectHandle: ProjectHandle) => call<void>("docs_refresh", { projectHandle });
+
+// ---- roles (docs/roles.md) ----
+
+export const rolesGet = (projectHandle: ProjectHandle) =>
+  call<{ roles: Role[]; drafts: RoleDraft[] } | null>("roles_get", { projectHandle });
+export const roleRead = (projectHandle: ProjectHandle, slug: string) => call<RoleDetail>("role_read", { projectHandle, slug });
+/** "Make this a role…": the claude on row `id` drafts its own job. */
+export const roleFromRow = (projectHandle: ProjectHandle, id: number, name: string, words: string, settings: RoleSettings) =>
+  call<string>("role_from_row", { projectHandle, id, name, words, settings });
+/** New role: a fresh claude asks what it needs and drafts it. */
+export const roleNew = (projectHandle: ProjectHandle, name: string, words: string, settings: RoleSettings) =>
+  call<SessionInfo>("role_new", { projectHandle, name, words, settings });
+export const roleCreate = (
+  projectHandle: ProjectHandle,
+  slug: string,
+  name: string,
+  desc: string,
+  settings: RoleSettings,
+  take: boolean,
+) => call<{ id: number; held: boolean; ignored: boolean }>("role_create", { projectHandle, slug, name, desc, settings, take });
+export const roleAskChanges = (projectHandle: ProjectHandle, slug: string, text: string) =>
+  call<void>("role_ask_changes", { projectHandle, slug, text });
+export const roleDiscard = (projectHandle: ProjectHandle, slug: string) => call<void>("role_discard", { projectHandle, slug });
+/** `anyway`: the user was asked about another computer running it. */
+export const roleStart = (projectHandle: ProjectHandle, slug: string, anyway: boolean) =>
+  call<SessionInfo>("role_start", { projectHandle, slug, anyway });
+export const roleHandover = (projectHandle: ProjectHandle, slug: string, action: "start" | "now" | "cancel") =>
+  call<void>("role_handover", { projectHandle, slug, action });
+export const roleSettings = (projectHandle: ProjectHandle, slug: string, name: string, desc: string, settings: RoleSettings) =>
+  call<void>("role_settings", { projectHandle, slug, name, desc, settings });
+export const roleSeen = (projectHandle: ProjectHandle, slug: string) => call<void>("role_seen", { projectHandle, slug });
+export const roleUndo = (projectHandle: ProjectHandle, slug: string, path: string) =>
+  call<void>("role_undo", { projectHandle, slug, path });
+export const roleDelete = (projectHandle: ProjectHandle, slug: string) => call<void>("role_delete", { projectHandle, slug });
 
 export const boardGet = (projectHandle: ProjectHandle) => call<Board | null>("board_get", { projectHandle });
 /** One page of the archive, newest archived first. */

@@ -27,6 +27,7 @@
     activeId,
     statuses,
     tasks,
+    isEmptyRole,
     type ProjectHandle,
   } from "../stores";
   import type { Status } from "../ipc";
@@ -128,12 +129,15 @@
     for (const s of $sessions) {
       const shell = s.kind === "shell";
       const st = $statuses.get(s.id) ?? "waiting";
-      const task = shell ? "" : ($tasks.get(s.id) ?? "");
+      const empty = isEmptyRole(s);
+      const task = shell || empty ? "" : ($tasks.get(s.id) ?? "");
       const fallback = shell
         ? s.exited
           ? "exited"
           : "running"
-        : s.muted
+        : empty
+          ? "role, nobody on it"
+          : s.muted
           ? "muted"
           : STATUS_LABEL[st];
       out.push({
@@ -143,7 +147,7 @@
         sub: s.name || task || fallback,
         keys: "",
         hay: `${rowLabel(s.kind, s.id)} ${s.name} ${task}`,
-        dot: shell || s.muted ? undefined : DOT[st],
+        dot: shell || empty || s.muted ? undefined : DOT[st],
         sigil: shell,
         current: s.id === $activeId,
         run: () => onsession(s.id),
@@ -155,7 +159,8 @@
     // with exactly the confirmation their shortcut has (⌘W none, ⌘⇧W asks) — the
     // palette is a second door to the same command, not a different one.
     const cur = $sessions.find((s) => s.id === $activeId) ?? null;
-    const isClaude = cur != null && isAgent(cur.kind);
+    const running = cur != null && !isEmptyRole(cur);
+    const isClaude = running && isAgent(cur.kind);
     const acts: Array<[string, string, string, boolean]> = [
       ["new_session", "New Session", "⌘T", true],
       ["new_codex_session", "New Codex Session", "⌘⌥T", true],
@@ -183,10 +188,11 @@
       // Mute is meaningless for a terminal — it produces none of the signals mute
       // silences, and the backend refuses to record the flag (see InstanceList).
       ["mute", cur?.muted ? "Unmute Session" : "Mute Session", "⌘M", isClaude],
-      ["close_session", "Close Session", "⌘W", cur != null],
+      ["close_session", "Close Session", "⌘W", running],
       ["messages", "Messages", "⌘⇧M", true],
       ["show_board", "Show Board", "⌘⇧B", true],
       ["show_docs", "Show Docs", "⌘⇧F", true],
+      ["show_roles", "Show Roles", "⌘⇧L", true],
       ["show_questions", "Show First Question", "⌘⇧A", true],
       ["pin_selection", "Pin Selection", "⌘⇧P", isClaude],
       ["explain", "Explain…", "⌘⇧E", isClaude],

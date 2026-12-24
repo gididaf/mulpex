@@ -90,6 +90,9 @@ pub fn start(app: AppHandle) {
             // a desktop/phone edit, a delivered message.
             let mut boards_changed: Vec<ProjectHandle> = Vec::new();
             let mut docs_changed: Vec<ProjectHandle> = Vec::new();
+            let mut roles_changed: Vec<ProjectHandle> = Vec::new();
+            // Roles handed to a fresh claude on the same row.
+            let mut swapped: Vec<(ProjectHandle, usize)> = Vec::new();
             let mut questions_changed: Vec<ProjectHandle> = Vec::new();
             // Codex rows with no thread yet, whose wake line the window types.
             let mut wakes: Vec<CodexWake> = Vec::new();
@@ -109,6 +112,9 @@ pub fn start(app: AppHandle) {
             for core in &mut ws.projects {
                 live.insert(core.handle);
                 let removed = core.reap_dead();
+                // Right after a row left: a role it held keeps its place, and its
+                // mail is put away before anything below could bounce it.
+                core.tick_roles(false);
                 // Fulfil the requests this project's instances left on disk:
                 // hub_spawn (task-seeded siblings) and the terminal ops
                 // (open/send/close). Both can change the session list, which the
@@ -188,6 +194,10 @@ pub fn start(app: AppHandle) {
                 if core.docs.take_dirty() {
                     docs_changed.push(core.handle);
                 }
+                if core.roles.take_dirty() {
+                    roles_changed.push(core.handle);
+                }
+                swapped.extend(core.take_role_swaps().into_iter().map(|id| (core.handle, id)));
                 let qsig = core.questions_signature();
                 if last_questions.get(&core.handle) != Some(&qsig) {
                     questions_changed.push(core.handle);
@@ -215,6 +225,12 @@ pub fn start(app: AppHandle) {
             }
             for handle in docs_changed {
                 let _ = app.emit("docs-changed", serde_json::json!({ "handle": handle }));
+            }
+            for handle in roles_changed {
+                let _ = app.emit("roles-changed", serde_json::json!({ "handle": handle }));
+            }
+            for (handle, id) in swapped {
+                let _ = app.emit("session-restarted", SessionExited { handle, id });
             }
             for handle in questions_changed {
                 let _ = app.emit("questions-changed", serde_json::json!({ "handle": handle }));

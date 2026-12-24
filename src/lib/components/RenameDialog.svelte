@@ -8,11 +8,15 @@
   let value = $state(get(rename)?.value ?? "");
   let inputEl: HTMLInputElement | undefined = $state();
 
+  let error = $state("");
+  const row = $derived($rename ? $projects.get($rename.handle)?.sessions.find((x) => x.id === $rename!.id) : undefined);
+  /** A role's row is named by the role, which always has a name. */
+  const role = $derived(!!row?.role);
+
   const subject = $derived.by(() => {
     const r = $rename;
     if (!r) return "";
-    const s = $projects.get(r.handle)?.sessions.find((x) => x.id === r.id);
-    return rowLabel(s?.kind, r.id);
+    return role ? `role ${row?.name ?? ""}` : rowLabel(row?.kind, r.id);
   });
 
   $effect(() => {
@@ -29,7 +33,13 @@
     const r = get(rename);
     if (!r) return;
     const name = value.trim();
-    await renameSession(r.handle, r.id, name);
+    try {
+      await renameSession(r.handle, r.id, name);
+    } catch (e) {
+      if (!role) throw e;
+      error = String(e);
+      return;
+    }
     const p = get(projects).get(r.handle);
     if (p) {
       patchProject(r.handle, {
@@ -73,9 +83,10 @@
       bind:this={inputEl}
       bind:value
       onkeydown={onKey}
-      placeholder="name (empty clears)"
+      placeholder={role ? "name" : "name (empty clears)"}
     />
-    <div class="hint">Enter to save · Esc to cancel · empty restores the task line</div>
+    {#if error}<div class="err" role="alert">{error}</div>{/if}
+    <div class="hint">Enter to save · Esc to cancel{role ? "" : " · empty restores the task line"}</div>
   </div>
 </div>
 
@@ -113,6 +124,11 @@
   input:focus {
     outline: none;
     border-color: var(--border-focus);
+  }
+  .err {
+    margin-top: 0.5rem;
+    color: var(--warn, #e0a34a);
+    font-size: 0.8rem;
   }
   .hint {
     margin-top: 0.5rem;

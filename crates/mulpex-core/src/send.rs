@@ -21,7 +21,8 @@
 //! **What it refuses.** Mulpex not running, an unknown project, an instance
 //! that is not live — exit 1, the reason on stderr, nothing written. No
 //! queueing: Mulpex reaps a dead instance's inbox, so a message held for a
-//! closed instance would rot. The caller retries.
+//! closed instance would rot. The caller retries. The one exception is a role
+//! nobody is on (docs/roles.md): its mail waits for the next holder.
 //!
 //! **How it reads.** The file carries `"from": 0` plus `"from_script"`, which
 //! `hub_inbox` shows as `<from> (script)`. `0` is never a live id, so
@@ -247,8 +248,17 @@ fn resolve_instance(p: &ProjectEntry, word: &str) -> Result<usize, String> {
             if live.is_empty() { "No claude is running there.".to_string() } else { format!("Running: {}.", live.join(", ")) }
         )
     };
+    // A role nobody is on keeps its mail until the user starts it (docs/roles.md).
+    let state_dir = Path::new(&p.state_dir);
     if let Ok(Address::Local(id)) = crate::registry::parse_address(word) {
-        return if p.has_instance(id) { Ok(id) } else { Err(not_running(format!("{}#{id}", p.name))) };
+        return if p.has_instance(id) || crate::roles::empty_with_id(state_dir, id).is_some() {
+            Ok(id)
+        } else {
+            Err(not_running(format!("{}#{id}", p.name)))
+        };
+    }
+    if let Some(role) = crate::roles::by_name(state_dir, word) {
+        return Ok(role.id);
     }
     let want = word.trim().to_lowercase();
     let hits: Vec<usize> = p
@@ -319,6 +329,29 @@ mod tests {
         assert!(log.contains("\tslack-bridge (script)\tclaude#9\tnew ask in #ops\n"), "{log}");
         // No temp file left behind at the state-dir root.
         assert!(std::fs::read_dir(&sd).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
+    }
+
+    /// A role nobody is on takes mail by number and by name, and its name goes
+    /// before an instance's own.
+    #[test]
+    fn a_role_takes_mail_with_nobody_on_it() {
+        let (root, sd) = setup("role");
+        let role = |id, name: &str, held| crate::roles::RoleEntry {
+            slug: name.to_lowercase(),
+            name: name.into(),
+            desc: String::new(),
+            id,
+            held,
+            dir: String::new(),
+            worker_agent: None,
+        };
+        crate::roles::write(&sd, &[role(30, "Deployer", false), role(12, "Orchestrator", true)]);
+        for to in ["30", "claude#30", "deployer"] {
+            assert_eq!(send(&root, &args(Some("cloudraw"), to, "b"), "x").unwrap(), "cloudraw#30", "{to}");
+        }
+        assert_eq!(inbox_files(&sd, 30).len(), 3);
+        assert_eq!(send(&root, &args(Some("cloudraw"), "orchestrator", "b"), "x").unwrap(), "cloudraw#12");
+        assert!(send(&root, &args(Some("cloudraw"), "31", "b"), "x").is_err());
     }
 
     #[test]

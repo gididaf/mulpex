@@ -154,6 +154,29 @@ pub struct SessionInfo {
     /// `claude#2`. `None` when it closed itself or no close is pending.
     #[serde(default)]
     pub closing_by: Option<String>,
+    /// The saved job this row is (`roles.rs`). A role nobody is on has a row too,
+    /// with `held: false` — no process, no pane.
+    #[serde(default)]
+    pub role: Option<RoleMark>,
+}
+
+/// What the sidebar shows about a role on its row.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct RoleMark {
+    pub slug: String,
+    pub desc: String,
+    /// A claude is on it (or its failed row is still there).
+    pub held: bool,
+    /// Messages waiting for the next holder.
+    pub mail: usize,
+    /// Its files (but the notes) changed since the user last looked.
+    pub changed: bool,
+    /// Its folder is gone from the project.
+    pub missing: bool,
+    /// `asked` / `ready` while it is being handed to a fresh claude.
+    pub handover: Option<crate::roles::Handover>,
+    /// It ran on this computer before: Start need not ask.
+    pub known_here: bool,
 }
 
 /// A locked file → holder, for the hub panel's Locks view.

@@ -91,6 +91,7 @@ pub fn write_state_dir(state_dir: &Path, helper_path: &Path) -> std::io::Result<
         crate::TRANSCRIPT_DIR,
         crate::AGENTREADY_DIR,
         crate::WAKE_DIR,
+        crate::roles::REREAD_DIR,
         "terminals",
         "terminals/cursors",
         "termreq",
