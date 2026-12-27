@@ -33,6 +33,7 @@ pub mod send;
 pub mod state_dir;
 pub mod statusline;
 pub mod termlog;
+pub mod wrapup;
 
 /// Mulpex's persistent home: recents/open-project lists and the per-project
 /// session stores. A **debug build uses `~/.mulpex-dev`** so `tauri dev` never

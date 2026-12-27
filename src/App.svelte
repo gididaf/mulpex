@@ -27,6 +27,7 @@
     createTerminal,
     closeSession,
     restartSession,
+    wrapUp,
     saveCheck,
     focusSession,
     getHubSnapshot,
@@ -675,6 +676,11 @@
                 run: () => void applyAutoCompact(h, s.id, pct),
               })),
             },
+            {
+              label: "Wrap up, then close",
+              hint: key("⌘⌥W"),
+              run: () => wrapUpInstance(h, s.id),
+            },
           ]),
       {
         label: role ? "Close (the role stays)" : "Close",
@@ -1059,6 +1065,7 @@
     "secrets",
     "pin_selection",
     "request_compact",
+    "wrap_up",
     "mute",
   ]);
 
@@ -1211,6 +1218,13 @@
   /** ⌘W / Close. Refused (toast) while a ⌘⌥S handoff of that row is running. */
   function closeInstance(handle: ProjectHandle, id: number) {
     closeSession(handle, id).catch((e) => flashToast(String(e)));
+  }
+
+  /** ⌘⌥W / Wrap Up. The answer (closing, or why not) is the instance's own reply. */
+  function wrapUpInstance(handle: ProjectHandle, id: number) {
+    wrapUp(handle, id)
+      .then(() => flashToast("Asked to wrap up. It closes itself, or says why not"))
+      .catch((e) => flashToast(String(e)));
   }
 
   /** The held row's Retry after a failed ⌘⌥S handoff: no second confirm —
@@ -1796,6 +1810,11 @@
         if (why) flashToast(why);
         break;
       }
+      case "wrap_up": {
+        const cur = get(activeId);
+        if (h != null && cur != null) wrapUpInstance(h, cur);
+        break;
+      }
       case "messages":
         showMessages.update((v) => !v);
         break;
@@ -1905,6 +1924,12 @@
       if (e.code === "KeyT" || e.code === "KeyS") {
         e.preventDefault();
         void handleMenu(e.code === "KeyT" ? "new_codex_session" : "continue_other_agent");
+        return;
+      }
+      // ⌘⌥W — Wrap Up, the same way.
+      if (e.code === "KeyW") {
+        e.preventDefault();
+        void handleMenu("wrap_up");
         return;
       }
       // ⌘⌥L — New Local Coder, the same way (Option turns L into ¬).

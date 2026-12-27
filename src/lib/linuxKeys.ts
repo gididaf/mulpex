@@ -52,6 +52,7 @@ const CHORDS: Record<string, string> = {
   "A-KeyT": "new_codex_session",
   "A-KeyL": "new_local_coder",
   "A-KeyS": "continue_other_agent",
+  "A-KeyW": "wrap_up",
 };
 for (let n = 1; n <= 9; n++) CHORDS[`Digit${n}`] = `project_${n}`;
 

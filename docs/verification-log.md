@@ -2959,3 +2959,15 @@ Hidden-window app (`target/headless`), fresh home, two throwaway sheets on the l
   in headless Chrome against the real app: refusing and accepting the second-computer question.
 - **Desktop looks** in headless Chrome with answers recorded from the real app, and the Linux menu bar.
 - **Not measured**: the native confirm boxes, dragging role rows by hand, a Linux build, two real computers.
+
+## Wrap Up (⌘⌥W, `/wrap-up`) (2026-12-27)
+
+Throwaway repos, the real `mulpex-helper mcp` and hooks, a scratch dir from `write_state_dir`, headless:
+
+- claude 2.1.358 (Sonnet) lists the skill as `mulpex:wrap-up`, and typing plain `/wrap-up` runs it.
+- `/wrap-up` with a clean tree: `closeself/1` = `ready`. After it had created an uncommitted file: "Not
+  closing yet", the file named, no mark, nothing committed.
+- The same text as a hub message: claude read it, checked and closed (`ready`); codex 0.177.4 did too
+  (`pending`: that run had no Mulpex hooks, whose `Stop` flips it).
+- **NOT driven:** the ⌘⌥W key, menu item and right-click in the running app, a remote host, a role's
+  holder, an instance with children.

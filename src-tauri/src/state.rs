@@ -3102,6 +3102,35 @@ impl Core {
         }
     }
 
+    /// ⌘⌥W Wrap Up: ask an instance to check that nothing would be lost, then
+    /// close itself or say why not (`mulpex_core::wrapup`). A hub message, so it
+    /// reaches every kind of agent, wakes an idle one and lands mid-turn in a
+    /// busy one. Asking again while the first is unread changes nothing.
+    pub fn wrap_up(&self, id: usize) -> Result<(), String> {
+        if !self.live_claude_ids().contains(&id) {
+            return Err("Nothing to wrap up — no running claude or codex".into());
+        }
+        if self.self_closing.contains_key(&id) {
+            return Err("It is closing already".into());
+        }
+        if self.roles.seat(id).is_some_and(|s| s.handover.is_some()) {
+            return Err("This role is being handed over — cancel that first".into());
+        }
+        let unread = std::fs::read_dir(self.state_dir.join("inbox").join(id.to_string()))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .any(|v| v["from_app"] == true && v["body"].as_str().is_some_and(mulpex_core::wrapup::is_wrap_up_mail));
+        if unread {
+            return Ok(());
+        }
+        self.send_app_message(id, &mulpex_core::wrapup::message())
+            .map(|_| ())
+            .ok_or_else(|| "Could not write the message".into())
+    }
+
     /// Drop a message into `claude#to`'s inbox **as the app itself** — sender
     /// "Mulpex" (`from_app`), which `HUB_RULES` says not to reply to. Logged to
     /// `messages.log` like a peer's `hub_send`, so the hub panel shows it.
@@ -4891,6 +4920,29 @@ mod tests {
     /// An async question card answered from the panel becomes one Mulpex hub
     /// message in AskUserQuestion's own wording, and the card goes; an answer
     /// to an outdated `rev` is refused; a dismiss tells the claude so.
+    /// Wrap Up mails a running agent once, however often it is asked while the
+    /// mail is unread, and is refused where nobody could answer it.
+    #[test]
+    fn wrap_up_mails_a_running_agent_once() {
+        let (_g, _root, mut core) = scratch_core("wrapup");
+        assert!(core.wrap_up(33).is_err());
+        assert!(!core.state_dir.join("inbox/33").exists());
+        let id = core.spawn_instance().unwrap().id;
+        let inbox = core.state_dir.join("inbox").join(id.to_string());
+        let mail = || std::fs::read_dir(&inbox).unwrap().flatten().map(|e| e.path()).collect::<Vec<_>>();
+        core.wrap_up(id).unwrap();
+        core.wrap_up(id).unwrap();
+        assert_eq!(mail().len(), 1);
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&mail()[0]).unwrap()).unwrap();
+        assert_eq!((v["from_app"].clone(), v["body"].as_str()), (true.into(), Some(mulpex_core::wrapup::message().as_str())));
+        // Read, then asked again: a new one.
+        std::fs::remove_file(&mail()[0]).unwrap();
+        core.wrap_up(id).unwrap();
+        assert_eq!(mail().len(), 1);
+        core.start_self_close_countdown(id, None);
+        assert!(core.wrap_up(id).is_err(), "it is closing already");
+    }
+
     #[test]
     fn async_questions_answer_and_dismiss() {
         let (_g, root, core) = scratch_core("asyncq");

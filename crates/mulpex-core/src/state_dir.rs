@@ -58,10 +58,13 @@ pub fn write_state_dir(state_dir: &Path, helper_path: &Path) -> std::io::Result<
         plugin.join("monitors/monitors.json"),
         PLUGIN_MONITORS_JSON.replace("__MULPEX_BIN__", &helper),
     )?;
-    // The `/explain` skill this plugin carried until ⌘E became Explain Selection
+    // `/wrap-up`, the typed way into Wrap Up (`wrapup.rs`), and the end of the
+    // `/explain` skill this plugin carried until ⌘E became Explain Selection
     // (an app-side fork, `src-tauri/src/explain.rs`). A scratch dir written by an
     // older build still has it, and a claude would keep offering it.
-    let _ = std::fs::remove_dir_all(plugin.join("skills"));
+    let _ = std::fs::remove_dir_all(plugin.join("skills/explain"));
+    std::fs::create_dir_all(plugin.join("skills/wrap-up"))?;
+    std::fs::write(plugin.join("skills/wrap-up/SKILL.md"), crate::wrapup::skill_md())?;
     // Every name here contains no bare integer at the top level, which is what
     // keeps `mcp::live_ids`' integer-filename scan from mistaking one for an
     // instance status file.
@@ -177,7 +180,9 @@ mod tests {
         assert_eq!(manifest["name"], "mulpex");
 
         // The retired `/explain` skill is cleared out of an older scratch dir.
-        assert!(!dir.join("plugin/skills").exists());
+        assert!(!dir.join("plugin/skills/explain").exists());
+        let skill = std::fs::read_to_string(dir.join("plugin/skills/wrap-up/SKILL.md")).expect("skill written");
+        assert_eq!(skill, crate::wrapup::skill_md());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

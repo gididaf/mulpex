@@ -21,7 +21,7 @@ thread.
   "my last response" in four fixed one-line parts. It did not help. "Last response" was often a
   monitor tick or a hub wake rather than the long answer the user meant, and four one-liners were too thin
   for a dense reply. The user asked for something they could *aim*. The skill is deleted, and
-  `state_dir::write_state_dir` removes `plugin/skills/` from scratch dirs older builds wrote, or a
+  `state_dir::write_state_dir` removes `plugin/skills/explain/` from scratch dirs older builds wrote, or a
   claude would keep offering `/explain`. `promptbox.ts` stayed: ⌘K and Remote Control still read the
   input box with it.
 

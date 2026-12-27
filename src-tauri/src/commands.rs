@@ -202,6 +202,14 @@ pub fn close_session(
     Ok(())
 }
 
+/// ⌘⌥W: ask one instance to check it can be closed, then close itself or say
+/// why not (`Core::wrap_up`).
+#[tauri::command]
+pub fn wrap_up(state: State<AppState>, project_handle: ProjectHandle, id: usize) -> Result<(), String> {
+    let ws = state.ws.lock().unwrap();
+    ws.project(project_handle).ok_or("no such project")?.wrap_up(id)
+}
+
 /// Restart one claude in place (⌘⇧R): kill it and relaunch on the same row with
 /// `--resume`, so it re-reads its environment (a rotated auth token, a newly
 /// installed skill) without the user losing the conversation, the instance number

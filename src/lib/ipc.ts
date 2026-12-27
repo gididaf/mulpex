@@ -372,6 +372,11 @@ export const createTerminal = (projectHandle: ProjectHandle) =>
 export const closeSession = (projectHandle: ProjectHandle, id: number) =>
   call<void>("close_session", { projectHandle, id });
 
+/** ⌘⌥W: ask that instance to check nothing would be lost, then close itself or
+ *  say why not. Rejects with the reason when it can't be asked. */
+export const wrapUp = (projectHandle: ProjectHandle, id: number) =>
+  call<void>("wrap_up", { projectHandle, id });
+
 /** Restart one claude in place (⌘⇧R): the backend kills it and relaunches on the
  *  same row with `--resume`, so it re-reads its environment while keeping its
  *  conversation, number, name and inbox. Rejects (having killed nothing) when

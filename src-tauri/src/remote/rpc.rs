@@ -34,6 +34,7 @@ pub const ALLOWED: &[&str] = &[
     "create_terminal",
     "close_session",
     "restart_session",
+    "wrap_up",
     "reorder_sessions",
     "reparent_session",
     "rename_session",
@@ -233,6 +234,7 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
         "create_terminal" => out(c::create_terminal(st(), h()?)?),
         "close_session" => out(c::close_session(st(), h()?, id()?)?),
         "restart_session" => out(c::restart_session(st(), app.clone(), h()?, id()?)?),
+        "wrap_up" => out(c::wrap_up(st(), h()?, id()?)?),
         "reorder_sessions" => out(c::reorder_sessions(st(), h()?, arg(args, "ids")?)),
         "reparent_session" => {
             out(c::reparent_session(st(), h()?, id()?, arg(args, "parent")?, arg(args, "ids")?))

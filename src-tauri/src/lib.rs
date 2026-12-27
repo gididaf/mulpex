@@ -96,6 +96,7 @@ fn is_forwarded(id: &str) -> bool {
             | "show_questions"
             | "show_roles"
             | "request_compact"
+            | "wrap_up"
             | "ask_all"
             | "minimize"
             | "next"
@@ -233,6 +234,7 @@ pub fn run() {
             commands::create_terminal,
             commands::close_session,
             commands::restart_session,
+            commands::wrap_up,
             commands::reorder_sessions,
             commands::reparent_session,
             commands::rename_session,

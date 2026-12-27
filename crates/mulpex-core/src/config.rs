@@ -87,7 +87,7 @@ pub const MCP_CONFIG_JSON: &str = r#"{
 /// reason. The plugin carries the monitor below.
 pub const PLUGIN_MANIFEST_JSON: &str = r#"{
   "name": "mulpex",
-  "description": "Mulpex: the hub inbox listener, armed by the host.",
+  "description": "Mulpex: the hub inbox listener, armed by the host, and /wrap-up.",
   "version": "1.0.0"
 }
 "#;

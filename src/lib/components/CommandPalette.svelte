@@ -179,6 +179,7 @@
         isClaude,
       ],
       ["request_compact", "Request Compact", "⌘⇧K", isClaude],
+      ["wrap_up", "Wrap Up", "⌘⌥W", isClaude],
       ["ask_all", "Ask All Claudes…", "⌘⇧D", true],
       ["load_session", "Load Session…", "⌘L", true],
       ["remote_control", "Remote Control…", "⌘⇧O", true],

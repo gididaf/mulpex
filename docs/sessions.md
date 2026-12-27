@@ -871,6 +871,27 @@ Guarded by `restarting_an_unprompted_instance_starts_it_fresh_on_the_same_row` (
 `restarting_an_instance_keeps_its_row_and_clears_the_dead_childs_state`. **Not yet driven in the
 real app** — the reattach half is unverified in the GUI; see [verification-log.md](verification-log.md).
 
+## Wrap Up (⌘⌥W, `/wrap-up`)
+
+⌘W's careful sibling (2026-12-27): the instance checks that nothing would be lost, then closes itself
+or says why not. The checks are one text, `mulpex_core::wrapup`, and the user chose its rules:
+
+- **Uncommitted work of its own keeps it open**, wrap-up doc edits included. It never commits, pushes
+  or merges to get past the check. A role's folder is the exception: its rules already say commit it.
+- It updates memory and the repo's docs itself; stops mid-task at a safe point and stays; closes
+  finished children and stays for a working one; reports to its orchestrator; an unmerged worktree or
+  work waiting for QA keeps it open. All clean = it closes without asking.
+
+**Two ways in.** ⌘⌥W (Session menu, ⌘P, right-click; remote hosts through `wrap_up` in `rpc.rs`; not
+the phone) is `Core::wrap_up`: a hub message from Mulpex, so it reaches a claude, a codex and a local
+coder, idle or mid-turn. One unread request is enough: asking again adds nothing. `/wrap-up` is a skill
+in the generated plugin, claude and local coder only (a codex has no per-launch skills), with
+`disable-model-invocation` so no claude starts it by itself. A claude spawned before the skill existed
+gets it at its next ⌘⇧R; ⌘⌥W works on it at once.
+
+The close itself is the ordinary `hub_close {to: "self"}`: the 5-second countdown and Keep open.
+→ [hub.md](hub.md#closing-instances-hub_close)
+
 ## Request Compact (⌘⇧K)
 
 A claude can't run `/compact` on itself, and compacting mid-step loses the step. ⌘⇧K (Session menu,

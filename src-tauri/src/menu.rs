@@ -250,6 +250,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let compact = MenuItemBuilder::with_id("request_compact", "Request Compact")
         .accelerator("Cmd+Shift+K")
         .build(app)?;
+    // ⌘⌥W: ask the focused instance to check that nothing would be lost, then
+    // close itself or say why not (`Core::wrap_up`). ⌘W's careful sibling. Also
+    // claimed in the webview by `e.code`, like the other Option chords.
+    let wrap_up = MenuItemBuilder::with_id("wrap_up", "Wrap Up")
+        .accelerator("Cmd+Alt+W")
+        .build(app)?;
     // ⌘⇧D: ask every claude in every project one question (`broadcast.rs`).
     // Was ⌘⇧B until 2026-11-30; it is rarely used, so the Board took ⌘⇧B.
     // Also claimed in the webview, like ⌘⇧P.
@@ -284,6 +290,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&messages)
         .item(&secrets)
         .item(&compact)
+        .item(&wrap_up)
         .item(&ask_all)
         .separator()
         .item(&show_board)

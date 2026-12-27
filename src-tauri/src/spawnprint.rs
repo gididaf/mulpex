@@ -22,6 +22,8 @@ pub const FILES: &[&str] = &[
     "../crates/mulpex-core/src/mcp.rs",
     "../crates/mulpex-core/src/listen.rs",
     "../crates/mulpex-core/src/registry.rs",
+    // The plugin's `/wrap-up` skill.
+    "../crates/mulpex-core/src/wrapup.rs",
     // A codex's hooks, MCP server env and rules ride its argv (`launch_args`).
     "../crates/mulpex-core/src/codex.rs",
 ];

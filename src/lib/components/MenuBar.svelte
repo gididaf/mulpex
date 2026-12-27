@@ -94,6 +94,7 @@
         cmd("Messages", "messages", "⌘⇧M"),
         cmd("Secrets…", "secrets", "⌘K"),
         cmd("Request Compact", "request_compact", "⌘⇧K"),
+        cmd("Wrap Up", "wrap_up", "⌘⌥W"),
         cmd("Ask All Claudes…", "ask_all", "⌘⇧D"),
         SEP,
         cmd("Show Board", "show_board", "⌘⇧B"),
