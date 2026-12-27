@@ -507,6 +507,14 @@ export interface Board {
   sending: number[];
   /** Claudes' column changes waiting for Approve / Reject. */
   proposals: BoardProposal[];
+  /** Claudes told about changes to a column (`col`) or the whole board
+   *  (`col` null) — `hub_board` watch. Absent when nobody watches. */
+  watches?: BoardWatch[];
+}
+
+export interface BoardWatch {
+  by: number;
+  col: number | null;
 }
 
 /** A column on the board (`id`), or one an earlier change of the same proposal adds (`new`, its name). */

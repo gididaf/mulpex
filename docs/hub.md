@@ -984,6 +984,23 @@ Replaced the per-claude To Do list (`hub_todo`, `todos.rs`) on 2026-10-20. One b
   user never saw is refused. A claude reads where it stands as `user_answer` (`list`: `asks` =
   the question texts only; `id`: the full `questions`). Old cards' `choices`/`chosen` become one
   question (the title asks, a pick already made is the answer) on load (`Card::upgrade`).
+- **Watching (2026-12-27, asked by a "Needs Gidi Helper" role in another project).** Delivery above
+  reaches only a card's assignee; a claude whose job is to follow OTHER claudes' cards calls
+  `hub_board` `watch` with `column` (or `scope: "all"`), and `unwatch` the same way (`scope: "all"`
+  ends every watch of its own). `Board.watches` = `{by, col: Option}` in the board file, **by
+  instance number**: a role's seat keeps its number, so a new holder inherits the watch, and
+  `drain_board_outbox` drops the watches of a row gone for good (like its queue). `list` answers
+  `watching`. **How a watcher hears it:** every `apply_claude` / `apply_user` / approved `decide`
+  diffs the board against `Board::before()` (each card's `Snap`, now with `urgent`, and comment
+  count) in `watch_events` — so every kind of edit reaches watchers alike, with no per-edit list of
+  who to tell. A card counts for a column it was in or is in now (archived = in none); the watcher
+  is skipped when it made the change or owns the card before or after (its owner message covers
+  it). The events ride the same outbox (`Event.watch`), same settle and gates; `Outbox::take`
+  renders them as a second part, "Changes in what you WATCH…" (`watch_lines`: moved from/into,
+  urgent, edited, handed over, archived, deleted, new; comments verbatim; detail + images when the
+  card enters or is edited), against each card's first baseline, so a round trip says nothing. A
+  watched column that is deleted ends that watch, and the watcher is told once by name. Not covered:
+  a card's questions being answered (`Board::answer`) tells only the asker.
 - **The message is self-contained**: per card what changed, comments verbatim, `[image: <abs
   path>]` lines the claude Reads, and — for a card new to it (added, or handed over) — its detail
   and images, so it can act without a tool call (measured: without that, claude#2 had to call

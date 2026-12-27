@@ -441,6 +441,9 @@ defines, cards with an assignee, detail, questions (AskUserQuestion's own dialog
   (another column, or archive). A claude can only PROPOSE a column change: it shows above the
   columns with Approve / Reject…, counted on the Board tab and as a ▤ badge on the project tab
   ([hub.md](hub.md#the-board-hub_board)).
+- **👁 N on a column header** = N claudes watch it (`hub_board` watch; a whole-board watcher counts
+  on every column); the tooltip names them. Read only, by the user's choice (2026-12-27): the
+  user cannot add or remove a watch, and the phone shows none.
 - **Side by side in the panel**, each column `flex: 1 0 9.5rem`, the row scrolling sideways when
   they don't fit. All / claude#N filter (claude#N = the focused claude's cards + unassigned),
   per viewer in localStorage. A card shows title, #n, assignee chip, URGENT, ◆ (questions; ◆✓ answered), 💬, 🖼,

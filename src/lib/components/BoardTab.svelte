@@ -428,6 +428,7 @@
       >
         {#each board.columns as col, ci (col.id)}
           {@const list = cardsIn(board, col.id)}
+          {@const watchers = (board.watches ?? []).filter((w) => w.col == null || w.col === col.id)}
           <div
             class="col"
             data-col={col.id}
@@ -446,6 +447,9 @@
                 <button class="cname" dir="auto" title="Rename" onclick={() => { if (!suppressClick) renaming = col.id; }}>{col.name}</button>
               {/if}
               <span class="ccount">{list.length}</span>
+              {#if watchers.length}
+                <span class="watch" title={`Watched by ${watchers.map((w) => at(w.by) + (w.col == null ? " (whole board)" : "")).join(", ")} — told about every change here`}>👁 {watchers.length}</span>
+              {/if}
               <button class="dots" title="Column menu" onclick={() => (menuFor = menuFor === col.id ? null : col.id)}>⋯</button>
               {#if menuFor === col.id}
                 <div class="menu" role="menu">
@@ -838,6 +842,12 @@
   .ccount {
     font-size: 0.66rem;
     color: var(--text-faint);
+  }
+  .watch {
+    font-size: 0.66rem;
+    color: var(--text-faint);
+    cursor: default;
+    white-space: nowrap;
   }
   .dots {
     border: none;

@@ -252,7 +252,7 @@ pub(crate) fn tool_defs() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "add", "update", "move", "comment", "archive", "columns"], "description": "What to do. `move` puts a card (or several) in a column, at its top. `comment` adds to a card's thread (with `id`, `text` and/or `images`) — where you answer the user and ask follow-ups. `archive` hides a card that no longer matters (only the user deletes). `columns` PROPOSES a change to the columns (with `changes` and `why`): nothing changes until the user approves it in the panel; Mulpex messages you their answer." },
+                    "action": { "type": "string", "enum": ["list", "add", "update", "move", "comment", "archive", "columns", "watch", "unwatch"], "description": "What to do. `move` puts a card (or several) in a column, at its top. `comment` adds to a card's thread (with `id`, `text` and/or `images`) — where you answer the user and ask follow-ups. `archive` hides a card that no longer matters (only the user deletes). `columns` PROPOSES a change to the columns (with `changes` and `why`): nothing changes until the user approves it in the panel; Mulpex messages you their answer. `watch` (with `column`, or `scope: \"all\"` for the whole board) makes Mulpex message you whenever a card there changes — enters, leaves, new comment, urgent, edited, handed over, archived, deleted — by the user or another claude; never for your own changes or your own cards. Use it only when your job is to follow cards that are not yours; it lasts until `unwatch` (same params; `scope: \"all\"` ends every watch) or your row closes, and a role's watch passes to its next holder. `list` shows what you watch." },
                     "items": {
                         "type": "array",
                         "description": "For `add`: the new cards. One card per THING — a QA pass is ONE card (\"QA the login flow\") with all its steps and questions in its `detail`, never one card per step.",
@@ -273,7 +273,7 @@ pub(crate) fn tool_defs() -> Value {
                     "id": { "description": "For update/comment: one card number `n`. For move/archive: a number or an array. For `list`: one card to read IN FULL (any card, even another's)." },
                     "comments": { "description": "For `list` with `id`: how many of the newest comments to read (default 10), or \"all\"." },
                     "comments_after": { "type": "integer", "description": "For `list` with `id`: only the comments after this comment number (each comment has its `n`) — to catch up on a card you already read." },
-                    "column": { "description": "For `move`: the column's name." },
+                    "column": { "description": "For `move`, `watch`, `unwatch`: the column's name." },
                     "title": { "type": "string", "description": "For `update`." },
                     "detail": { "type": "string", "description": "For `update` (empty string clears it). Markdown, up to 20,000 characters." },
                     "questions": { "type": "array", "items": { "type": "object" }, "description": "For `update`: new questions (a new ask — any earlier answer is dropped), or [] to remove them." },
@@ -298,7 +298,7 @@ pub(crate) fn tool_defs() -> Value {
                         },
                     },
                     "why": { "type": "string", "description": "For `columns`: one or two sentences the user reads next to the proposal." },
-                    "scope": { "type": "string", "enum": ["mine", "all"], "description": "For `list`: \"all\" lists every active card on the board (slim) — to see what your workers already have. Default: yours." },
+                    "scope": { "type": "string", "enum": ["mine", "all"], "description": "For `list`: \"all\" lists every active card on the board (slim) — to see what your workers already have. Default: yours. For `watch`/`unwatch`: \"all\" = the whole board." },
                 },
                 "required": ["action"],
             },
@@ -1714,7 +1714,7 @@ fn question_id(args: &Value) -> Result<String, String> {
 fn hub_board(ctx: &Ctx, args: &Value) -> Result<String, String> {
     let action = args.get("action").and_then(|x| x.as_str()).unwrap_or("");
     if action.is_empty() {
-        return Err("missing `action` (list, add, update, move, comment, archive, columns)".into());
+        return Err("missing `action` (list, add, update, move, comment, archive, columns, watch, unwatch)".into());
     }
     let mut body = args.clone();
     let obj = body.as_object_mut().ok_or("arguments must be an object")?;

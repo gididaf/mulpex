@@ -3075,13 +3075,25 @@ impl Core {
     /// `TODOS_WAIT` and the mail is left for its next turn anyway —
     /// `checkpoint.rs::drain_wake_queue`'s reasoning.
     pub fn drain_board_outbox(&mut self) {
+        // A row that is gone for good (⌘W) takes its queue and its watches
+        // with it; a restored one keeps its row, so they wait. A role's seat
+        // is a row even while nobody holds it, so its watches outlive a hand over.
+        let rows = || -> HashSet<usize> {
+            self.sessions.iter().map(|s| s.id).chain(self.roles.seats.iter().map(|s| s.id)).collect()
+        };
+        if self.board.with(|b| !b.watches.is_empty()) {
+            let rows = rows();
+            if self.board.with(|b| b.watches.iter().any(|w| !rows.contains(&w.by))) {
+                let _ = self.board.mutate(|b| {
+                    b.watches.retain(|w| rows.contains(&w.by));
+                    Ok(())
+                });
+            }
+        }
         if self.board.with_outbox(|o| o.is_empty()) {
             return;
         }
-        // A row that is gone for good (⌘W) takes its queue with it; a restored
-        // one keeps its row, so its queue waits.
-        let rows: HashSet<usize> =
-            self.sessions.iter().map(|s| s.id).chain(self.roles.seats.iter().map(|s| s.id)).collect();
+        let rows = rows();
         if self.board.with_outbox(|o| o.sending_ids().iter().any(|id| !rows.contains(id))) {
             self.board.outbox(|o, _| o.forget(|id| rows.contains(&id)));
         }
@@ -5055,6 +5067,16 @@ mod tests {
         assert!(core.board.with_outbox(|o| o.is_empty()));
         assert!(!core.state_dir.join("inbox/4").exists(), "nothing was sent");
         assert_eq!(core.board.get().cards[0].comments.len(), 1);
+
+        // A watch is the caller's, the panel sees it, `list` reports it, and a
+        // row that is gone for good takes its watches with it on the next drain.
+        let r = req(&mut core, serde_json::json!({"op": "board", "from": 9, "action": "watch", "column": "doing"}));
+        assert!(r["note"].as_str().unwrap().contains("\"Doing\""), "{r}");
+        assert_eq!(core.board_view()["watches"], serde_json::json!([{"by": 9, "col": 2}]));
+        let r = req(&mut core, serde_json::json!({"op": "board", "from": 9, "action": "list"}));
+        assert_eq!(r["board"]["watching"], "\"Doing\"", "{r}");
+        core.drain_board_outbox();
+        assert!(core.board.get().watches.is_empty(), "claude#9 has no row here");
 
         // The user deletes every column: the board is out of use again.
         for col in core.board.get().columns.iter().map(|c| c.id).collect::<Vec<_>>() {

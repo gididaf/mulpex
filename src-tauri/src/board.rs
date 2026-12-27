@@ -213,6 +213,20 @@ pub struct Board {
     pub proposals: Vec<Proposal>,
     #[serde(default)]
     pub next_prop: u32,
+    /// Claudes told about every change in a column (or the whole board) that
+    /// is not theirs — `hub_board` watch / unwatch. By instance number, so a
+    /// role's watch survives a hand over (the seat keeps its number); a row
+    /// closed for good takes its watches with it (`Core::drain_board_outbox`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watches: Vec<Watch>,
+}
+
+/// One claude watching one column (`col`), or the whole board (`None`).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Watch {
+    pub by: usize,
+    #[serde(default)]
+    pub col: Option<u32>,
 }
 
 /// A claude's change to the columns, as one all-or-nothing set: nothing moves
@@ -263,6 +277,7 @@ impl Default for Board {
             cards: Vec::new(),
             proposals: Vec::new(),
             next_prop: 0,
+            watches: Vec::new(),
         }
     }
 }
@@ -338,6 +353,8 @@ pub enum Change {
     Chose(Option<String>),
     Archived(bool),
     Deleted,
+    /// To a watcher: its watch on this column ended — the column was deleted.
+    WatchEnded(String),
 }
 
 /// One change for one claude.
@@ -355,6 +372,10 @@ pub struct Event {
     /// compares against, so a move there and back is no change.
     #[serde(default)]
     pub before: Option<Snap>,
+    /// For a claude WATCHING the card's column, not its assignee: rendered as
+    /// its own part of the message (`watch_lines`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch: bool,
 }
 
 /// What of a card a claude would be told about, to tell a real change from a
@@ -367,6 +388,8 @@ pub struct Snap {
     pub detail: Option<String>,
     pub images: Vec<String>,
     pub archived: bool,
+    #[serde(default)]
+    pub urgent: bool,
 }
 
 impl Snap {
@@ -378,8 +401,17 @@ impl Snap {
             detail: c.detail.clone(),
             images: c.images.clone(),
             archived: c.archived,
+            urgent: c.urgent,
         }
     }
+}
+
+/// The board before an edit, for working out what a watcher is told:
+/// every card as it was, how many comments it had, and the columns (a deleted
+/// one's name is gone afterwards).
+pub struct Before {
+    cards: BTreeMap<u32, (Snap, usize)>,
+    cols: Vec<Column>,
 }
 
 /// Unix seconds.
@@ -653,6 +685,7 @@ impl Board {
             cards: self.cards.iter().filter(|c| !c.archived).cloned().collect(),
             proposals: self.proposals.clone(),
             next_prop: self.next_prop,
+            watches: self.watches.clone(),
         }
     }
 
@@ -697,7 +730,7 @@ impl Board {
     /// that is who did it.
     fn tell(card: &Card, by: Option<usize>, change: Change, out: &mut Vec<Event>) {
         if let Some(to) = card.assignee.filter(|a| Some(*a) != by) {
-            out.push(Event { to, n: card.n, by, change, title: card.title.clone(), before: None });
+            out.push(Event { to, n: card.n, by, change, title: card.title.clone(), before: None, watch: false });
         }
     }
 
@@ -747,7 +780,10 @@ impl Board {
         let by = Some(from);
         let mut ev = Vec::new();
         let snaps = self.snaps();
+        let before = self.before();
         let note = match action {
+            "watch" => return self.set_watch(from, v, true).map(|n| (n, Vec::new())),
+            "unwatch" => return self.set_watch(from, v, false).map(|n| (n, Vec::new())),
             "add" => {
                 let items = v
                     .get("items")
@@ -873,7 +909,7 @@ impl Board {
                 if assigned {
                     Self::tell(&card, by, Change::AssignedToYou, &mut ev);
                     if let Some(old) = before.filter(|o| *o != from) {
-                        ev.push(Event { to: old, n, by, change: Change::Unassigned(card.assignee), title: card.title.clone(), before: None });
+                        ev.push(Event { to: old, n, by, change: Change::Unassigned(card.assignee), title: card.title.clone(), before: None, watch: false });
                     }
                 } else {
                     Self::tell(&card, by, Change::Edited, &mut ev);
@@ -967,15 +1003,16 @@ impl Board {
                 )
             }
             "list" => String::new(),
-            "" => return Err("missing `action` (list, add, update, move, comment, archive, columns)".into()),
+            "" => return Err("missing `action` (list, add, update, move, comment, archive, columns, watch, unwatch)".into()),
             other => {
                 return Err(format!(
-                    "unknown action {other:?} — use list, add, update, move, comment, archive or columns (to propose a column change)"
+                    "unknown action {other:?} — use list, add, update, move, comment, archive, columns (to propose a column change), watch or unwatch"
                 ))
             }
         };
         self.normalize();
         Self::stamp(&mut ev, &snaps);
+        ev.extend(self.watch_events(&before, by));
         Ok((note, ev))
     }
 
@@ -989,12 +1026,158 @@ impl Board {
         }
     }
 
+    /// The board as it is, to compare with after an edit (`watch_events`).
+    pub fn before(&self) -> Before {
+        // Nobody watches (the usual case): no copy of every card's detail.
+        if self.watches.is_empty() {
+            return Before { cards: BTreeMap::new(), cols: Vec::new() };
+        }
+        Before {
+            cards: self.cards.iter().map(|c| (c.n, (Snap::of(c), c.comments.len()))).collect(),
+            cols: self.columns.clone(),
+        }
+    }
+
+    /// The watchers of each card that changed since `before`, by `by`: a claude
+    /// watching a column the card was in or is in now (an archived card is in
+    /// none), or the whole board — never the one who made the change, and never
+    /// the card's assignee before or after (its own message covers it). A watch
+    /// on a column that is gone now ends here, and its claude is told.
+    /// Diffing the whole board, rather than each edit saying who to tell, is
+    /// what makes every kind of change — the user's, a claude's, an approved
+    /// proposal's — reach watchers alike.
+    fn watch_events(&mut self, before: &Before, by: Option<usize>) -> Vec<Event> {
+        let mut ev = Vec::new();
+        if self.watches.is_empty() {
+            return ev;
+        }
+        // Cards first, with every watch there was: a card moved out of a column
+        // that was deleted in the same edit is news to that column's watcher.
+        let mut ns: BTreeSet<u32> = before.cards.keys().copied().collect();
+        ns.extend(self.cards.iter().map(|c| c.n));
+        for n in ns {
+            let was = before.cards.get(&n);
+            let now = self.card(n);
+            let (changed, old_comments) = match (was, now) {
+                (None, None) => continue,
+                (Some((s, k)), Some(c)) => (Snap::of(c) != *s || c.comments.len() > *k, *k),
+                _ => (true, 0),
+            };
+            if !changed {
+                continue;
+            }
+            // In no column before or after (archived all along): nobody's news.
+            let cols: Vec<u32> = was
+                .filter(|(s, _)| !s.archived)
+                .map(|(s, _)| s.col)
+                .into_iter()
+                .chain(now.filter(|c| !c.archived).map(|c| c.col))
+                .collect();
+            if cols.is_empty() {
+                continue;
+            }
+            let owners = [was.and_then(|(s, _)| s.assignee), now.and_then(|c| c.assignee)];
+            let to: BTreeSet<usize> = self
+                .watches
+                .iter()
+                .filter(|w| Some(w.by) != by && !owners.contains(&Some(w.by)))
+                .filter(|w| w.col.is_none_or(|c| cols.contains(&c)))
+                .map(|w| w.by)
+                .collect();
+            let title = now.map(|c| c.title.clone()).or_else(|| was.map(|(s, _)| s.title.clone())).unwrap_or_default();
+            let base = was.map(|(s, _)| s.clone());
+            let snap_changed = match (was, now) {
+                (Some((s, _)), Some(c)) => Snap::of(c) != *s,
+                _ => true,
+            };
+            for t in to {
+                let mut push = |change: Change| {
+                    ev.push(Event { to: t, n, by, change, title: title.clone(), before: base.clone(), watch: true });
+                };
+                if snap_changed {
+                    push(match (was, now) {
+                        (None, _) => Change::Added,
+                        (_, None) => Change::Deleted,
+                        _ => Change::Edited,
+                    });
+                }
+                for k in now.map(|c| &c.comments[old_comments.min(c.comments.len())..]).unwrap_or_default() {
+                    push(Change::Comment { id: k.id.clone(), text: k.text.clone(), images: k.images.clone() });
+                }
+            }
+        }
+        let (keep, gone): (Vec<Watch>, Vec<Watch>) = std::mem::take(&mut self.watches)
+            .into_iter()
+            .partition(|w| w.col.is_none_or(|c| self.col(c).is_some()));
+        self.watches = keep;
+        for w in gone {
+            let name = before.cols.iter().find(|c| Some(c.id) == w.col).map(|c| c.name.clone()).unwrap_or_default();
+            ev.push(Event { to: w.by, n: 0, by, change: Change::WatchEnded(name), title: String::new(), before: None, watch: true });
+        }
+        ev
+    }
+
+    /// `hub_board` watch / unwatch for claude `from`. Returns the note.
+    fn set_watch(&mut self, from: usize, v: &Value, on: bool) -> Result<String, String> {
+        let all = v.get("scope").and_then(|x| x.as_str()) == Some("all");
+        let col = match (v.get("column"), all) {
+            (Some(_), true) => return Err("give `column` or `scope: \"all\"`, not both".into()),
+            (Some(c), false) => Some(self.col_by(c)?),
+            (None, true) => None,
+            (None, false) => {
+                return Err(format!(
+                    "`{}` needs `column` (its name) or `scope: \"all\"` (the whole board)",
+                    if on { "watch" } else { "unwatch" }
+                ))
+            }
+        };
+        let mine = |b: &Board| b.watches.iter().filter(|w| w.by == from).count();
+        if on {
+            if self.watches.iter().any(|w| w.by == from && w.col.is_none()) {
+                return Err("you already watch the whole board — unwatch it first to watch one column".into());
+            }
+            if col.is_none() {
+                self.watches.retain(|w| w.by != from);
+            } else if self.watches.iter().any(|w| w.by == from && w.col == col) {
+                return Ok(format!("already watching {:?}", self.col_name(col.unwrap())));
+            }
+            self.watches.push(Watch { by: from, col });
+        } else {
+            let had = mine(self);
+            // `scope: "all"` ends every watch of yours.
+            self.watches.retain(|w| w.by != from || (col.is_some() && w.col != col));
+            if mine(self) == had {
+                return Err("you were not watching that".into());
+            }
+        }
+        Ok(match self.watching(from) {
+            None => "you watch nothing on the board now".into(),
+            Some(w) => format!(
+                "you now watch {w}. Mulpex messages you when a card there changes (not changes you make, \
+                 and not your own cards — those come as usual)"
+            ),
+        })
+    }
+
+    /// What `from` watches, in words, or `None`.
+    fn watching(&self, from: usize) -> Option<String> {
+        let mine: Vec<&Watch> = self.watches.iter().filter(|w| w.by == from).collect();
+        if mine.is_empty() {
+            return None;
+        }
+        if mine.iter().any(|w| w.col.is_none()) {
+            return Some("the whole board".into());
+        }
+        Some(mine.iter().filter_map(|w| w.col).map(|c| format!("{:?}", self.col_name(c))).collect::<Vec<_>>().join(", "))
+    }
+
     /// The user's edit. Returns the events for the claudes it concerns and the
     /// image ids that are no longer referenced (a deleted card's), for removal.
     pub fn apply_user(&mut self, edit: BoardEdit, now: u64) -> Result<(Vec<Event>, Vec<String>), String> {
         let mut ev = Vec::new();
         let mut gone_images = Vec::new();
         let snaps = self.snaps();
+        let before = self.before();
         match edit {
             BoardEdit::Add { title, detail, col, assignee, images } => {
                 let title = one_line(&title, MAX_TITLE);
@@ -1083,7 +1266,7 @@ impl Board {
                     let card = card.clone();
                     Self::tell(&card, None, Change::AssignedToYou, &mut ev);
                     if let Some(old) = before {
-                        ev.push(Event { to: old, n, by: None, change: Change::Unassigned(to), title: card.title.clone(), before: None });
+                        ev.push(Event { to: old, n, by: None, change: Change::Unassigned(to), title: card.title.clone(), before: None, watch: false });
                     }
                 }
             }
@@ -1236,6 +1419,7 @@ impl Board {
         // fill nothing here; `normalize` keeps the display order.
         self.normalize();
         Self::stamp(&mut ev, &snaps);
+        ev.extend(self.watch_events(&before, None));
         Ok((ev, gone_images))
     }
 
@@ -1416,6 +1600,7 @@ impl Board {
             return Ok((p.by, msg, Vec::new()));
         }
         let p = self.proposals[i].clone();
+        let before = self.before();
         let mut next = self.clone();
         next.proposals.remove(i);
         let mut news = Vec::new();
@@ -1424,6 +1609,8 @@ impl Board {
             ev.extend(next.apply_change(ch, &mut news, now).map_err(|e| format!("can't apply P{id}: {e} — reject it instead"))?);
         }
         *self = next;
+        // The user approved it, so watchers hear it as the user's change.
+        ev.extend(self.watch_events(&before, None));
         let msg = format!(
             "The user APPROVED your Board column proposal P{id}. The columns are now:\n{}Do NOT hub_send a reply.",
             self.columns_text()
@@ -1556,7 +1743,11 @@ impl Board {
                 o
             })
             .collect();
-        json!({ "columns": self.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), "cards": cards })
+        let mut out = json!({ "columns": self.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), "cards": cards });
+        if let Some(w) = self.watching(from) {
+            out["watching"] = json!(w);
+        }
+        out
     }
 
     /// The columns as the per-turn rule shows them.
@@ -1664,6 +1855,8 @@ fn fold(events: &[Event]) -> BTreeMap<u32, Folded> {
                 f.was_archived.get_or_insert(!a);
             }
             Change::Deleted => f.deleted = true,
+            // Watch events never fold here (`Outbox::take` splits them off).
+            Change::WatchEnded(_) => {}
         }
     }
     cards
@@ -1754,7 +1947,20 @@ impl Outbox {
     /// when every change cancelled out.
     pub fn take(&mut self, id: usize, board: &Board, img_dir: &Path) -> Option<String> {
         let s = self.sending.remove(&id)?;
-        render(id, &fold(&s.events), board, img_dir)
+        let (watch, own): (Vec<Event>, Vec<Event>) = s.events.into_iter().partition(|e| e.watch);
+        let own = fold(&own);
+        let watched = watch_lines(id, &watch, &own, board, img_dir);
+        match render(id, &own, board, img_dir) {
+            None if watched.is_empty() => None,
+            None => Some(watch_message(&watched)),
+            Some(mut msg) if !watched.is_empty() => {
+                // One message: the claude's own cards, then what it watches.
+                let at = msg.find("Read any [image:").unwrap_or(msg.len());
+                msg.insert_str(at, &watch_block(&watched));
+                Some(msg)
+            }
+            Some(msg) => Some(msg),
+        }
     }
 }
 
@@ -1925,6 +2131,143 @@ fn render(id: usize, cards: &BTreeMap<u32, Folded>, board: &Board, img_dir: &Pat
          Do NOT hub_send a reply.",
     );
     Some(out)
+}
+
+/// What changed, for claude `id`, on the cards it watches but does not own —
+/// one entry per card, against the card as it was before the FIRST queued
+/// change (`Event::before`), so a move there and back says nothing. A card
+/// already in `own` (it became the claude's meanwhile) is left to that part.
+fn watch_lines(id: usize, events: &[Event], own: &BTreeMap<u32, Folded>, board: &Board, img_dir: &Path) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut ended = BTreeSet::new();
+    let mut cards: BTreeMap<u32, Vec<&Event>> = BTreeMap::new();
+    for e in events {
+        match &e.change {
+            Change::WatchEnded(name) => {
+                ended.insert(name.clone());
+            }
+            _ => cards.entry(e.n).or_default().push(e),
+        }
+    }
+    let col = |c: u32| board.col(c).map(|c| format!("{:?}", c.name)).unwrap_or_else(|| "a deleted column".into());
+    for (n, evs) in cards {
+        if own.contains_key(&n) {
+            continue;
+        }
+        let base = evs[0].before.as_ref();
+        let actors: BTreeSet<Option<usize>> = evs.iter().map(|e| e.by).collect();
+        let actors = actors.into_iter().map(who).collect::<Vec<_>>().join(" and ");
+        let Some(card) = board.card(n) else {
+            if base.is_some_and(|b| !b.archived) {
+                lines.push(format!("#{n} {:?} — deleted by {actors}.", evs.last().map_or("", |e| e.title.as_str())));
+            }
+            continue;
+        };
+        if card.assignee == Some(id) {
+            continue;
+        }
+        let comments: Vec<&Comment> = evs
+            .iter()
+            .filter_map(|e| match &e.change {
+                Change::Comment { id, .. } => card.comments.iter().find(|k| &k.id == id),
+                _ => None,
+            })
+            .collect();
+        let mut parts = Vec::new();
+        let mut show_detail = false;
+        match base {
+            None => {
+                parts.push(format!("new card in {}", col(card.col)));
+                show_detail = true;
+            }
+            Some(b) => {
+                if b.archived && !card.archived {
+                    parts.push(format!("restored from the archive into {}", col(card.col)));
+                    show_detail = true;
+                } else if !b.archived && card.archived {
+                    parts.push(format!("archived (was in {})", col(b.col)));
+                } else if b.col != card.col && !card.archived {
+                    parts.push(format!("moved from {} into {}", col(b.col), col(card.col)));
+                    show_detail = true;
+                }
+                if b.urgent != card.urgent {
+                    parts.push(if card.urgent { "marked URGENT".into() } else { "no longer urgent".into() });
+                }
+                if b.title != card.title || b.detail != card.detail || b.images != card.images {
+                    parts.push("title/detail/images edited".into());
+                    show_detail = true;
+                }
+                if b.assignee != card.assignee {
+                    parts.push(format!("handed from {} to {}", owner(b.assignee), owner(card.assignee)));
+                }
+            }
+        }
+        if parts.is_empty() && comments.is_empty() {
+            continue;
+        }
+        let mut block = format!("#{n} {:?} (in {}, owner: {})", card.title, col(card.col), owner(card.assignee));
+        if !parts.is_empty() {
+            block.push_str(&format!(" — {}, by {actors}", parts.join("; ")));
+        }
+        for k in comments {
+            let by = match (k.by, k.who) {
+                (Author::User, _) => "the user".to_string(),
+                (Author::Claude, Some(w)) => format!("claude#{w}"),
+                (Author::Claude, None) => "a claude".to_string(),
+            };
+            block.push_str(&format!("\n    comment from {by}:"));
+            for l in k.text.lines() {
+                block.push_str("\n      ");
+                block.push_str(l);
+            }
+            for i in &k.images {
+                block.push_str(&format!("\n      [image: {}]", img_dir.join(i).display()));
+            }
+        }
+        if show_detail {
+            if let Some(d) = &card.detail {
+                block.push_str("\n    detail:");
+                for l in d.lines() {
+                    block.push_str("\n      ");
+                    block.push_str(l);
+                }
+            }
+            for i in &card.images {
+                block.push_str(&format!("\n    [image: {}]", img_dir.join(i).display()));
+            }
+        }
+        lines.push(block);
+    }
+    for name in ended {
+        lines.push(format!("Your watch on column {name:?} ended: the column was deleted."));
+    }
+    lines
+}
+
+fn owner(a: Option<usize>) -> String {
+    a.map_or_else(|| "nobody".into(), |a| format!("claude#{a}"))
+}
+
+fn watch_block(lines: &[String]) -> String {
+    let mut out = String::from("Changes in what you WATCH on the Board (hub_board watch) — cards that are not yours:\n");
+    for l in lines {
+        out.push_str("  ");
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
+}
+
+/// A message with only watched changes in it.
+fn watch_message(lines: &[String]) -> String {
+    let mut out = watch_block(lines);
+    out.push_str(
+        "Read any [image: …] path with the Read tool. These cards belong to other claudes (or nobody): act \
+         on this as your own job says — to talk to a card's owner, comment on the card or hub_send them. \
+         Don't recap this message or the board in your reply — the user sees the board. \
+         Do NOT hub_send a reply to Mulpex.",
+    );
+    out
 }
 
 /// A claude's `hub_board` call on a board with no columns.
@@ -2914,5 +3257,125 @@ mod tests {
         // Loaded from the board next time, not migrated again.
         assert_eq!(BoardStore::beside(&sp, Path::new("/p"), &HashSet::new()).get().cards.len(), 3);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Watchers (`hub_board` watch): told about every real change in what they
+    /// watch, by the user or another claude — never their own changes, never
+    /// their own cards, and once when a watched column is deleted.
+    #[test]
+    fn watchers_hear_their_column_and_nothing_else() {
+        let mut b = three();
+        let img = Path::new("/img");
+        let t0 = Instant::now();
+        let mut ob = Outbox::default();
+        // claude#9 watches "Doing"; claude#3 owns the cards.
+        assert!(claude(&mut b, 9, json!({"action":"watch"})).unwrap_err().contains("column"));
+        let (note, ev) = claude(&mut b, 9, json!({"action":"watch","column":"doing"})).unwrap();
+        assert!(note.contains("\"Doing\"") && ev.is_empty(), "{note}");
+        assert!(claude(&mut b, 9, json!({"action":"watch","column":"Doing"})).unwrap().0.contains("already"));
+        claude(&mut b, 3, json!({"action":"add","items":[{"title":"Deploy","detail":"the steps"}]})).unwrap();
+        assert!(b.watches.len() == 1);
+        // Added in To Do: not watched.
+        let (_, ev) = claude(&mut b, 3, json!({"action":"comment","id":1,"text":"started"})).unwrap();
+        assert!(ev.is_empty(), "{ev:?}");
+        // Enters Doing (by its owner, a claude): goes at once, with its detail.
+        let (_, ev) = claude(&mut b, 3, json!({"action":"move","id":1,"column":"Doing"})).unwrap();
+        assert_eq!(ev.iter().map(|e| (e.to, e.watch)).collect::<Vec<_>>(), vec![(9, true)]);
+        ob.push(ev, false, t0);
+        let msg = ob.take(9, &b, img).unwrap();
+        assert!(msg.contains("moved from \"To Do\" into \"Doing\", by claude#3"), "{msg}");
+        assert!(msg.contains("owner: claude#3") && msg.contains("the steps"), "{msg}");
+        assert!(!msg.contains("concern you") && msg.contains("Do NOT hub_send"), "{msg}");
+        // The user comments and marks... a claude marks it urgent: one message, comment verbatim.
+        let (ev, _) = b.apply_user(BoardEdit::Comment { n: 1, text: "מה המצב?".into(), images: vec![] }, 2).unwrap();
+        ob.push(ev, true, t0);
+        let (_, ev) = claude(&mut b, 3, json!({"action":"update","id":1,"urgent":true})).unwrap();
+        ob.push(ev, false, t0);
+        let msg = ob.take(9, &b, img).unwrap();
+        assert!(msg.contains("comment from the user:") && msg.contains("מה המצב?"), "{msg}");
+        assert!(msg.contains("marked URGENT") && !msg.contains("the steps"), "{msg}");
+        // The watcher's own change tells it nothing.
+        let (_, ev) = claude(&mut b, 9, json!({"action":"comment","id":1,"text":"on it"})).unwrap();
+        assert!(ev.iter().all(|e| e.to != 9), "{ev:?}");
+        // Moved out and straight back: nothing.
+        for col in [3, 2] {
+            let (ev, _) = b.apply_user(BoardEdit::Move { n: 1, col, before: None }, 3).unwrap();
+            ob.push(ev, true, t0);
+        }
+        assert!(ob.take(9, &b, img).is_none());
+        // Leaving tells it where to.
+        let (ev, _) = b.apply_user(BoardEdit::Move { n: 1, col: 3, before: None }, 3).unwrap();
+        ob.push(ev, true, t0);
+        assert!(ob.take(9, &b, img).unwrap().contains("moved from \"Doing\" into \"Done\""));
+        // A card that is the watcher's own: only the owner message.
+        let (ev, _) = b.apply_user(BoardEdit::Add { title: "mine".into(), detail: None, col: 2, assignee: Some(9), images: vec![] }, 4).unwrap();
+        assert!(ev.iter().all(|e| !e.watch), "{ev:?}");
+        // A card handed TO the watcher mid-burst: the owner part covers it.
+        let (ev, _) = b.apply_user(BoardEdit::Add { title: "theirs".into(), detail: None, col: 2, assignee: Some(3), images: vec![] }, 5).unwrap();
+        ob.push(ev, true, t0);
+        let (ev, _) = b.apply_user(BoardEdit::Assign { n: 3, to: Some(9) }, 5).unwrap();
+        ob.push(ev, true, t0);
+        let msg = ob.take(9, &b, img).unwrap();
+        assert!(msg.contains("concern you") && !msg.contains("WATCH"), "{msg}");
+        // `list` says what it watches.
+        let view = b.claude_view(9, false, None, CommentPage::default(), img);
+        assert_eq!(view["watching"], json!("\"Doing\""));
+        assert!(b.claude_view(3, false, None, CommentPage::default(), img).get("watching").is_none());
+    }
+
+    #[test]
+    fn the_whole_board_and_a_deleted_column() {
+        let mut b = three();
+        let img = Path::new("/img");
+        let t0 = Instant::now();
+        let mut ob = Outbox::default();
+        claude(&mut b, 9, json!({"action":"watch","column":"To Do"})).unwrap();
+        claude(&mut b, 9, json!({"action":"watch","column":"Done"})).unwrap();
+        claude(&mut b, 8, json!({"action":"watch","scope":"all"})).unwrap();
+        assert!(claude(&mut b, 8, json!({"action":"watch","column":"Done"})).unwrap_err().contains("whole board"));
+        // A card added nowhere near To Do/Done still reaches the whole-board watcher.
+        let (ev, _) = b.apply_user(BoardEdit::Add { title: "x".into(), detail: Some("d".into()), col: 2, assignee: None, images: vec![] }, 1).unwrap();
+        assert_eq!(ev.iter().map(|e| e.to).collect::<Vec<_>>(), vec![8]);
+        ob.push(ev, true, t0);
+        let msg = ob.take(8, &b, img).unwrap();
+        assert!(msg.contains("new card in \"Doing\", by the user") && msg.contains("owner: nobody") && msg.contains("d"), "{msg}");
+        // Archived out of a watched column, then deleted: archive told, delete not again.
+        b.apply_user(BoardEdit::Move { n: 1, col: 1, before: None }, 2).unwrap();
+        let (ev, _) = b.apply_user(BoardEdit::Archive { n: 1, on: true }, 2).unwrap();
+        ob.push(ev, true, t0);
+        assert!(ob.take(9, &b, img).unwrap().contains("archived (was in \"To Do\")"));
+        let (ev, _) = b.apply_user(BoardEdit::Delete { n: 1 }, 2).unwrap();
+        assert!(ev.is_empty(), "{ev:?}");
+        // Deleting a watched column ends that watch, once, by name.
+        let (ev, _) = b.apply_user(BoardEdit::ColDelete { col: 3, to: None }, 3).unwrap();
+        ob.push(ev, true, t0);
+        let msg = ob.take(9, &b, img).unwrap();
+        assert!(msg.contains("Your watch on column \"Done\" ended"), "{msg}");
+        assert_eq!(b.watches.iter().filter(|w| w.by == 9).count(), 1);
+        // Unwatch: one column, then everything; nothing left to unwatch.
+        claude(&mut b, 9, json!({"action":"unwatch","column":"To Do"})).unwrap();
+        assert!(claude(&mut b, 9, json!({"action":"unwatch","scope":"all"})).unwrap_err().contains("not watching"));
+        assert!(claude(&mut b, 8, json!({"action":"unwatch","scope":"all"})).unwrap().0.contains("nothing"));
+        assert!(b.watches.is_empty());
+        // Saved with the board, and an old file without them still loads.
+        claude(&mut b, 9, json!({"action":"watch","column":"Doing"})).unwrap();
+        let back: Board = serde_json::from_value(serde_json::to_value(&b).unwrap()).unwrap();
+        assert_eq!(back.watches, b.watches);
+        let mut old = serde_json::to_value(&b).unwrap();
+        old.as_object_mut().unwrap().remove("watches");
+        assert!(serde_json::from_value::<Board>(old).unwrap().watches.is_empty());
+    }
+
+    #[test]
+    fn an_approved_proposal_reaches_watchers_as_the_users_change() {
+        let mut b = three();
+        claude(&mut b, 3, json!({"action":"add","items":[{"title":"a","column":"Doing"}]})).unwrap();
+        claude(&mut b, 9, json!({"action":"watch","column":"Doing"})).unwrap();
+        claude(&mut b, 3, json!({"action":"columns","why":"merge","changes":[{"op":"delete","column":"Doing","to":"Done"}]})).unwrap();
+        let (_, _, ev) = b.decide(1, true, "", 2).unwrap();
+        let mut ob = Outbox::default();
+        ob.push(ev, true, Instant::now());
+        let msg = ob.take(9, &b, Path::new("/img")).unwrap();
+        assert!(msg.contains("into \"Done\", by the user") && msg.contains("Your watch on column \"Doing\" ended"), "{msg}");
     }
 }
