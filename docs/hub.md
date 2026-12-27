@@ -932,7 +932,13 @@ Replaced the per-claude To Do list (`hub_todo`, `todos.rs`) on 2026-10-20. One b
 - **What a claude gets back is small on purpose (context rot).** Its own active cards only:
   title, column, a 300-char detail preview, the last comment; cards in the LAST column title only;
   archived never. `id` reads one card (any) in full with image paths; `scope: "all"` lists every
-  active card, slim (an orchestrator). The board can hold hundreds; a claude's context must not.
+  active card, slim (an orchestrator). Since 2026-12-27 (a viva-la-rts claude measured it: 54
+  comments on one card, ~3 KB back per comment posted) `id` shows the **10 newest comments**
+  (`board::CommentPage`; `comments: N | "all"`, `comments_after: n`; each comment has its place in
+  the thread as `n`, stable because comments are never deleted; `comments_hidden` says what is
+  missing), and **every action but `list` answers only `{done}`**, never the card list. A
+  "state so far" field was considered and refused: that is the card's `detail` (`BOARD_RULE`
+  says so). The board can hold hundreds; a claude's context must not.
 - **Claude powers**: add / update / move / comment / archive — on any card, so an orchestrator can
   create or assign its workers' cards (that tells them). No delete (only the user).
 - **Columns: a claude only PROPOSES** (`action: "columns"`, `changes` + `why`; added 2026-10-20 at

@@ -248,7 +248,7 @@ pub(crate) fn tool_defs() -> Value {
         },
         {
             "name": "hub_board",
-            "description": "The project's Board in Mulpex's side panel: columns the USER defines (Mulpex lists them, with what each one means, every turn), and cards. OFF by default: it works only while the user has it on for the project (right-click the project tab → \"Board\"); a call is refused otherwise — if the user asked you to use it, tell them how to turn it on. Each card has an assignee; you see and keep YOUR cards: every call returns your active cards (archived ones never), each with its number `n` and column. Move a card as its column's description says. Cards in the last column show their title only; `list` with `id` reads one card in full, with comments and image paths; `scope: \"all\"` lists every card on the board, slim.",
+            "description": "The project's Board in Mulpex's side panel: columns the USER defines (Mulpex lists them, with what each one means, every turn), and cards. In use only while it has columns. Each card has an assignee; you see and keep YOUR cards: `list` returns your active cards (archived ones never), each with its number `n` and column. Every other action answers only what it did. Move a card as its column's description says. Cards in the last column show their title only; `list` with `id` reads one card in full, with its 10 newest comments and image paths; `scope: \"all\"` lists every card on the board, slim.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -271,6 +271,8 @@ pub(crate) fn tool_defs() -> Value {
                         },
                     },
                     "id": { "description": "For update/comment: one card number `n`. For move/archive: a number or an array. For `list`: one card to read IN FULL (any card, even another's)." },
+                    "comments": { "description": "For `list` with `id`: how many of the newest comments to read (default 10), or \"all\"." },
+                    "comments_after": { "type": "integer", "description": "For `list` with `id`: only the comments after this comment number (each comment has its `n`) — to catch up on a card you already read." },
                     "column": { "description": "For `move`: the column's name." },
                     "title": { "type": "string", "description": "For `update`." },
                     "detail": { "type": "string", "description": "For `update` (empty string clears it). Markdown, up to 20,000 characters." },
@@ -1719,7 +1721,11 @@ fn hub_board(ctx: &Ctx, args: &Value) -> Result<String, String> {
     obj.insert("op".into(), json!("board"));
     obj.insert("from".into(), json!(ctx.instance));
     let reply = app_request(ctx, body)?;
-    let mut out = json!({ "board": reply.get("board").cloned().unwrap_or(json!({})) });
+    // `list` answers a board, every other action only what it did.
+    let mut out = json!({});
+    if let Some(board) = reply.get("board") {
+        out["board"] = board.clone();
+    }
     if let Some(note) = reply.get("note").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
         out["done"] = json!(note);
     }
@@ -4621,7 +4627,7 @@ mod tests {
                     std::fs::remove_file(&req).unwrap();
                     std::fs::write(
                         req.with_extension("done"),
-                        json!({"ok": true, "note": "moved #1", "board": {"cards": [{"n": 1}]}}).to_string(),
+                        json!({"ok": true, "note": "moved #1"}).to_string(),
                     )
                     .unwrap();
                     return body;
@@ -4634,7 +4640,7 @@ mod tests {
         let sent = app.join().unwrap();
         assert_eq!(sent["op"], "board");
         assert_eq!(sent["from"], 3, "the caller's identity, never its own claim");
-        assert!(out.contains("moved #1") && out.contains("\"n\":1"), "{out}");
+        assert_eq!(out, r#"{"done":"moved #1"}"#);
 
         let listed: Vec<String> = tool_defs()
             .as_array()

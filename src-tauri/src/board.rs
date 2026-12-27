@@ -416,6 +416,45 @@ pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// card in full. Otherwise every call re-sends every long detail.
 const PREVIEW: usize = 300;
 
+/// How many of a card's comments a claude reads by default (the newest): a
+/// 50-comment thread filled the context of every claude that opened the card.
+const RECENT_COMMENTS: usize = 10;
+
+/// Which comments `list` with `id` returns. Comments are never deleted or
+/// reordered, so a comment's place in the thread (from 1) names it for good.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CommentPage {
+    /// The newest this many; `None` = all.
+    pub last: Option<usize>,
+    /// Only those after this comment number.
+    pub after: usize,
+}
+
+impl Default for CommentPage {
+    fn default() -> Self {
+        CommentPage { last: Some(RECENT_COMMENTS), after: 0 }
+    }
+}
+
+impl CommentPage {
+    /// From a `list` call's `comments` ("all" or a number) and `comments_after`.
+    /// `comments_after` alone means everything since then.
+    pub fn of(v: &Value) -> Result<Self, String> {
+        let num = |x: &Value| x.as_u64().or_else(|| x.as_str()?.trim().parse().ok()).map(|n| n as usize);
+        let after = match v.get("comments_after").filter(|x| !x.is_null()) {
+            None => None,
+            Some(x) => Some(num(x).ok_or("`comments_after` must be a comment number")?),
+        };
+        let last = match v.get("comments").filter(|x| !x.is_null()) {
+            None if after.is_some() => None,
+            None => Some(RECENT_COMMENTS),
+            Some(x) if x.as_str().map(str::trim) == Some("all") => None,
+            Some(x) => Some(num(x).ok_or("`comments` must be a number (the newest N) or \"all\"")?),
+        };
+        Ok(CommentPage { last, after: after.unwrap_or(0) })
+    }
+}
+
 fn cut(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
@@ -1395,8 +1434,9 @@ impl Board {
     /// What a claude sees. By default only ITS cards that are not archived —
     /// the board can hold hundreds, and a claude's context must not. Cards in
     /// the last column show their title only. `scope: "all"` lists every
-    /// active card, slimmer still; `id` shows one card (any) in full.
-    pub fn claude_view(&self, from: usize, all: bool, full: Option<u32>, img_dir: &Path) -> Value {
+    /// active card, slimmer still; `id` shows one card (any) in full, with the
+    /// comments `page` asks for.
+    pub fn claude_view(&self, from: usize, all: bool, full: Option<u32>, page: CommentPage, img_dir: &Path) -> Value {
         let last = self.last_col();
         let path = |id: &String| img_dir.join(id).display().to_string();
         let short = |t: &str, n: u32| -> String {
@@ -1443,11 +1483,15 @@ impl Board {
             if c.archived {
                 m.insert("archived".into(), json!(true));
             }
+            let total = c.comments.len();
+            let start = page.after.max(page.last.map_or(0, |l| total.saturating_sub(l))).min(total);
             let comments: Vec<Value> = c
                 .comments
                 .iter()
-                .map(|k| {
-                    let mut o = json!({ "by": match (k.by, k.who) {
+                .enumerate()
+                .skip(start)
+                .map(|(i, k)| {
+                    let mut o = json!({ "n": i + 1, "by": match (k.by, k.who) {
                         (Author::User, _) => "user".to_string(),
                         (Author::Claude, Some(w)) => format!("claude#{w}"),
                         (Author::Claude, None) => "claude".to_string(),
@@ -1460,6 +1504,14 @@ impl Board {
                 .collect();
             if !comments.is_empty() {
                 m.insert("comments".into(), json!(comments));
+            }
+            if start > 0 {
+                m.insert(
+                    "comments_hidden".into(),
+                    json!(format!(
+                        "{start} older of {total} — list with id {n} and comments: <how many of the newest> or \"all\""
+                    )),
+                );
             }
             return o;
         }
@@ -2514,7 +2566,7 @@ mod tests {
         assert!(e.contains("differ"), "{e}");
         claude(&mut b, 3, json!({"action":"add","items":[{"title":"Setup","questions":qs}]})).unwrap();
         assert_eq!(b.cards[0].qrev, 1);
-        let v = b.claude_view(3, false, None, Path::new("/i")).to_string();
+        let v = b.claude_view(3, false, None, CommentPage::default(), Path::new("/i")).to_string();
         assert!(v.contains("Which DB?") && v.contains("not answered yet") && !v.contains("CREATE"), "{v}");
         let pick = |p: &[&str], other: Option<&str>| AnswerPick { picks: p.iter().map(|s| s.to_string()).collect(), other: other.map(Into::into), notes: None };
         // Refused: an old version, a missing answer, two answers to a single one, a label that isn't there.
@@ -2532,7 +2584,7 @@ mod tests {
             "[board #1] Your questions on Board card #1 \"Setup\" have been answered: \"Which DB?\"=\"SQLite\", \"Which extras?\"=\"Cache, Queue\" (user notes: small). You can now continue with these answers in mind."
         );
         assert!(b.answer(1, 1, None, 6).unwrap_err().contains("already"), "locked once answered");
-        let one = b.claude_view(3, false, Some(1), Path::new("/i")).to_string();
+        let one = b.claude_view(3, false, Some(1), CommentPage::default(), Path::new("/i")).to_string();
         assert!(one.contains("CREATE") && one.contains("Cache, Queue"), "{one}");
         // New questions are a new ask; the same ones again change nothing.
         claude(&mut b, 3, json!({"action":"update","id":1,"questions":qs})).unwrap();
@@ -2604,14 +2656,45 @@ mod tests {
         ]})).unwrap();
         b.apply_user(BoardEdit::Add { title: "old".into(), detail: None, col: 1, assignee: Some(3), images: vec![] }, 1).unwrap();
         b.apply_user(BoardEdit::Archive { n: 4, on: true }, 1).unwrap();
-        let v = b.claude_view(3, false, None, Path::new("/i")).to_string();
+        let v = b.claude_view(3, false, None, CommentPage::default(), Path::new("/i")).to_string();
         assert!(v.len() < 1500 && v.contains("5000 chars"), "{v}");
         assert!(v.contains("finished") && !v.contains("secret detail"), "last column: title only: {v}");
         assert!(!v.contains("theirs") && !v.contains("\"old\""), "only mine, never archived: {v}");
-        let all = b.claude_view(3, true, None, Path::new("/i")).to_string();
+        let all = b.claude_view(3, true, None, CommentPage::default(), Path::new("/i")).to_string();
         assert!(all.contains("theirs") && all.contains("claude#4") && !all.contains("\"old\"") && !all.contains("xxxx"), "{all}");
-        let one = b.claude_view(3, false, Some(1), Path::new("/i")).to_string();
+        let one = b.claude_view(3, false, Some(1), CommentPage::default(), Path::new("/i")).to_string();
         assert!(one.contains(&long));
+    }
+
+    #[test]
+    fn a_full_card_shows_its_newest_comments() {
+        let mut b = three();
+        claude(&mut b, 3, json!({"action":"add","items":[{"title":"long"}]})).unwrap();
+        let read = |b: &Board, v: Value| b.claude_view(3, false, Some(1), CommentPage::of(&v).unwrap(), Path::new("/i"));
+        let ns = |v: &Value| -> Vec<u64> {
+            v["comments"].as_array().into_iter().flatten().map(|c| c["n"].as_u64().unwrap()).collect()
+        };
+        for i in 1..=10 {
+            claude(&mut b, 3, json!({"action":"comment","id":1,"text":format!("c{i}")})).unwrap();
+        }
+        let v = read(&b, json!({}));
+        assert_eq!(ns(&v), (1..=10).collect::<Vec<_>>());
+        assert!(v.get("comments_hidden").is_none(), "nothing hidden, nothing said: {v}");
+        for i in 11..=54 {
+            claude(&mut b, 3, json!({"action":"comment","id":1,"text":format!("c{i}")})).unwrap();
+        }
+        let v = read(&b, json!({}));
+        assert_eq!(ns(&v), (45..=54).collect::<Vec<_>>());
+        assert_eq!(v["comments"][0]["text"], "c45");
+        assert!(v["comments_hidden"].as_str().unwrap().starts_with("44 older of 54"), "{v}");
+        assert_eq!(ns(&read(&b, json!({"comments":"all"}))).len(), 54);
+        assert_eq!(ns(&read(&b, json!({"comments":"20"}))).len(), 20);
+        assert_eq!(ns(&read(&b, json!({"comments":0}))).len(), 0);
+        assert_eq!(ns(&read(&b, json!({"comments_after":30}))), (31..=54).collect::<Vec<_>>());
+        assert_eq!(ns(&read(&b, json!({"comments_after":30,"comments":2}))), vec![53, 54]);
+        assert_eq!(ns(&read(&b, json!({"comments_after":99}))).len(), 0);
+        assert!(CommentPage::of(&json!({"comments":"some"})).is_err());
+        assert!(CommentPage::of(&json!({"comments_after":-1})).is_err());
     }
 
     #[test]
@@ -2733,7 +2816,7 @@ mod tests {
         b.apply_claude(3, &json!({"action":"comment","id":1,"text":"x"}), 1, &mut imp).unwrap_err();
         b.apply_claude(3, &json!({"action":"add","items":[{"title":"t","images":[f.to_str().unwrap()]}]}), 1, &mut imp).unwrap();
         assert_eq!(b.cards[0].images.len(), 1);
-        let v = b.claude_view(3, false, Some(1), s.img_dir()).to_string();
+        let v = b.claude_view(3, false, Some(1), CommentPage::default(), s.img_dir()).to_string();
         assert!(v.contains(&s.img_dir().display().to_string()), "{v}");
         let _ = std::fs::remove_dir_all(&home);
     }

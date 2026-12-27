@@ -2916,7 +2916,11 @@ impl Core {
         let full = v.get("id").and_then(|x| x.as_u64()).map(|n| n as u32);
         let img_dir = self.board.img_dir().to_path_buf();
         if action == "list" {
-            let view = self.board.with(|b| b.claude_view(from, all, full, &img_dir));
+            let page = match crate::board::CommentPage::of(v) {
+                Ok(p) => p,
+                Err(e) => return serde_json::json!({ "ok": false, "error": e }),
+            };
+            let view = self.board.with(|b| b.claude_view(from, all, full, page, &img_dir));
             return serde_json::json!({ "ok": true, "board": view });
         }
         let now = crate::board::now();
@@ -2932,11 +2936,9 @@ impl Core {
                 if !events.is_empty() {
                     self.board.outbox(|o, _| o.push(events, false, Instant::now()));
                 }
-                serde_json::json!({
-                    "ok": true,
-                    "note": note,
-                    "board": self.board.with(|b| b.claude_view(from, false, None, &img_dir)),
-                })
+                // Only what was done: the caller's whole card list on every
+                // comment cost it ~3 KB of context each time.
+                serde_json::json!({ "ok": true, "note": note })
             }
             Err(e) => serde_json::json!({ "ok": false, "error": e }),
         }
@@ -4975,7 +4977,11 @@ mod tests {
             "op": "board", "from": 3, "action": "add", "items": [{"title": "which port?", "assignee": 4}],
         }));
         assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r, serde_json::json!({"ok": true, "note": "added #1"}), "a change answers only what was done");
+        let r = req(&mut core, serde_json::json!({"op": "board", "from": 3, "action": "list"}));
         assert!(r["board"]["cards"].as_array().unwrap().is_empty(), "claude#3 sees only its own cards: {r}");
+        let r = req(&mut core, serde_json::json!({"op": "board", "from": 3, "action": "list", "id": 1, "comments": "x"}));
+        assert_eq!(r["ok"], false, "{r}");
         let r = req(&mut core, serde_json::json!({"op": "board", "from": 4, "action": "list"}));
         assert_eq!(r["board"]["cards"][0]["title"], "which port?", "{r}");
         let r = req(&mut core, serde_json::json!({"op": "board", "from": 3, "action": "bogus"}));

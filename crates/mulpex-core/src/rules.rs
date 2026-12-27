@@ -246,8 +246,9 @@ turns — the board is the reminder. ONE CARD PER THING, NEVER ONE PER STEP: one
 ONE card — e.g. \"QA the login flow\" — with every step, check and sub-question inside its \
 detail (a Markdown checklist), never a card per step; follow-ups go in its comments. LONG \
 CONTENT GOES IN A CARD'S DETAIL, not the conversation: QA/test steps, results, options compared, \
-logs — Markdown in the detail (up to 20,000 characters; comments are Markdown too). The board you \
-get back previews long text; action list with id reads one card in full. IMAGES: the user's \
+logs — Markdown in the detail (up to 20,000 characters; comments are Markdown too). On a card \
+with a long thread, keep the current state in its detail: a full read shows only the newest \
+comments. Action list previews long text; list with id reads one card in full. IMAGES: the user's \
 images reach you as [image: <path>] — Read the file to see it; attach your own (a screenshot \
 from your QA) with images: [absolute paths] on add, update or comment. URGENT (urgent: true) is \
 rare: ONLY when you really need the user's attention as soon as possible — never for an \
