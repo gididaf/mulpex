@@ -89,7 +89,8 @@ active project sends, with the saved rules applied (`src-tauri/src/system_view.r
 - **Interactive, not `-p`:** `claude -p` sends another identity line and a shorter prompt.
 - Claude runs with hooks off and without the hub plugin; the prompt is identical to one with both.
 - Codex's `/models` is still forwarded: it picks the prompt from the live model list.
-- No request within 45 s (not logged in, a folder to trust): the error shows the agent's own screen.
+- No request within 45 s (not logged in, say): the error shows the agent's own screen. A "trust this
+  folder?" question ends the wait at once (`asks_for_trust`): nobody is there to answer it.
 - Claude Code also sends about 22 KB of environment, MCP and skill text as `role: "system"`
   **messages**. The rules do not touch those, so the view does not show them.
 

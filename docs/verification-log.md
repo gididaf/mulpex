@@ -15,7 +15,10 @@ history: it records the evidence behind claims made elsewhere in the docs, so a 
     history file, no chat file, no scratch dir, no process left. A claude with hooks + plugin and one
     without send the same system text.
   - The dialog in headless Chrome with mocked IPC: no rules, rows, both views, an error, an old daemon.
-  - **Not measured**: the buttons clicked in the real app window, Linux, an API-key codex, Codex 0.180.
+  - The real app, window hidden: both buttons, locally (no rules and with rules); the Codex one from a
+    remote tab too; a real claude and a real codex row started with rules both under LAST SENT with
+    their whole prompt; an untrusted folder shows claude's trust question within 9 s.
+  - **Not measured**: Linux, an API-key codex, Codex 0.180, the Claude button from a remote tab.
 - **Docs & Sheets, 2026-12-22** ([docs-sheets.md](docs-sheets.md)):
   - macOS, hidden-window app with a test-only frame script, live service: a doc and a sheet load in
     the panel, localStorage works in the frame, no Tauri API there, live updates arrive; an unsaved

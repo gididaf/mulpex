@@ -398,10 +398,6 @@
     font-size: 0.82rem;
     line-height: 1.4;
   }
-  code,
-  .mono {
-    font-family: ui-monospace, monospace;
-  }
   .switch,
   .tick {
     display: inline-flex;

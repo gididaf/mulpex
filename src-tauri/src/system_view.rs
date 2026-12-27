@@ -64,7 +64,10 @@ pub fn view(agent: Agent, dir: &Path, helper: &Path) -> Result<LastSent, String>
         if let Some(v) = catcher.wait(Duration::from_millis(200)) {
             break Some(v);
         }
-        if run.ended.load(Ordering::Relaxed) || t.elapsed() > TIMEOUT {
+        if run.ended.load(Ordering::Relaxed)
+            || t.elapsed() > TIMEOUT
+            || asks_for_trust(&run.screen.lock().unwrap().screen_text())
+        {
             break None;
         }
     };
@@ -83,6 +86,13 @@ pub fn view(agent: Agent, dir: &Path, helper: &Path) -> Result<LastSent, String>
         Some(v) => serde_json::from_value(v).map_err(|e| e.to_string()),
         None => Err(failure(agent, exited, &screen)),
     }
+}
+
+/// The agent stopped at its "trust this folder?" question: nobody is there to
+/// answer it, so waiting the whole timeout would only delay the message.
+fn asks_for_trust(screen: &str) -> bool {
+    let s = screen.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    ["trust this folder", "do you trust the"].iter().any(|q| s.contains(q))
 }
 
 /// Why nothing was caught: what the agent had on its screen says it best (not
@@ -189,6 +199,13 @@ mod tests {
         let s = failure(Agent::Claude, false, "╭───╮\n  Not logged in · Please run /login  \n\n");
         assert_eq!(s, "The hidden claude did not send its prompt. Its screen said:\nNot logged in · Please run /login");
         assert_eq!(failure(Agent::Codex, true, ""), "The hidden codex stopped before sending its prompt.");
+    }
+
+    #[test]
+    fn a_trust_question_is_seen_and_a_normal_screen_is_not() {
+        assert!(asks_for_trust("  Trust this\n  folder?\n"));
+        assert!(asks_for_trust("Do you trust the contents of this directory?"));
+        assert!(!asks_for_trust("> hi\n\n  Thinking…"));
     }
 
     /// The installed agents, for real (`--ignored`): the whole prompt with
