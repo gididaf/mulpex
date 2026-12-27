@@ -5,21 +5,29 @@
   // System Text Replacements ▸ View diff: an agent's last system text, as it
   // sent it (left) and as it went on to the server (right), side by side like a
   // git diff. Changed lines with 3 lines of context; folded runs open on click,
-  // or "Show whole message" opens them all.
+  // or "Show whole message" opens them all. `whole` (View system prompt) starts
+  // that way. When both sides are the same there is one column.
   let {
     agent,
+    what,
     sent,
+    whole,
     onclose,
   }: {
     agent: string;
+    /** Whose prompt this is, for the title. */
+    what: string;
     sent: SystemReplaceLastSent;
+    whole: boolean;
     onclose: () => void;
   } = $props();
 
   const rows = $derived(sideBySide(joinBlocks(sent.before), joinBlocks(sent.system)));
   const n = $derived(counts(rows));
   let open = $state(new Set<number>());
-  let all = $state(false);
+  // svelte-ignore state_referenced_locally
+  let all = $state(whole);
+  const same = $derived(sent.before.length > 0 && n.removed === 0 && n.added === 0);
   const items = $derived(hunks(rows, 3, open, all));
 
   // Copy: the whole message of one side. Same two paths as App.svelte's
@@ -82,13 +90,15 @@
     onkeydown={() => {}}
   >
     <div class="top">
-      <div class="label">{agent} · last system message · before → after the rules</div>
+      <div class="label">{what}{same ? "" : " · before → after the rules"}</div>
       <div class="end">
-        <span class="stat"><span class="minus">−{n.removed}</span> <span class="plus">+{n.added}</span></span>
-        <label class="tick">
-          <input type="checkbox" bind:checked={all} />
-          Show whole message
-        </label>
+        {#if !same}
+          <span class="stat"><span class="minus">−{n.removed}</span> <span class="plus">+{n.added}</span></span>
+          <label class="tick">
+            <input type="checkbox" bind:checked={all} />
+            Show whole message
+          </label>
+        {/if}
         <button class="plain" onclick={onclose}>Close</button>
       </div>
     </div>
@@ -97,9 +107,28 @@
         This request was captured by an older Mulpex background process, which kept only the text after the rules.
         Restart the agent after quitting Mulpex fully once to see a diff.
       </div>
-    {:else if n.removed === 0 && n.added === 0}
-      <div class="note">No rule changed this request — the server got exactly what the agent sent.</div>
+    {:else if same}
+      <div class="note">
+        {whole ? "No saved rule changes it." : "No rule changed this request — the server got exactly what the agent sent."}
+        {agent === "Claude" ? "Claude sends its tools, skills and environment separately; rules don't touch those." : ""}
+      </div>
     {/if}
+    {#if same}
+      <div class="heads one">
+        <div>
+          {joinBlocks(sent.before).length.toLocaleString()} characters
+          <button class="copy" title="Copy the whole message" onclick={() => copy("before")}>{copyLabel("before")}</button>
+        </div>
+      </div>
+      <div class="diff">
+        {#each rows as r, i (i)}
+          <div class="row one">
+            <span class="no">{r.left?.no ?? ""}</span>
+            <span class="cell" dir="auto">{r.left?.segs.map((s) => s.t).join("") ?? ""}</span>
+          </div>
+        {/each}
+      </div>
+    {:else}
     <div class="heads">
       <div>
         Sent by {agent}
@@ -141,6 +170,7 @@
         {/if}
       {/each}
     </div>
+    {/if}
   </div>
 </div>
 
@@ -242,6 +272,13 @@
   .row {
     display: grid;
     grid-template-columns: 3rem 1fr 3rem 1fr;
+  }
+  .row.one {
+    grid-template-columns: 3.4rem 1fr;
+  }
+  .heads.one {
+    grid-template-columns: 1fr;
+    padding-left: 0;
   }
   .no {
     padding: 0 0.4rem;

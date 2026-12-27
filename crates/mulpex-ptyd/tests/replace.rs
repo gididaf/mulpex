@@ -412,6 +412,36 @@ fn codex_websocket_frames_are_rewritten() {
     assert_eq!(cap["before"][0], WITNESS);
 }
 
+/// The bug of 2026-12-27: "View diff" showed one 48-character follow-up. Each
+/// conversation keeps its own whole prompt, whatever else is sent after it.
+#[test]
+fn each_conversation_keeps_its_whole_prompt() {
+    let rig = codex_rig("rows", None);
+    let url = format!("{}/codex", base_url(&rig.client, witness_rules()));
+    let send = |thread: &str, source: &str, text: &str, follow_up: bool| {
+        let mut b = codex_body(text);
+        b["client_metadata"] = json!({"x-codex-turn-metadata":
+            json!({"thread_id": thread, "thread_source": source, "request_kind": "turn"}).to_string()});
+        if follow_up {
+            b["previous_response_id"] = json!("resp_1");
+        }
+        post(&url, "/responses", &b.to_string(), &[]);
+    };
+    send("row-1", "user", WITNESS, false);
+    send("row-2", "user", "another prompt AA", false);
+    send("row-1", "user", "<command_sessions>running 46777</command_sessions>", true);
+    send("title", "thread_title", "You are naming a chat", false);
+    let st = rig.client.request(json!({"op": "system_replace_stats"})).unwrap();
+    let mut rows: Vec<&str> = st["sessions"].as_array().unwrap().iter().map(|s| s["session"].as_str().unwrap()).collect();
+    rows.sort();
+    assert_eq!(rows, ["row-1", "row-2"]);
+    assert!(st["sessions"][0].get("system").is_none(), "the list carries no text");
+    let sent = |s: &str| rig.client.request(json!({"op": "system_replace_sent", "agent": "codex", "session": s}));
+    assert_eq!(sent("row-1").unwrap()["system"][0], REPLACED);
+    assert_eq!(sent("row-2").unwrap()["before"][0], "another prompt AA");
+    assert!(sent("title").is_err());
+}
+
 #[test]
 fn codex_websocket_refused_upstream_is_relayed() {
     // The plain HTTP fake answers the upgrade with a 400: the codex must see

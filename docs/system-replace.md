@@ -59,14 +59,56 @@ A proxy does not care how the CLI is built. The adapter, its compatibility check
 - **Failure.** Asked of the daemon before the agent starts; a refusal (old daemon, daemon down, a
   codex on a custom API) is the row's "failed to start" message. An agent never starts without its
   rules.
-- **Last sent (the proof).** For every model request that went through a rule set, the daemon
-  keeps the system text **as it was forwarded** — the last one per agent, only the system parts
-  (never the conversation): in `system_replace_stats` (`last`) and in
-  `<mulpex home>/system-replace/sent-<agent>.json`, beside `before` (the same blocks as the agent
-  sent them). The dialog's **View diff** opens a side-by-side, git-style diff of the two
-  (`SystemReplaceDiff.svelte`, `src/lib/textDiff.ts`: changed lines with 3 lines of context,
-  folded runs open on click, changed words marked; a region too large to align is shown as all
-  removed / all added). A follow-up WebSocket frame with no developer messages does not overwrite it.
+- **Last sent (the proof).** The daemon keeps the system text **as it was forwarded**, beside
+  `before` (the same blocks as the agent sent them). Only the system parts, never the conversation.
+  - **One per conversation** (since 0.73.0), the newest 64. `system_replace_stats` lists them without
+    text (`sessions`), the app matches them to open rows by session id (`Stats::name_rows`), and
+    `system_replace_sent {agent, session}` has the text. The conversation id is in the request
+    itself, so no row name is needed in the base URL.
+  - **Only the main chat's whole prompt** (`replace::main_prompt`). Before, any request with a
+    system part overwrote the capture: the user saw `<command_sessions>running 46777</command_sessions>`
+    as "the" prompt (2026-12-27). What tells them apart is [below](#which-request-is-the-main-prompt).
+  - `<mulpex home>/system-replace/sent-<agent>.json` holds each agent's newest.
+  - **View diff** is a side-by-side, git-style diff (`SystemReplaceDiff.svelte`,
+    `src/lib/textDiff.ts`: changed lines with 3 lines of context, folded runs open on click, changed
+    words marked; a region too large to align is shown as all removed / all added). One column when
+    both sides are the same.
+  - A daemon from before 0.73.0 sends only `last` per agent; the dialog shows that with a "quit once" note.
+
+## View system prompt (since 0.73.0)
+
+Two buttons, always there, rules or not: the whole system prompt a **new** claude or codex in the
+active project sends, with the saved rules applied (`src-tauri/src/system_view.rs`).
+
+- A real interactive agent starts hidden on its own PTY with a row's arguments and the prompt `hi`
+  (`pty.rs::view_command`), its API at a proxy **inside the app** (`mulpex_ptyd::daemon::view`).
+  The proxy keeps the first main prompt and answers every model request itself with a 400, so it
+  costs no tokens. Being in the app, it works with any running daemon.
+- About 3 s each. The agent is then killed and its chat deleted; nothing is left in the prompt
+  history (`CLAUDE_CODE_SKIP_PROMPT_HISTORY`, `history.persistence="none"`). Its hub is a scratch dir.
+- **Interactive, not `-p`:** `claude -p` sends another identity line and a shorter prompt.
+- Claude runs with hooks off and without the hub plugin; the prompt is identical to one with both.
+- Codex's `/models` is still forwarded: it picks the prompt from the live model list.
+- No request within 45 s (not logged in, a folder to trust): the error shows the agent's own screen.
+- Claude Code also sends about 22 KB of environment, MCP and skill text as `role: "system"`
+  **messages**. The rules do not touch those, so the view does not show them.
+
+### Which request is the main prompt
+
+Measured 2026-12-27 on Claude Code 2.1.358 and codex-cli 0.177.4:
+
+| Request | Told by |
+| --- | --- |
+| Codex: main chat | `client_metadata["x-codex-turn-metadata"]` (JSON text): `thread_source: "user"`, `request_kind: "turn"` |
+| Codex: chat title (another model, "GPT-5" prompt) | `thread_source: "thread_title"` |
+| Codex: subagent | `thread_source: "subagent"`, `subagent_kind` |
+| Codex: follow-up frame | `previous_response_id` and no `additional_tools` item. The first real frame after the warm-up has the id **and** the tools |
+| Claude: main chat | `tools`, and `cc_entrypoint=cli` in the first system block |
+| Claude: chat title | no tools |
+| Claude: subagent | `cc_is_subagent=true` in the first system block |
+| Claude: a nested `claude -p` | `cc_entrypoint=sdk-cli`, its own session id |
+
+A request without these marks (another version) counts as the main chat's.
 
 ## Codex (since 2026-12-16)
 
@@ -133,6 +175,8 @@ Since the proxy, a rule on the built-in prompt works without Live Token too.
   `claude` 2.1.346** sending the replaced witness (passed on macOS, 2026-12-12).
 - `cargo test -p mulpex --lib system_replace`: off adds nothing, order, the base URL, per-agent
   ticks, old rules Claude-only, a custom API refused.
+- `MULPEX_TEST_HELPER=$PWD/target/debug/mulpex-helper cargo test -p mulpex --lib system_view -- --ignored`:
+  View system prompt with the installed claude and codex (no tokens).
 - Codex: `cargo test -p mulpex-ptyd --test replace codex` (HTTP + WebSocket through a real daemon,
   own auth kept with Live Token on, capture); `-- --ignored real_codex` runs the installed codex
   through `mulpex-ptyd codex --replace` and checks it answers a word that exists only in the

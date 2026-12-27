@@ -3,9 +3,13 @@
     systemReplaceGet,
     systemReplaceSet,
     systemReplaceStats,
+    systemReplaceSent,
+    systemReplaceView,
     type SystemReplaceRule,
     type SystemReplaceStats,
     type SystemReplaceLastSent,
+    type SystemReplaceRow,
+    type ProjectHandle,
   } from "../ipc";
   import SystemReplaceDiff from "./SystemReplaceDiff.svelte";
 
@@ -13,15 +17,20 @@
   // daemon's proxy applies to the system text of interactive claudes and codexes,
   // each rule ticked per agent. Off by default. Saved on the machine `host` names
   // (0 = this one, else a remote host). Each rule shows how many real requests it
-  // changed since the daemon started, and "Last sent" shows the system text each
-  // agent's last request carried, as it went out (the proof).
+  // changed since the daemon started, and "Last sent" lists the open rows whose
+  // system prompt went through their rules, as it went out (the proof). "View
+  // system prompt" needs neither rules nor a running agent: a hidden one is
+  // started in the active project and its prompt caught (`system_view.rs`).
   let {
     host,
     hostLabel,
+    project,
     onclose,
   }: {
     host: number;
     hostLabel: string | null;
+    /** The project "View system prompt" looks in (null: none is open). */
+    project: { handle: ProjectHandle; name: string } | null;
     onclose: () => void;
   } = $props();
 
@@ -81,15 +90,54 @@
 
   function use(r: SystemReplaceRule, agent: string): string {
     const hit = hitOf(r, agent);
-    if (!hit) return "changed no request yet";
+    if (!hit) {
+      return stats?.rows?.some((x) => x.agent === agent)
+        ? "changed no request yet"
+        : "changed no request yet — waiting for a first prompt";
+    }
     return `changed ${hit.changed} request${hit.changed === 1 ? "" : "s"} · last ${ago(hit.at)}`;
   }
 
   const ticked = (r: SystemReplaceRule, agent: string) => (agent === "codex" ? r.codex : r.claude);
   const codexWanted = $derived(enabled && rules.some((r) => r.enabled && r.codex));
 
-  // View diff: which agent's last request the popup shows (null = closed).
-  let diffFor = $state<{ label: string; sent: SystemReplaceLastSent } | null>(null);
+  // The popup over this one (null = closed): a row's last prompt as a diff, or
+  // the whole prompt of a new agent (`whole`).
+  let diffFor = $state<{ label: string; what: string; sent: SystemReplaceLastSent; whole: boolean } | null>(null);
+
+  const wordOf = (agent: string) => AGENTS.find((a) => a.key === agent)?.label ?? agent;
+  const rowLabel = (r: SystemReplaceRow) => `${r.project} · ${r.agent}#${r.id}${r.name ? ` · ${r.name}` : ""}`;
+
+  let viewError = $state("");
+  async function showRow(r: SystemReplaceRow) {
+    viewError = "";
+    try {
+      const sent = await systemReplaceSent(host, r.agent, r.session);
+      diffFor = { label: wordOf(r.agent), what: `${rowLabel(r)} · last system prompt`, sent, whole: false };
+    } catch (e) {
+      viewError = String(e);
+    }
+  }
+
+  let viewing = $state<string | null>(null);
+  let closed = false;
+  $effect(() => () => {
+    closed = true;
+  });
+  async function view(agent: string) {
+    if (viewing || !project) return;
+    const { handle, name } = project;
+    viewing = agent;
+    viewError = "";
+    try {
+      const sent = await systemReplaceView(handle, agent);
+      if (!closed) diffFor = { label: wordOf(agent), what: `system prompt of a new ${agent} in ${name}`, sent, whole: true };
+    } catch (e) {
+      viewError = String(e);
+    } finally {
+      viewing = null;
+    }
+  }
 
   // Any edit makes "Saved" stale.
   function touched() {
@@ -232,7 +280,44 @@
     {#if error}
       <div class="error">{error}</div>
     {/if}
-    {#if stats?.supported && stats.last && Object.keys(stats.last).length > 0}
+    <div class="sent">
+      <div class="k">SYSTEM PROMPT</div>
+      <div class="viewrow">
+        {#each AGENTS as a (a.key)}
+          <button class="plain small" disabled={viewing != null || !project} onclick={() => view(a.key)}>
+            {viewing === a.key ? `Reading ${a.label}'s…` : `View ${a.label} system prompt`}
+          </button>
+        {/each}
+        <span class="hint">
+          {project
+            ? `What a new one in ${project.name} sends, with the saved rules. A few seconds, no tokens.`
+            : "Open a project first."}
+        </span>
+      </div>
+      {#if viewError}
+        <div class="error pre">{viewError}</div>
+      {/if}
+    </div>
+    {#if stats?.per_row}
+      <div class="sent">
+        <div class="k">LAST SENT</div>
+        {#each stats.rows ?? [] as r (`${r.agent} ${r.session}`)}
+          <div class="sentrow">
+            <span class="rowtext">
+              {r.project} · {r.agent}#{r.id} · {ago(r.at)} ·
+              {r.changed_by.length > 0
+                ? `changed by ${r.changed_by.length} rule${r.changed_by.length === 1 ? "" : "s"}`
+                : "no rule matched"}{r.name ? ` · ${r.name}` : ""}
+            </span>
+            <button class="plain small" onclick={() => showRow(r)}>View diff</button>
+          </div>
+        {:else}
+          <div class="hint">
+            Nothing yet. A claude or codex started with rules shows here after its first prompt.
+          </div>
+        {/each}
+      </div>
+    {:else if stats?.supported && stats.last && Object.keys(stats.last).length > 0}
       <div class="sent">
         <div class="k">LAST SENT</div>
         {#each AGENTS as a (a.key)}
@@ -245,10 +330,15 @@
                   ? `changed by ${sent.changed_by.length} rule${sent.changed_by.length === 1 ? "" : "s"}`
                   : "no rule matched"}
               </span>
-              <button class="plain small" onclick={() => (diffFor = { label: a.label, sent })}>View diff</button>
+              <button class="plain small" onclick={() =>
+                (diffFor = { label: a.label, what: `${a.label} · last system message`, sent, whole: false })}>View diff</button>
             </div>
           {/if}
         {/each}
+        <div class="hint">
+          This may be a small follow-up instead of the whole prompt. Quit Mulpex fully (⌘Q) and open it again once to
+          see each row's whole prompt here.
+        </div>
       </div>
     {/if}
     {#if stats?.supported && stats.codex !== true && codexWanted}
@@ -275,7 +365,7 @@
 </div>
 
 {#if diffFor}
-  <SystemReplaceDiff agent={diffFor.label} sent={diffFor.sent} onclose={() => (diffFor = null)} />
+  <SystemReplaceDiff agent={diffFor.label} what={diffFor.what} sent={diffFor.sent} whole={diffFor.whole} onclose={() => (diffFor = null)} />
 {/if}
 
 <style>
@@ -441,6 +531,24 @@
     align-items: center;
     gap: 0.6rem;
     font-size: 0.8rem;
+  }
+  .viewrow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .rowtext {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sentrow .small {
+    flex-shrink: 0;
+  }
+  .error.pre {
+    white-space: pre-wrap;
   }
   .small {
     padding: 0.2rem 0.7rem;

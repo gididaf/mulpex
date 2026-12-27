@@ -12,6 +12,7 @@ mod instance;
 mod live_token;
 mod local_coder;
 mod system_replace;
+mod system_view;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod menu;
 mod project;
@@ -306,6 +307,8 @@ pub fn run() {
             commands::system_replace_get,
             commands::system_replace_set,
             commands::system_replace_stats,
+            commands::system_replace_sent,
+            commands::system_replace_view,
             commands::local_coder_get,
             commands::local_coder_connect,
             commands::local_coder_disconnect,

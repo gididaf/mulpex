@@ -714,7 +714,7 @@ impl Session {
                 model,
             } => {
                 let prompt = spawn_prompt_for(initial_task.as_ref(), parent_agent);
-                let cmd = codex_command(dir, state_dir, helper_path, id, session_id, resume, prompt, plain_prompt, model)?;
+                let cmd = codex_command(dir, state_dir, helper_path, id, session_id, resume, prompt, plain_prompt, model, None)?;
                 (
                     cmd,
                     state_dir.to_path_buf(),
@@ -1333,6 +1333,7 @@ fn codex_command(
     task_prompt: Option<String>,
     plain_prompt: Option<String>,
     model: Option<String>,
+    view_url: Option<&str>,
 ) -> anyhow::Result<Cmd> {
     let bin = claude_bin::resolve(Agent::Codex).ok_or_else(|| {
         anyhow::anyhow!(
@@ -1360,7 +1361,12 @@ fn codex_command(
     // the daemon's proxy (`system_replace::codex_args`). Asked before anything
     // starts; a refusal (old daemon, a custom API) is the row's message.
     let env: Vec<(String, String)> = cmd.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let replace = crate::system_replace::codex_args(user_config.as_deref(), &env).map_err(anyhow::Error::msg)?;
+    // View system prompt (`view_url`) points it at its own proxy instead.
+    let replace = match view_url {
+        Some(url) => crate::system_replace::codex_view_args(user_config.as_deref(), &env, url).map(Some),
+        None => crate::system_replace::codex_args(user_config.as_deref(), &env),
+    }
+    .map_err(anyhow::Error::msg)?;
     for a in mulpex_core::codex::launch_args(helper_path, state_dir, &project, id, user_config.as_deref()) {
         cmd.arg(a);
     }
@@ -1386,6 +1392,58 @@ fn codex_command(
     cmd.env("MULPEX_STATE_DIR", state_dir);
     cmd.env("MULPEX_PROJECT_DIR", project);
     Ok(cmd)
+}
+
+/// The hidden agent behind "View system prompt" (`system_view.rs`): a new row's
+/// command as far as the system prompt goes, with its API at `url`. argv + the
+/// whole env. No hooks for a claude, and no hub listener: nothing is to react to
+/// this one.
+pub fn view_command(
+    agent: Agent,
+    dir: &Path,
+    state_dir: &Path,
+    helper_path: &Path,
+    uuid: &str,
+    url: &str,
+) -> anyhow::Result<(Vec<String>, Vec<(String, String)>)> {
+    const PROMPT: &str = "hi";
+    let cmd = if agent == Agent::Codex {
+        let mut cmd = codex_command(dir, state_dir, helper_path, 1, "", false, None, None, None, Some(url))?;
+        // Not in the user's prompt history either.
+        cmd.arg("-c");
+        cmd.arg("history.persistence=\"none\"");
+        cmd.arg(PROMPT);
+        cmd
+    } else {
+        let mut cmd = claude_command()?;
+        for k in ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"] {
+            if cmd.env.get(k).is_some_and(|v| !matches!(v.as_str(), "" | "0" | "false")) {
+                anyhow::bail!("{k} is set: this claude does not use Anthropic's API, so its prompt can't be caught.");
+            }
+        }
+        for a in ["--dangerously-skip-permissions", "--session-id", uuid, "--settings", "{\"disableAllHooks\":true}", "--mcp-config"] {
+            cmd.arg(a);
+        }
+        cmd.arg(state_dir.join("mcp.json"));
+        cmd.arg("--append-system-prompt");
+        cmd.arg(append_system_prompt(helper_path));
+        cmd.arg(PROMPT);
+        cmd.env_remove("CLAUDE_CODE_CHILD_SESSION");
+        cmd.env_remove("CLAUDE_CODE_ENTRYPOINT");
+        cmd.env("IS_SANDBOX", "1");
+        cmd.env("CLAUDE_CODE_NO_FLICKER", "0");
+        cmd.env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1");
+        cmd.env("ENABLE_TOOL_SEARCH", "true");
+        for (k, v) in crate::live_token::spawn_env().unwrap_or_default() {
+            cmd.env(k, v);
+        }
+        cmd.env("ANTHROPIC_BASE_URL", url);
+        cmd.env("MULPEX_INSTANCE_ID", "1");
+        cmd.env("MULPEX_STATE_DIR", state_dir);
+        cmd.env("MULPEX_PROJECT_DIR", std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+        cmd
+    };
+    Ok((cmd.argv, cmd.env.into_iter().collect()))
 }
 
 fn claude_command() -> anyhow::Result<Cmd> {

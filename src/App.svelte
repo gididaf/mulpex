@@ -471,6 +471,11 @@
   /** Mulpex ▸ Live Token…: the host (0 = this machine) whose settings are open. */
   let liveTokenHost = $state<number | null>(null);
   let systemReplaceHost = $state<number | null>(null);
+  // Where its "View system prompt" looks: the active project, if on that machine.
+  const systemReplaceProject = $derived.by(() => {
+    const p = $activeProjectHandle == null ? undefined : $projects.get($activeProjectHandle);
+    return p && slotOf(p.handle) === systemReplaceHost ? { handle: p.handle, name: p.name } : null;
+  });
   /** Local Coder ▸ Connect… / Invite… / Manage Keys…: which, on which host
    *  (Connect is host-scoped; the admin two are always this Mac). `retry`: a
    *  ⌘⌥L found no connection — start the local coder once Connect succeeds. */
@@ -2466,6 +2471,7 @@
     <SystemReplaceDialog
       host={systemReplaceHost}
       hostLabel={systemReplaceHost > 0 ? hostName(systemReplaceHost) : null}
+      project={systemReplaceProject}
       onclose={() => {
         systemReplaceHost = null;
         terminals.refocus();

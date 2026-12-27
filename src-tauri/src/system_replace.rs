@@ -167,6 +167,16 @@ pub fn codex_args(user_config: Option<&str>, env: &[(String, String)]) -> Result
     Ok(Some(mulpex_core::codex_replace::replace_args(&codex_base_url(port, &secret, &id))))
 }
 
+/// The arguments that point a hidden codex at the "View system prompt" proxy
+/// (`url`): the same ones, and the same refusal of a custom API.
+pub fn codex_view_args(user_config: Option<&str>, env: &[(String, String)], url: &str) -> Result<Vec<String>, String> {
+    let env_base = env.iter().find(|(k, _)| k == "OPENAI_BASE_URL").map(|(_, v)| v.as_str());
+    match mulpex_core::codex_replace::custom_api(user_config, env_base, &[]) {
+        Some(why) => Err(why),
+        None => Ok(mulpex_core::codex_replace::replace_args(url)),
+    }
+}
+
 fn codex_base_url(port: u64, secret: &str, id: &str) -> String {
     format!("http://127.0.0.1:{port}/{secret}/r/{id}/codex")
 }
@@ -238,14 +248,73 @@ pub struct Stats {
     /// Whether it does them for codexes too (false = quit Mulpex once).
     pub codex: bool,
     pub rules: Vec<RuleStat>,
-    /// Per agent (`claude`, `codex`).
+    /// Per agent (`claude`, `codex`): only from a daemon that doesn't keep one
+    /// per conversation yet (`per_row` false).
     pub last: std::collections::BTreeMap<String, LastSent>,
+    /// Whether the daemon keeps one capture per conversation (false = quit
+    /// Mulpex once).
+    pub per_row: bool,
+    /// The open rows it has a capture of, in sidebar order.
+    pub rows: Vec<RowSent>,
+    /// The daemon's list, before `name_rows` turns it into `rows`.
+    #[serde(skip)]
+    sessions: Vec<Captured>,
+}
+
+/// A capture as the daemon lists it: everything but the text.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Captured {
+    pub agent: String,
+    pub session: String,
+    #[serde(default)]
+    pub at: u64,
+    #[serde(default)]
+    pub via: String,
+    #[serde(default)]
+    pub changed_by: Vec<Pair>,
+}
+
+/// An open sidebar row and its conversation.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Row {
+    pub agent: String,
+    pub session: String,
+    pub project: String,
+    pub id: usize,
+    pub name: Option<String>,
+}
+
+/// An open row with a captured prompt, for the dialog's list.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct RowSent {
+    #[serde(flatten)]
+    pub row: Row,
+    pub at: u64,
+    pub via: String,
+    pub changed_by: Vec<Pair>,
 }
 
 impl Stats {
     pub fn read() -> Stats {
         stats()
     }
+
+    /// Match the captures to the open rows by conversation. One that belongs to
+    /// no open row (a closed one) is left out.
+    pub fn name_rows(&mut self, rows: impl Iterator<Item = Row>) {
+        let sessions = std::mem::take(&mut self.sessions);
+        self.rows = rows
+            .filter_map(|row| {
+                let c = sessions.iter().find(|c| c.agent == row.agent && c.session == row.session)?;
+                Some(RowSent { row, at: c.at, via: c.via.clone(), changed_by: c.changed_by.clone() })
+            })
+            .collect();
+    }
+}
+
+/// One conversation's captured text, in full.
+pub fn sent(agent: &str, session: &str) -> Result<LastSent, String> {
+    serde_json::from_value(crate::ptyd::system_replace_sent(agent, session)?).map_err(|e| e.to_string())
 }
 
 fn stats() -> Stats {
@@ -256,17 +325,25 @@ fn stats() -> Stats {
 }
 
 fn stats_from(v: &serde_json::Value) -> Stats {
+    let per_row = v["sessions"].is_array();
     Stats {
+        per_row,
+        rows: Vec::new(),
+        sessions: serde_json::from_value(v["sessions"].clone()).unwrap_or_default(),
         supported: true,
         codex: v["codex"].as_bool() == Some(true),
         rules: serde_json::from_value(v["rules"].clone()).unwrap_or_else(|e| {
             eprintln!("[system_replace] stats rules: {e}");
             Vec::new()
         }),
-        last: serde_json::from_value(v["last"].clone()).unwrap_or_else(|e| {
-            eprintln!("[system_replace] stats last: {e}");
+        last: if per_row {
             Default::default()
-        }),
+        } else {
+            serde_json::from_value(v["last"].clone()).unwrap_or_else(|e| {
+                eprintln!("[system_replace] stats last: {e}");
+                Default::default()
+            })
+        },
     }
 }
 
@@ -375,6 +452,23 @@ mod tests {
         let old = stats_from(&serde_json::json!({"rules": [{"old": "a", "new": "b", "changed": 2, "at": 1}]}));
         assert_eq!(old.rules[0].agent, "claude");
         assert!(old.last.is_empty() && !old.codex);
+    }
+
+    #[test]
+    fn captures_become_the_open_rows_that_sent_them() {
+        let mut s = stats_from(&serde_json::json!({"rules": [], "codex": true, "last": {"codex": {"at": 1}},
+            "sessions": [
+                {"agent": "codex", "session": "t1", "at": 5, "via": "websocket", "changed_by": [{"old": "a", "new": "b"}]},
+                {"agent": "claude", "session": "gone", "at": 6, "via": "http", "changed_by": []},
+            ]}));
+        assert!(s.per_row && s.last.is_empty(), "the per-agent capture is not sent twice");
+        let row = |agent: &str, session: &str, id| Row { agent: agent.into(), session: session.into(), project: "p".into(), id, name: None };
+        s.name_rows(vec![row("claude", "t1", 1), row("codex", "t1", 2), row("codex", "t9", 3)].into_iter());
+        assert_eq!(s.rows.len(), 1);
+        assert_eq!((s.rows[0].row.id, s.rows[0].at), (2, 5));
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["rows"][0]["project"], "p");
+        assert_eq!(v["rows"][0]["changed_by"][0]["old"], "a");
     }
 
     #[test]

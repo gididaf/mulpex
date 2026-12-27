@@ -1208,13 +1208,50 @@ pub fn system_replace_set(
 }
 
 /// System Text Replacements…: per rule and agent, how many requests the
-/// daemon's proxy has changed and when last, and the system text each agent
-/// last sent — from real claudes and codexes, since the daemon started.
-/// (The shape gained `codex` and `last` with codex support: a wire change, so
-/// a remote host updates before its dialog is read.)
+/// daemon's proxy has changed and when last, and which open rows it has a
+/// captured prompt of (`system_replace_sent` has the text) — since the daemon
+/// started. (A shape change here is a wire change, so a remote host updates
+/// before its dialog is read.)
 #[tauri::command]
-pub fn system_replace_stats() -> crate::system_replace::Stats {
-    crate::system_replace::Stats::read()
+pub fn system_replace_stats(state: State<AppState>) -> crate::system_replace::Stats {
+    // The daemon first: nothing waits on it with the workspace locked.
+    let mut s = crate::system_replace::Stats::read();
+    let ws = state.ws.lock().unwrap();
+    s.name_rows(ws.projects.iter().flat_map(|c| {
+        c.sessions.iter().filter(|r| !r.session_id.is_empty()).filter_map(|r| {
+            Some(crate::system_replace::Row {
+                agent: r.kind.agent()?.word().to_string(),
+                session: r.session_id.clone(),
+                project: c.project_name.clone(),
+                id: r.id,
+                name: c.label_of(r.id),
+            })
+        })
+    }));
+    s
+}
+
+/// The system text one open row last sent through its rules, in full.
+#[tauri::command(async)]
+pub fn system_replace_sent(agent: String, session: String) -> Result<crate::system_replace::LastSent, String> {
+    crate::system_replace::sent(&agent, &session)
+}
+
+/// "View system prompt": what a new `agent` in this project would send, caught
+/// from a hidden one (`system_view.rs`). Takes a few seconds, no tokens.
+#[tauri::command(async)]
+pub fn system_replace_view(
+    state: State<AppState>,
+    project_handle: ProjectHandle,
+    agent: String,
+) -> Result<crate::system_replace::LastSent, String> {
+    use mulpex_core::agent::Agent;
+    let agent = [Agent::Claude, Agent::Codex].into_iter().find(|a| a.word() == agent).ok_or("no such agent")?;
+    let dir = {
+        let ws = state.ws.lock().unwrap();
+        ws.project(project_handle).ok_or("no such project")?.project_dir.clone()
+    };
+    crate::system_view::view(agent, &dir, &state.helper_path)
 }
 
 /// Local Coder ▸ Connect…: what this Mulpex is connected to (host-scoped: a

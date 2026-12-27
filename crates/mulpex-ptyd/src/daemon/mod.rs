@@ -10,6 +10,7 @@ pub mod codex_proxy;
 pub mod live_token;
 pub mod replace;
 pub mod session;
+pub mod view;
 
 use std::collections::HashMap;
 use std::io::{BufReader, Write};
@@ -391,6 +392,14 @@ fn handle(server: &Arc<Server>, gen: u64, req: Value) {
             Err(e) => err(e),
         },
         "system_replace_stats" => ok(replace::stats()),
+        // One conversation's capture (additive; listed by `sessions` above).
+        "system_replace_sent" => {
+            let word = |k: &str| req[k].as_str().unwrap_or("");
+            match replace::sent(word("agent"), word("session")) {
+                Some(v) => ok(v),
+                None => err("nothing captured for this conversation".into()),
+            }
+        }
         "detach" => ok(json!({})),
         other => err(format!("unknown op {other:?}")),
     };

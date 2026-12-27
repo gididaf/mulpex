@@ -434,6 +434,12 @@ pub fn system_replace_stats() -> Result<Value, String> {
     client()?.request(json!({"op": "system_replace_stats"}))
 }
 
+/// One conversation's captured system text, in full. An older daemon answers
+/// "unknown op" (its stats list no `sessions`, so it is never asked).
+pub fn system_replace_sent(agent: &str, session: &str) -> Result<Value, String> {
+    client()?.request(json!({"op": "system_replace_sent", "agent": agent, "session": session}))
+}
+
 /// The project's directory name under the state root: stable across app
 /// restarts, unlike a project handle, so a surviving claude's
 /// `MULPEX_STATE_DIR` still names its project's dir after the next launch.

@@ -57,7 +57,7 @@ pub fn upstream(headers: &hyper::HeaderMap) -> String {
     }
 }
 
-fn is_upgrade(req: &Request<Incoming>) -> bool {
+pub(super) fn is_upgrade(req: &Request<Incoming>) -> bool {
     req.headers()
         .get(hyper::header::UPGRADE)
         .and_then(|v| v.to_str().ok())
@@ -82,7 +82,8 @@ pub async fn handle(req: Request<Incoming>, rest: String, rules: Option<Rules>) 
             if parts.headers.contains_key(hyper::header::CONTENT_ENCODING) {
                 return plain(StatusCode::BAD_GATEWAY, "System Text Replacements: the model request is compressed; it was not sent");
             }
-            match replace::rewrite(&body, rules, Dialect::Codex) {
+            let meta = parts.headers.get("x-codex-turn-metadata").and_then(|v| v.to_str().ok());
+            match replace::rewrite_with(&body, rules, Dialect::Codex, meta) {
                 Ok(Outcome::Changed(b)) => {
                     body = Bytes::from(b);
                     parts.headers.remove(hyper::header::CONTENT_LENGTH);
@@ -115,11 +116,11 @@ fn tls() -> Result<Arc<rustls::ClientConfig>, String> {
 
 /// No size caps: a long conversation's first frame is large, and dropping it
 /// would look like a network error to the codex.
-fn ws_config() -> WebSocketConfig {
+pub(super) fn ws_config() -> WebSocketConfig {
     WebSocketConfig::default().max_message_size(None).max_frame_size(None)
 }
 
-fn empty() -> Body {
+pub(super) fn empty() -> Body {
     Full::new(Bytes::new()).map_err(|never| match never {}).boxed()
 }
 

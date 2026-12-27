@@ -749,9 +749,24 @@ export interface SystemReplaceStats {
   /** false = the daemon cannot serve codexes yet: quit Mulpex once. */
   codex?: boolean;
   rules: SystemReplaceRuleStat[];
-  /** Per agent ("claude", "codex"): the system text of its last model request
-   *  through its rules, as it went out. */
+  /** Per agent ("claude", "codex"): its last captured prompt. Only from a
+   *  daemon that keeps no capture per row yet (`per_row` false). */
   last?: Record<string, SystemReplaceLastSent>;
+  /** false = the daemon can't tell rows apart yet: quit Mulpex once. */
+  per_row?: boolean;
+  /** Open rows with a captured prompt; `systemReplaceSent` has the text. */
+  rows?: SystemReplaceRow[];
+}
+export interface SystemReplaceRow {
+  agent: string;
+  /** Its conversation id. */
+  session: string;
+  project: string;
+  id: number;
+  name: string | null;
+  at: number;
+  via: string;
+  changed_by: { old: string; new: string }[];
 }
 export interface SystemReplaceLastSent {
   /** ms since the epoch */
@@ -768,6 +783,13 @@ export const systemReplaceGet = (host: number) => call<SystemReplaceSettings>("s
 export const systemReplaceSet = (host: number, settings: SystemReplaceSettings) =>
   call<SystemReplaceSettings>("system_replace_set", { settings }, host);
 export const systemReplaceStats = (host: number) => call<SystemReplaceStats>("system_replace_stats", {}, host);
+/** One open row's captured system text. */
+export const systemReplaceSent = (host: number, agent: string, session: string) =>
+  call<SystemReplaceLastSent>("system_replace_sent", { agent, session }, host);
+/** The system prompt a new agent in this project would send, from a hidden
+ *  one that is stopped before anything goes out. Takes a few seconds. */
+export const systemReplaceView = (projectHandle: ProjectHandle, agent: string) =>
+  call<SystemReplaceLastSent>("system_replace_view", { projectHandle, agent });
 
 /** Mulpex ▸ Live Token… (`live_token.rs`): this machine's Claude Token Manager
  *  accounts. `host` is the machine (0 = this one, else a remote host's slot). */

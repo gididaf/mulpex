@@ -5,6 +5,17 @@ history: it records the evidence behind claims made elsewhere in the docs, so a 
 "verified live" from "compiles clean". Nothing here is a rule; the rules live in
 [CLAUDE.md](../CLAUDE.md) and the subsystem docs.
 
+- **View system prompt + one capture per row, 2026-12-27** (Claude Code 2.1.358, codex-cli 0.177.4,
+  macOS; [system-replace.md](system-replace.md)):
+  - Every request of a real interactive codex (background command, subagent) and claude (subagent,
+    nested `claude -p`) recorded; the table in system-replace.md is from that.
+  - The original failure replayed with a real codex TUI: the capture holds all six blocks (28,166
+    characters first), not the follow-up nor the title request.
+  - `system_view::view` with both real agents: ~3 s each, Mulpex's rules in it, no new line in either
+    history file, no chat file, no scratch dir, no process left. A claude with hooks + plugin and one
+    without send the same system text.
+  - The dialog in headless Chrome with mocked IPC: no rules, rows, both views, an error, an old daemon.
+  - **Not measured**: the buttons clicked in the real app window, Linux, an API-key codex, Codex 0.180.
 - **Docs & Sheets, 2026-12-22** ([docs-sheets.md](docs-sheets.md)):
   - macOS, hidden-window app with a test-only frame script, live service: a doc and a sheet load in
     the panel, localStorage works in the frame, no Tauri API there, live updates arrive; an unsaved

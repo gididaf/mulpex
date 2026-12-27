@@ -145,7 +145,7 @@ fn long_prompt_line_in(dir: &Path, text: &str) -> Result<String, String> {
 /// Delete a fork's transcript (and the sidecar dir Claude Code may keep beside
 /// it), or have codex delete its thread. Only ever an id this module saw its
 /// own child report.
-fn delete_fork(agent: Agent, dir: &Path, fork: &str) {
+pub(crate) fn delete_fork(agent: Agent, dir: &Path, fork: &str) {
     match agent {
         Agent::Claude | Agent::Local => {
             let path = crate::handoff_doc::transcript_path(dir, fork);
