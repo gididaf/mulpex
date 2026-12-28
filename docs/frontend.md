@@ -641,3 +641,20 @@ the same stdin, printing what it prints (5 s timeout, and an env guard against r
 ## Codex rows
 
 A row is `claude`, `codex` or `shell` (`SessionInfo.kind`); every label and address goes through `lib/agents.ts` (`rowLabel` → `codex #2`, `addr` → `codex#2`), and codexes share the claude block in the sidebar order. A codex row carries a small `>_` glyph. **⌘⌥T** opens a codex (after `agentStatus` confirms one is installed, else a notice); **⌘⌥S** "Continue in Codex / Continue in Claude" hands the row's work to the other agent in the same row (confirm first). The wake mark comes from `StatusEntry.wake`: 🔔 rang/delivered (fades in 30 s), amber ⚠ unanswered/refused (stays, counts toward the red badges). `promptbox.ts::readPromptBox(…, agent)` has a codex reader keyed on the composer's bold `›`. → [codex.md](codex.md)
+
+## One bad render freezes the page (2026-12-28)
+
+An error thrown in the middle of a Svelte update (`each_key_duplicate`, thrown in production too)
+drops the rest of that update. What it had not reached can stay frozen until a reload, however good
+the next data is: the sidebar right, the bottom bar on an old row, and **every new claude or
+terminal black**, local and remote. The process is fine and even streams; its xterm was built off the
+page or not at all.
+
+The way in was ⌘T: `sessions-changed` can arrive before `create_session`'s own answer, and the row was
+then added twice. So:
+- a row a command returns goes in through `stores.ts::putSession`, never by appending;
+- `patchProject`/`addProject` drop repeated ids anyway (`rows.ts`).
+
+`uiErrors.ts` writes every uncaught error to `<mulpex home>/diag/ui-errors.log`, and on a Svelte one
+shows a bar with **Reload** (plain DOM: Svelte may be what stopped). Look there first when a pane is
+black or part of the window is stale.

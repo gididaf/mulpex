@@ -42,6 +42,10 @@ Several behaviors here were removed *deliberately* and are documented as such: t
 drag-a-folder-to-open-a-project gesture, and the hub panel's Waiting/Locks sections. Don't restore
 them without asking.
 
+**Never append a row to a project's `sessions` yourself** — `stores.ts::putSession`. A repeated id
+throws mid-render and freezes parts of the page for good; uncaught errors are in
+`<mulpex home>/diag/ui-errors.log`. → [../docs/frontend.md](../docs/frontend.md)
+
 Hidden terminals use `visibility: hidden`, **never** `display: none` — the latter zeroes their size
 and breaks `fit()`.
 

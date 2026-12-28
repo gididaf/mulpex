@@ -135,3 +135,17 @@ useless here, because transcribing it silently re-applies BiDi and hides which e
 
 Residual limit: the caret is still column-based, so it can sit visually off inside an RTL run.
 
+## One stylesheet for all terminals (2026-12-28)
+
+xterm's DOM renderer gives every terminal two `<style>` elements, ~100 rules, identical but for a
+class naming the terminal. WebKit re-reads every rule on the page each time one is added, so the cost
+is the square of the number of terminals. Measured (production bundle, Playwright WebKit on the Mac, time to
+the first usable frame): 300 local rows 60 s, 300 remote rows 24 s, 5 rows 0.2 s.
+
+`xtermStyles.ts::openShared` keeps the first terminal's rules, aimed at `.xterm`, and makes every
+later terminal's `<style>` with a type that is not CSS: 300 local rows open in 1.2 s. Removing the
+elements right after `open` instead still cost 13 s, since each one had already been read.
+
+It holds only while all terminals share one theme, font and cursor width, and never change them. The
+rules keep their specificity and still come after `styles.css`, whose RTL rules win by `!important`
+as before; screenshots of colours, dim, inverse, Hebrew, selection and cursor were pixel-identical.

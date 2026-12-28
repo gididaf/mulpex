@@ -5,6 +5,22 @@ history: it records the evidence behind claims made elsewhere in the docs, so a 
 "verified live" from "compiles clean". Nothing here is a rule; the rules live in
 [CLAUDE.md](../CLAUDE.md) and the subsystem docs.
 
+- **Black panes and slow load with 300 rows, 2026-12-28** (production bundles in Playwright WebKit on
+  macOS with a mocked backend; [frontend.md](frontend.md), [rendering.md](rendering.md)):
+  - v0.74.0, ⌘T with `sessions-changed` ahead of the reply: `each_key_duplicate`, then stale bottom
+    bar and black new panes, local and remote, some of them attached with their xterm off the page.
+    16 runs of 14 random actions: black in most; the fix, same runs: none, no error.
+  - Load to first usable frame: 300 remote rows 24 s → 0.2 s, 300 local 60 s → 1.2 s; memory
+    500 → 173 MB and 590 → 488 MB.
+  - Computed styles and screenshots identical before and after (colours, Hebrew, selection, cursor).
+  - The real app, window hidden, own home: six ⌘⇧T in a row all draw, typing lands only in the shown
+    pane, an uncaught page error is in `diag/ui-errors.log`. `scripts/test-remote-hosts.sh`: all
+    IDENTICAL.
+  - That log's first catch, not fixed here: on macOS `initAttention` dies at launch
+    (`notification.registerListener not allowed`: the plugin has no desktop click listener), and the
+    dock badge and banners are set up after that line.
+  - **Not proven**: that this order of events is what froze the user's window that day (nothing
+    logged it; now `ui-errors.log` would). **Not measured**: 300 rows in the real app or on Linux.
 - **View system prompt + one capture per row, 2026-12-27** (Claude Code 2.1.358, codex-cli 0.177.4,
   macOS; [system-replace.md](system-replace.md)):
   - Every request of a real interactive codex (background command, subagent) and claude (subagent,

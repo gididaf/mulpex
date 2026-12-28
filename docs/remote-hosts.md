@@ -125,8 +125,13 @@ re-subscribes the new one (a replay from spawn). Separately, `session-restarted`
 ## Lazy mirrors (2026-11-30)
 
 A remote pane streams to this Mac only while it is **shown or among the last `LIVE_MIRRORS` (8)
-shown** (`terminals.ts::attachMirror` / `detachMirror`, an LRU of keys). Every other mirror keeps
-its xterm and last screen, sends `unsub`, and is re-attached — a fresh `snap` — when shown again.
+shown** (`terminals.ts::showMirror` / `dropMirror`, an LRU of keys). Every other row has only its
+empty, hidden container: no xterm (since 2026-12-28), no stream. Shown again, it gets a new xterm and
+a fresh `snap`, so for the time of one round trip it is empty. Until then every row of every host had
+an xterm, streaming or not, and a host with 300 rows took 24 s to load.
+
+**A container must be `visibility: hidden` from the moment it mounts.** They are stacked over each
+other, and an empty visible one swallows every click meant for the pane in front.
 
 **Why.** Every remote pane used to subscribe the moment its xterm was built, so an app restart (or
 an update, which restarts the hosts too) made every host replay every pane at once: a ring that

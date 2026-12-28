@@ -19,6 +19,7 @@ import type {
   WakeMark,
 } from "./ipc";
 import { isAgent } from "./agents";
+import { uniqueRows, withRow } from "./rows";
 
 import { activeHost, slotOf } from "./hosts";
 
@@ -516,7 +517,7 @@ function mutate(fn: (m: Map<ProjectHandle, ProjectState>) => void) {
 
 /** Insert (or replace) a project. Does not change the active handle. */
 export function addProject(p: ProjectState): void {
-  mutate((m) => m.set(p.handle, p));
+  mutate((m) => m.set(p.handle, { ...p, sessions: uniqueRows(p.sessions) }));
 }
 
 /** Remove a project; if it was active, re-pick the neighbor that shifts into its
@@ -561,7 +562,7 @@ export function patchProject(
 ): void {
   mutate((m) => {
     const p = m.get(handle);
-    if (p) m.set(handle, { ...p, ...patch });
+    if (p) m.set(handle, { ...p, ...patch, ...(patch.sessions && { sessions: uniqueRows(patch.sessions) }) });
   });
 }
 
@@ -581,6 +582,14 @@ export function setSessionsFor(
   sessions: SessionInfo[],
 ): void {
   patchProject(handle, { sessions });
+}
+
+/** Put a row a command just returned in its project: in place of the row with
+ *  its id (`sessions-changed` can arrive before the command's own answer), else
+ *  at the end. */
+export function putSession(handle: ProjectHandle, info: SessionInfo): void {
+  const p = get(projects).get(handle);
+  if (p) patchProject(handle, { sessions: withRow(p.sessions, info) });
 }
 
 /**

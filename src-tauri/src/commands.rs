@@ -1478,6 +1478,27 @@ pub fn debug_dump(name: String, text: String) {
     let _ = std::fs::write(dir.join(format!("{name}.txt")), text);
 }
 
+/// An error nothing in the page caught (`src/lib/uiErrors.ts`), appended to
+/// `<mulpex home>/diag/ui-errors.log` (1 MB, then `.log.1`). Always on: such an
+/// error can freeze part of the page for good, and an app started from Finder
+/// has no console to show it on.
+#[tauri::command]
+pub fn ui_error(text: String) {
+    ui_error_in(&mulpex_core::mulpex_home().join("diag"), &text);
+}
+
+fn ui_error_in(dir: &std::path::Path, text: &str) {
+    use std::io::Write as _;
+    let _ = std::fs::create_dir_all(dir);
+    let path = dir.join("ui-errors.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
+        let _ = std::fs::rename(&path, path.with_extension("log.1"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "v{} {text}", env!("CARGO_PKG_VERSION"));
+    }
+}
+
 /// A prompt check refused to type (`promptbox.ts::promptBoxReport`): what that
 /// window's xterm held, to `<mulpex home>/diag/promptbox/`, newest 20 kept.
 /// Not gated: it fires only on a refusal, and the refusal is the bug report.
@@ -1503,4 +1524,26 @@ pub fn promptbox_diag(text: String) -> Result<String, String> {
         let _ = std::fs::remove_file(p);
     }
     Ok(path.display().to_string())
+}
+
+#[cfg(test)]
+mod ui_error_tests {
+    use super::ui_error_in;
+
+    #[test]
+    fn appends_and_starts_over_past_a_megabyte() {
+        let dir = std::env::temp_dir().join(format!("mulpex-ui-error-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ui_error_in(&dir, "first");
+        ui_error_in(&dir, "second");
+        let log = dir.join("ui-errors.log");
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        assert!(text.starts_with('v') && text.ends_with("second\n"));
+        std::fs::write(&log, vec![b'x'; (1 << 20) + 1]).unwrap();
+        ui_error_in(&dir, "third");
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+        assert!(dir.join("ui-errors.log.1").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -69,6 +69,7 @@
     setActiveProject,
     setActiveSession,
     setSessionsFor,
+    putSession,
     setSessionMutedLocal,
     setSessionCollapsedLocal,
     setAutoCompactLocal,
@@ -1007,20 +1008,14 @@
   /** A save was continued (⌘L, or the ⌘T offer). A new row: same as ⌘T's tail —
    *  add it, then focus once it has mounted. Already open: just focus its row. */
   async function showLoaded(h: ProjectHandle, { info, existing }: LoadResult) {
-    if (!existing) {
-      const p = get(projects).get(h);
-      setSessionsFor(h, [...(p?.sessions ?? []), info]);
-      await tick();
-    }
-    selectSession(info.id);
+    if (existing) selectSession(info.id);
+    else await takeRow(h, info);
   }
 
   /** A row a command just made or filled: in the list (in place of an empty
    *  role's row, or of itself if `sessions-changed` came first), then focused. */
   async function takeRow(h: ProjectHandle, info: SessionInfo) {
-    const list = get(projects).get(h)?.sessions ?? [];
-    const known = list.some((s) => s.id === info.id);
-    setSessionsFor(h, known ? list.map((s) => (s.id === info.id ? info : s)) : [...list, info]);
+    putSession(h, info);
     await tick();
     if (get(activeProjectHandle) === h) selectSession(info.id);
     else setActiveSession(h, info.id);
@@ -1120,10 +1115,7 @@
       flashNotice(`Could not start ${agentTitle(agent)}: ${e}`, 8000);
       return;
     }
-    const p = get(projects).get(h);
-    setSessionsFor(h, [...(p?.sessions ?? []), info]);
-    await tick();
-    selectSession(info.id);
+    await takeRow(h, info);
   }
 
   /** ⌘⇧T — open a plain shell terminal and focus it. (A terminal an *instance*
@@ -1140,10 +1132,7 @@
       flashNotice(`Could not open a terminal: ${e}`, 4000);
       return;
     }
-    const p = get(projects).get(h);
-    setSessionsFor(h, [...(p?.sessions ?? []), info]);
-    await tick();
-    selectSession(info.id);
+    await takeRow(h, info);
   }
 
   /**
@@ -1390,8 +1379,7 @@
     if (kind === "codex" && !(await hasCodex(slotOf(handle)))) return remoteReply(rid, false, "Codex isn't installed on the Mac");
     try {
       const info = kind === "shell" ? await createTerminal(handle) : await createSession(handle, kind === "codex" ? "codex" : "claude");
-      const cur = get(projects).get(handle);
-      if (cur && !cur.sessions.some((s) => s.id === info.id)) setSessionsFor(handle, [...cur.sessions, info]);
+      putSession(handle, info);
       remoteReply(rid, true, null, info.id);
     } catch (e) {
       remoteReply(rid, false, String(e));

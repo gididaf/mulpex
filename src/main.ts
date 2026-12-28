@@ -3,6 +3,10 @@ import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 import App from "./App.svelte";
 import { IS_LINUX } from "./lib/platform";
+import { watchErrors } from "./lib/uiErrors";
+
+// Before anything can throw.
+watchErrors();
 
 // Before mount, so the first layout (and the terminal geometry measured from
 // it) already leaves room for the Linux menu bar.

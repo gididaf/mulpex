@@ -33,6 +33,7 @@ import { get } from "svelte/store";
 import type { PromptBox, PromptBoxReport } from "./promptbox";
 import { captureSelection, plainText } from "./pins";
 import { IS_LINUX, isSuper } from "./platform";
+import { openShared } from "./xtermStyles";
 import type { PinRun } from "./pins";
 
 export const THEME: ITheme = {
@@ -86,15 +87,22 @@ interface Entry {
    *  offset a serialized screen corresponds to (`serialize`). */
   received: number;
   ser: SerializeAddon;
-  /** Mirrors only: streaming from its host right now (`attachMirror`). */
-  live?: boolean;
-  /** Mirrors only: bumped on every attach, so frames still in flight from a
-   *  stream that was dropped are ignored. */
-  gen?: number;
+  /** Mirrors only: dropped, so frames still in flight are ignored. */
+  gone?: boolean;
 }
 
-/** How many remote panes stream at once: the one shown and the most recently
- *  shown ones. The rest are attached when shown again (a screen snapshot).
+/** A row's place on the page. A remote one gets its xterm only when shown. */
+interface RemoteRow {
+  handle: number;
+  id: number;
+  container: HTMLElement;
+  kind: SessionKind;
+  exited: boolean;
+}
+
+/** How many remote panes exist at once: the one shown and the most recently
+ *  shown ones. The rest have no xterm and no stream, and are built again, from
+ *  a screen snapshot, when shown (a host with 300 rows took 24 s to load).
  *  Mirroring every pane of every host made an app restart pull ~2 MB of
  *  history per pane through the relay at once — measured 77 MB for 40 panes,
  *  with a typed line taking 1.8 s to echo (`scripts/bench-remote-restart.sh`).
@@ -118,7 +126,9 @@ function keyOf(handle: number, id: number): string {
 
 class TerminalManager {
   private entries = new Map<string, Entry>();
-  /** Keys of the streaming mirrors, most recently shown first. */
+  /** Every row of a remote host, with or without an xterm. */
+  private remoteRows = new Map<string, RemoteRow>();
+  /** Keys of the mirrors that have an xterm, most recently shown first. */
   private liveMirrors: string[] = [];
   private activeKey: string | null = null;
   private cols = 80;
@@ -195,12 +205,8 @@ class TerminalManager {
     });
   }
 
-  /** Every pane mirroring host `slot`. */
-  mirrorsOf(slot: number): { handle: number; id: number }[] {
-    return [...this.entries.values()].filter((e) => e.slot === slot).map((e) => ({ handle: e.handle, id: e.id }));
-  }
-
-  /** Create the xterm for (handle, id) inside `container` and bind its PTY stream.
+  /** Row (handle, id) mounted at `container`: build its xterm and bind its PTY
+   *  stream — now for a local row, when first shown for a remote one.
    *  `kind` gates only the Shift+Enter carve-out and the scrollback length below — everything else is one
    *  code path for both kinds, deliberately (the DOM-renderer / no-WebGL rule
    *  that makes RTL work is not a Claude-specific concern). */
@@ -211,7 +217,21 @@ class TerminalManager {
     kind: SessionKind = "claude",
   ): void {
     const key = keyOf(handle, id);
-    if (this.entries.has(key)) return;
+    if (this.entries.has(key) || this.remoteRows.has(key)) return;
+    // Hidden from the start: the containers lie on top of each other, and an
+    // empty one over the pane in front would swallow its clicks.
+    container.style.visibility = "hidden";
+    if (slotOf(handle)) {
+      this.remoteRows.set(key, { handle, id, container, kind, exited: false });
+      if (key === this.activeKey) this.showMirror(key);
+    } else {
+      this.build(handle, id, container, kind);
+    }
+  }
+
+  /** The xterm itself, bound to its stream. */
+  private build(handle: number, id: number, container: HTMLElement, kind: SessionKind): void {
+    const key = keyOf(handle, id);
     const slot = slotOf(handle);
     // A mirror starts at its host's size; its first frame (`snap`) sets it
     // exactly, before a single byte is written.
@@ -261,7 +281,7 @@ class TerminalManager {
         openUrl(uri).catch(() => {});
       }),
     );
-    term.open(container);
+    openShared(term, container);
 
     // xterm encodes all keys → PTY bytes; forward them raw.
     term.onData((data) => {
@@ -329,70 +349,70 @@ class TerminalManager {
     }
     this.entries.set(key, entry);
     container.style.visibility = key === this.activeKey ? "visible" : "hidden";
-    // A mirror streams only once shown (`LIVE_MIRRORS`).
-    if (slot && key === this.activeKey) this.attachMirror(key);
+    if (slot) this.streamMirror(entry);
   }
 
-  /** Start (or restart) mirror `key`'s stream: its host's screen, then every
-   *  byte and resize after it, in the order they happened there
-   *  (`remote/desktop.rs`). Keeps it among the live ones and drops the oldest
-   *  beyond `LIVE_MIRRORS`. */
-  private attachMirror(key: string): void {
-    const entry = this.entries.get(key);
-    if (!entry || !entry.slot) return;
+  /** Remote row `key` is on screen: give it an xterm if it has none, and drop
+   *  the one shown longest ago beyond `LIVE_MIRRORS`. */
+  private showMirror(key: string): void {
+    const s = this.remoteRows.get(key);
+    if (!s) return;
     this.liveMirrors = [key, ...this.liveMirrors.filter((k) => k !== key)];
-    for (const old of this.liveMirrors.splice(LIVE_MIRRORS)) this.detachMirror(old);
-    if (entry.live) return;
-    const { term, slot, handle, id } = entry;
-    const gen = (entry.gen ?? 0) + 1;
-    entry.gen = gen;
-    entry.live = true;
-    {
-      const channel = new Channel<MirrorFrame>();
-      // A resize reflows the scrollback, and xterm can leave the view
-      // scrolled up afterwards; a mirror that was following the bottom keeps
-      // following it. Queued behind the writes, so it runs in stream order.
-      const resize = (cols: number, rows: number) =>
-        term.write("", () => {
-          if (term.cols === cols && term.rows === rows) return;
-          const buf = term.buffer.active;
-          const atBottom = buf.viewportY >= buf.baseY;
-          term.resize(cols, rows);
-          if (atBottom) term.scrollToBottom();
-        });
-      channel.onmessage = (f) => {
-        if (entry.gen !== gen) return;
-        if (f.t === "snap") {
-          term.reset();
-          if (term.cols !== f.cols || term.rows !== f.rows) term.resize(f.cols, f.rows);
-          term.write(b64ToBytes(f.d), () => term.scrollToBottom());
-        } else if (f.t === "o") {
-          term.write(b64ToBytes(f.d));
-        } else if (f.t === "r") {
-          resize(f.cols, f.rows);
-        }
-      };
-      void invoke("host_attach", { host: slot, projectHandle: handle, id, channel });
-    }
+    for (const old of this.liveMirrors.splice(LIVE_MIRRORS)) this.dropMirror(old);
+    if (this.entries.has(key)) return;
+    this.build(s.handle, s.id, s.container, s.kind);
+    this.setExited(s.handle, s.id, s.exited);
   }
 
-  /** Stop mirror `key`'s stream; its xterm keeps the last screen until it is
-   *  shown again and re-attached. */
-  private detachMirror(key: string): void {
+  /** Bind a mirror to its host: its screen there, then every byte and resize
+   *  after it, in the order they happened (`remote/desktop.rs`). */
+  private streamMirror(entry: Entry): void {
+    const { term, slot, handle, id } = entry;
+    const channel = new Channel<MirrorFrame>();
+    // A resize reflows the scrollback, and xterm can leave the view
+    // scrolled up afterwards; a mirror that was following the bottom keeps
+    // following it. Queued behind the writes, so it runs in stream order.
+    const resize = (cols: number, rows: number) =>
+      term.write("", () => {
+        if (term.cols === cols && term.rows === rows) return;
+        const buf = term.buffer.active;
+        const atBottom = buf.viewportY >= buf.baseY;
+        term.resize(cols, rows);
+        if (atBottom) term.scrollToBottom();
+      });
+    channel.onmessage = (f) => {
+      if (entry.gone) return;
+      if (f.t === "snap") {
+        term.reset();
+        if (term.cols !== f.cols || term.rows !== f.rows) term.resize(f.cols, f.rows);
+        term.write(b64ToBytes(f.d), () => term.scrollToBottom());
+      } else if (f.t === "o") {
+        term.write(b64ToBytes(f.d));
+      } else if (f.t === "r") {
+        resize(f.cols, f.rows);
+      }
+    };
+    void invoke("host_attach", { host: slot, projectHandle: handle, id, channel });
+  }
+
+  /** Stop mirror `key`'s stream and free its xterm. */
+  private dropMirror(key: string): void {
     this.liveMirrors = this.liveMirrors.filter((k) => k !== key);
     const e = this.entries.get(key);
-    if (!e || !e.slot || !e.live) return;
-    e.live = false;
-    e.gen = (e.gen ?? 0) + 1;
+    if (!e || !e.slot) return;
+    e.gone = true;
     void invoke("host_detach", { host: e.slot, projectHandle: e.handle, id: e.id }).catch(() => {});
+    e.term.dispose();
+    this.entries.delete(key);
   }
-
 
   /** An exited terminal stays visible and scrollable but stops accepting input.
    *  Without this, typing into a dead shell is a silent no-op: the write lands
    *  on a master with no slave, the EIO is swallowed backend-side, and nothing
    *  tells the user why their keystrokes vanish. */
   setExited(handle: number, id: number, exited: boolean): void {
+    const s = this.remoteRows.get(keyOf(handle, id));
+    if (s) s.exited = exited;
     const e = this.entries.get(keyOf(handle, id));
     if (!e) return;
     if (e.term.options.disableStdin !== exited) {
@@ -472,20 +492,17 @@ class TerminalManager {
 
   dispose(handle: number, id: number): void {
     const key = keyOf(handle, id);
+    this.remoteRows.delete(key);
     const e = this.entries.get(key);
     if (!e) return;
-    if (e.slot) {
-      if (e.live) void invoke("host_detach", { host: e.slot, projectHandle: handle, id }).catch(() => {});
-      e.gen = (e.gen ?? 0) + 1;
-      this.liveMirrors = this.liveMirrors.filter((k) => k !== key);
-    }
+    if (e.slot) return this.dropMirror(key);
     e.term.dispose();
     this.entries.delete(key);
   }
 
   /** Dispose every terminal belonging to a project (on project close). */
   disposeProject(handle: number): void {
-    for (const e of [...this.entries.values()]) {
+    for (const e of [...this.entries.values(), ...this.remoteRows.values()]) {
       if (e.handle === handle) this.dispose(handle, e.id);
     }
   }
@@ -495,11 +512,11 @@ class TerminalManager {
    * project with no sessions) hides everything. */
   focus(handle: number, id: number): void {
     this.activeKey = keyOf(handle, id);
+    this.showMirror(this.activeKey);
     for (const [ekey, e] of this.entries) {
       e.container.style.visibility = ekey === this.activeKey ? "visible" : "hidden";
     }
     const e = this.activeKey ? this.entries.get(this.activeKey) : undefined;
-    if (e?.slot && this.activeKey) this.attachMirror(this.activeKey);
     this.refit();
     if (e) e.term.focus();
   }

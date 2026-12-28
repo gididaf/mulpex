@@ -283,6 +283,7 @@ pub fn run() {
             commands::remote_snapshot_reply,
             commands::debug_dump_enabled,
             commands::debug_dump,
+            commands::ui_error,
             commands::promptbox_diag,
             commands::debug_drive_take,
             commands::focus_session,

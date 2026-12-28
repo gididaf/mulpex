@@ -174,6 +174,7 @@ pub const DENIED: &[&str] = &[
     "remote_set_relay_url",
     "remote_reply",
     "promptbox_diag",
+    "ui_error",
     "local_coder_invite",
     "local_coder_keys",
     "local_coder_revoke",
