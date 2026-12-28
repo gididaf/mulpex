@@ -2985,5 +2985,8 @@ Throwaway repos, the real `mulpex-helper mcp` and hooks, a scratch dir from `wri
   closing yet", the file named, no mark, nothing committed.
 - The same text as a hub message: claude read it, checked and closed (`ready`); codex 0.177.4 did too
   (`pending`: that run had no Mulpex hooks, whose `Stop` flips it).
+- 2026-12-28, without `disable-model-invocation`, one real run each (Opus and Sonnet, `-p`, no hub): asked at
+  the end of a message, in plain words, and in a second message sent while a command ran: work first,
+  then the skill. Not asked (twice, one saying "we're done after that") or only asked about it: not started.
 - **NOT driven:** the ⌘⌥W key, menu item and right-click in the running app, a remote host, a role's
   holder, an instance with children.

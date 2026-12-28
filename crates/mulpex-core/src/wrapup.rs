@@ -33,14 +33,18 @@ pub fn message() -> String {
     format!("{START} {BODY}")
 }
 
-/// `skills/wrap-up/SKILL.md`. Only the user can start it: a claude that decided
-/// on its own to wrap up would close a row nobody asked to close.
+/// When a claude may start the skill itself. The user often asks for it inside a
+/// longer message ("deploy, then /wrap-up"), which Claude Code does not expand:
+/// the claude has to call the skill, so `disable-model-invocation` must stay off.
+/// This line is what keeps one from closing a row nobody asked to close.
+const DESCRIPTION: &str = "Check that nothing would be lost, then close this instance, or say why not. \
+Use ONLY when the user asks for it: they write /wrap-up anywhere in a message, or tell you to wrap up and close yourself. \
+If they want it after some work (\"/wrap-up when finished\"), finish that work first, then call this. \
+Never start it on your own because a task is done.";
+
+/// `skills/wrap-up/SKILL.md`.
 pub fn skill_md() -> String {
-    format!(
-        "---\nname: wrap-up\ndescription: Check that nothing would be lost, then close this instance, or say why not.\n\
-         disable-model-invocation: true\n---\n\n{}\n",
-        message()
-    )
+    format!("---\nname: wrap-up\ndescription: {}\n---\n\n{}\n", serde_json::json!(DESCRIPTION), message())
 }
 
 #[cfg(test)]
@@ -52,6 +56,12 @@ mod tests {
         assert!(is_wrap_up_mail(&message()));
         assert!(skill_md().contains(&message()));
         assert!(skill_md().starts_with("---\nname: wrap-up\n"));
-        assert!(skill_md().contains("\ndisable-model-invocation: true\n---\n"));
+        // A claude asked for it mid-message must be able to start it, and only then.
+        assert!(!skill_md().contains("disable-model-invocation"));
+        assert!(skill_md().contains("Use ONLY when the user asks"));
+        // The description holds quotes and colons, so it is one quoted YAML line.
+        let line = skill_md().lines().nth(2).unwrap().to_string();
+        let v: String = serde_json::from_str(line.strip_prefix("description: ").unwrap()).unwrap();
+        assert_eq!(v, DESCRIPTION);
     }
 }

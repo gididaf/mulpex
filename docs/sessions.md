@@ -885,9 +885,13 @@ or says why not. The checks are one text, `mulpex_core::wrapup`, and the user ch
 **Two ways in.** ⌘⌥W (Session menu, ⌘P, right-click; remote hosts through `wrap_up` in `rpc.rs`; not
 the phone) is `Core::wrap_up`: a hub message from Mulpex, so it reaches a claude, a codex and a local
 coder, idle or mid-turn. One unread request is enough: asking again adds nothing. `/wrap-up` is a skill
-in the generated plugin, claude and local coder only (a codex has no per-launch skills), with
-`disable-model-invocation` so no claude starts it by itself. A claude spawned before the skill existed
-gets it at its next ⌘⇧R; ⌘⌥W works on it at once.
+in the generated plugin, claude and local coder only (a codex has no per-launch skills). A claude spawned
+before the skill existed gets it at its next ⌘⇧R; ⌘⌥W works on it at once.
+
+**A claude may start the skill itself, but only when asked.** Claude Code expands `/wrap-up` only when it
+is the message; inside one ("deploy, then /wrap-up when finished") the claude has to call it. It shipped
+with `disable-model-invocation`, which refused exactly that (2026-12-28). What stops a claude from closing
+a row nobody asked to close is now the skill's description, so keep its "Use ONLY when the user asks".
 
 The close itself is the ordinary `hub_close {to: "self"}`: the 5-second countdown and Keep open.
 → [hub.md](hub.md#closing-instances-hub_close)
