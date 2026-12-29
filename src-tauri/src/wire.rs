@@ -15,6 +15,7 @@ pub const FILES: &[&str] = &[
     "src/snapshot.rs",
     "src/remote_update.rs",
     "src/commands.rs",
+    "src/idle.rs",
 ];
 
 /// One file as the fingerprint sees it: lines trimmed, blank lines and whole

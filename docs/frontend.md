@@ -591,6 +591,13 @@ counts in `needsCount` (red tab badge, dock badge) and in its parent's family do
 a red `? N` pill that opens its first question in the strip. The project tab shows `?N`. A new
 card from the claude you are looking at opens in the strip. Backend: docs/hub.md "Async questions".
 
+## Banners on the pane
+
+`TerminalPane.svelte`, at the top so they never cover an input box: the closing countdown, and typing
+that did not arrive or got no reaction, with **Restart** (no confirmation: the row is already dead to
+the user). While a remote desktop drives this Mulpex, a card covers the whole pane instead.
+→ [rendering.md](rendering.md)
+
 ## Hub panel is Messages only
 
 `HubPanel.svelte` renders **Messages** and nothing else. It used to show **Waiting** and **Locks**

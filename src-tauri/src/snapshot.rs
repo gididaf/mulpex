@@ -158,6 +158,9 @@ pub struct SessionInfo {
     /// with `held: false` — no process, no pane.
     #[serde(default)]
     pub role: Option<RoleMark>,
+    /// What is typed into it draws no reaction, and why (`typing.rs`): the
+    /// pane's warning with its Restart button. Goes away when it prints.
+    pub stuck: Option<crate::typing::Stuck>,
 }
 
 /// What the sidebar shows about a role on its row.

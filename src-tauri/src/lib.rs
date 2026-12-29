@@ -8,6 +8,7 @@ mod remote_update;
 mod claude_bin;
 mod commands;
 mod hub;
+mod idle;
 mod instance;
 mod live_token;
 mod local_coder;
@@ -30,6 +31,7 @@ mod saves;
 mod secrets;
 mod snapshot;
 mod state;
+mod typing;
 mod wake;
 mod webcrash;
 #[cfg(target_os = "macos")]
@@ -97,6 +99,7 @@ fn is_forwarded(id: &str) -> bool {
             | "show_roles"
             | "request_compact"
             | "wrap_up"
+            | "close_idle_terminals"
             | "ask_all"
             | "minimize"
             | "next"
@@ -230,6 +233,12 @@ pub fn run() {
             commands::switch_project,
             commands::reorder_projects,
             commands::attach_session,
+            commands::detach_session,
+            commands::panes_reset,
+            commands::typing_checked,
+            commands::input_report,
+            commands::idle_terminals,
+            commands::close_idle_terminals,
             commands::create_session,
             commands::create_terminal,
             commands::close_session,
@@ -353,6 +362,7 @@ pub fn run() {
             remote::client::host_attach,
             remote::client::host_detach,
             remote::client::host_input,
+            remote::client::host_reconnect,
             remote::client::host_geo,
             remote::client::host_frontend_action,
             remote::client::host_upload,

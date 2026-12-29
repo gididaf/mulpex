@@ -54,6 +54,10 @@ export interface SessionInfo {
    *  before falling back to a status dot — the unknown-id default is "ready",
    *  which would paint a dead session green. */
   failed: string | null;
+  /** It does not react to typing (`src-tauri/src/typing.rs`): the process prints
+   *  nothing at all, ignores keys at an open prompt, or stopped reading its
+   *  terminal. Absent from an older remote host. */
+  stuck?: "frozen" | "ignoring" | "not-reading" | null;
   /** The Board (`board.ts`): this claude's active cards outside the last
    *  column. 0 for a terminal. */
   board_open: number;
@@ -343,12 +347,56 @@ export const switchProject = async (projectHandle: ProjectHandle) => {
 export const reorderProjects = (handles: ProjectHandle[]) =>
   call<void>("reorder_projects", { handles }, handles.length ? slotOf(handles[0]) : 0);
 
-/** Bind a session's PTY output stream (base64 chunks) to its xterm. */
+/** Bind a session's PTY output stream (base64 chunks) to its xterm. `gen` grows
+ *  with every attach on this page, so a late one can't take the pane back. */
 export const attachSession = (
   projectHandle: ProjectHandle,
   id: number,
   channel: Channel<string>,
-) => invoke<void>("attach_session", { projectHandle, id, channel });
+  gen: number,
+) => invoke<void>("attach_session", { projectHandle, id, channel, gen });
+
+/** A pane's screen without its xterm (`paneSnapshot.ts`): `offset` is the
+ *  stream position it shows, `notes` how many of Mulpex's own lines. */
+export interface PaneScreen {
+  data: string;
+  offset: number;
+  cols: number;
+  rows: number;
+  notes: number;
+}
+
+/** The xterm of attach `gen` is gone; `snapshot` is what it showed. */
+export const detachSession = (projectHandle: ProjectHandle, id: number, gen: number, snapshot: PaneScreen | null) =>
+  invoke<void>("detach_session", { projectHandle, id, gen, snapshot });
+
+/** This page just loaded: no pane has an xterm, and attaches count from `gen`. */
+export const panesReset = (gen: number) => invoke<void>("panes_reset", { gen });
+
+/** The answer to `typing-check`: is the row's own prompt on screen? */
+export const typingChecked = (projectHandle: ProjectHandle, id: number, promptOpen: boolean) =>
+  invoke<void>("typing_checked", { projectHandle, id, promptOpen });
+
+/** Save why typing went nowhere (`<mulpex home>/diag/input/`). Never what was typed. */
+export const inputReport = (text: string) => invoke<void>("input_report", { text }).catch(() => {});
+
+/** A terminal with nothing running in it (Close Idle Terminals, `idle.rs`). */
+export interface IdleTerminal {
+  handle: ProjectHandle;
+  project: string;
+  id: number;
+  name: string | null;
+  cwd: string | null;
+  quiet_secs: number | null;
+  /** Background jobs on it, which closing it kills. */
+  jobs: number;
+}
+
+export const idleTerminals = (host: number) => call<IdleTerminal[]>("idle_terminals", {}, host);
+
+/** Closes those still idle; answers which were left open, and why. */
+export const closeIdleTerminals = (host: number, targets: { handle: ProjectHandle; id: number }[]) =>
+  call<{ handle: ProjectHandle; id: number; why: string }[]>("close_idle_terminals", { targets }, host);
 
 /** ⌘T (a claude) or ⌘⌥T (`agent: "codex"`). The field is left out for a
  *  claude, so an older remote host that doesn't know it still takes the call. */
@@ -686,16 +734,17 @@ export const compactGiveUp = async (projectHandle: ProjectHandle, id: number, co
   if (slotOf(projectHandle) === 0) await invoke<void>("compact_give_up", { projectHandle, id, compacted, reason });
 };
 
-/** Keystrokes for a session; a remote one's go straight to its host's PTY. */
-export const sendBytes = (
-  projectHandle: ProjectHandle,
-  id: number,
-  data: Uint8Array,
-) => {
+/** Keystrokes for a session, straight to its PTY; rejects with why nobody got
+ *  them. Use `typing.ts::sendBytes`, which tells the user. For a remote one the
+ *  host's answer to `n` comes on the pane's channel. */
+export const sendInput = (projectHandle: ProjectHandle, id: number, data: Uint8Array, n: number) => {
   const slot = slotOf(projectHandle);
-  if (slot > 0) return invoke<void>("host_input", { host: slot, projectHandle, id, data: Array.from(data) });
+  if (slot > 0) return invoke<void>("host_input", { host: slot, projectHandle, id, data: Array.from(data), n });
   return invoke<void>("send_bytes", { projectHandle, id, data });
 };
+
+/** Drop a remote host's link and dial again: it no longer answers. */
+export const hostReconnect = (host: number) => invoke<void>("host_reconnect", { host });
 
 export interface SecretRow {
   key: string;
@@ -987,13 +1036,9 @@ export const restartApp = (host = 0, detach = false) =>
 
 /** One local pane's serialized screen at its exact stream offset, for the app
  * after a detached restart to repaint from (`ptyd-snapshot`). */
-export interface PaneSnapshot {
+export interface PaneSnapshot extends PaneScreen {
   projectHandle: ProjectHandle;
   id: number;
-  data: string;
-  offset: number;
-  cols: number;
-  rows: number;
 }
 
 export const saveSnapshots = (snapshots: PaneSnapshot[]) => invoke<void>("save_snapshots", { snapshots });

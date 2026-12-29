@@ -333,10 +333,8 @@ pub struct PaneSnapshot {
     #[serde(rename = "projectHandle")]
     pub project_handle: crate::snapshot::ProjectHandle,
     pub id: usize,
-    pub data: String,
-    pub offset: u64,
-    pub cols: u16,
-    pub rows: u16,
+    #[serde(flatten)]
+    pub snap: crate::pty::Snapshot,
 }
 
 fn snapshots_dir() -> PathBuf {
@@ -349,8 +347,8 @@ pub fn snapshot_path(state_dir: &Path, id: usize) -> PathBuf {
     snapshots_dir().join(proj).join(format!("{id}.json"))
 }
 
-pub fn write_snapshot(state_dir: &Path, s: &PaneSnapshot) {
-    let p = snapshot_path(state_dir, s.id);
+pub fn write_snapshot(state_dir: &Path, id: usize, s: &crate::pty::Snapshot) {
+    let p = snapshot_path(state_dir, id);
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -381,6 +379,7 @@ pub fn take_snapshot(state_dir: &Path, id: usize) -> Option<crate::pty::Snapshot
         offset: v["offset"].as_u64()?,
         cols: v["cols"].as_u64()? as u16,
         rows: v["rows"].as_u64()? as u16,
+        notes: 0,
     })
 }
 

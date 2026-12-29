@@ -53,6 +53,17 @@ part of the point. `hub_instances` carries a `terminals` array so that costs no 
   on `kind`, *not* on an empty `session_id` — and no column was added to the store file, because
   `persist.rs` parses it with `splitn(3, '\t')`.
 
+## Close Idle Terminals… (Session menu, 2026-12-29)
+
+Lists every terminal of the machine in view with no foreground command, by project (`idle.rs`,
+`IdleTerminalsDialog.svelte`); on a remote host's tab, that host's. Quiet for over 24 h starts ticked.
+- **Idle is what the kernel says** (`shell_state().command_running`). A terminal whose state can't be
+  read is not listed, nor is an exited one.
+- **Quiet** counts from when it was last typed into or printed. What it prints within 2 s of a resize
+  does not count: every resize makes all shells redraw their prompt. Kept in `terminals/<id>.used`.
+- **Background jobs** are shown and never pre-ticked: closing kills them.
+- Each is checked again just before closing; one that became busy stays open and is named.
+
 ## An exited terminal is kept; a dead instance is not
 
 A shell that exits stays in the list marked `exited`, with its output still readable, until

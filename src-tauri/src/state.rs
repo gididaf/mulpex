@@ -714,6 +714,14 @@ impl Core {
                 match Session::adopt(id, kind, &session_id, info, crate::ptyd::take_snapshot(&state_dir, id)) {
                     Ok(session) => {
                         used.insert(id);
+                        if shell {
+                            let read = |p| std::fs::read(p).ok();
+                            let kept = read(pty::terminal_used_path(&state_dir, id))
+                                .and_then(|b| String::from_utf8_lossy(&b).trim().parse().ok());
+                            // An app from before the file: its last output.
+                            let last_out = || Some(mulpex_core::termlog::parse_header(&read(pty::terminal_log_path(&state_dir, id))?)?.last_out_ms);
+                            session.set_used_ms(kept.or_else(last_out).unwrap_or(0));
+                        }
                         if !shell {
                             adopted_uuids.insert(session_id);
                         }
@@ -978,6 +986,7 @@ impl Core {
                         .and_then(|&(_, _, by)| by)
                         .map(|by| mulpex_core::addr(&self.state_dir, by)),
                     role: self.role_mark(s.id),
+                    stuck: s.stuck(),
                 }
             })
             .collect();
@@ -1218,6 +1227,7 @@ impl Core {
             closing_at: None,
             closing_by: None,
             role: None,
+            stuck: None,
         })
     }
 
@@ -1278,6 +1288,7 @@ impl Core {
             closing_at: None,
             closing_by: None,
             role: None,
+            stuck: None,
         })
     }
 
@@ -1541,7 +1552,9 @@ impl Core {
                         false,
                     ),
                     Some(s) => {
-                        s.send(data.as_bytes());
+                        if let Err(e) = s.send(data.as_bytes()) {
+                            return (serde_json::json!({ "ok": false, "error": format!("term#{id} did not get it: {e}") }), false);
+                        }
                         // Anything typed at a remote claude puts the ball in its
                         // court, which is what arms the idle backstop. Sending
                         // to an ordinary shell arms nothing.
@@ -1879,7 +1892,7 @@ impl Core {
     /// The label the sidebar shows for a row: the real name if there is one,
     /// otherwise the provisional one. See `fallback_names` for why the two are
     /// separate maps rather than one.
-    fn display_name(&self, id: usize) -> Option<String> {
+    pub fn display_name(&self, id: usize) -> Option<String> {
         self.names
             .get(&id)
             .or_else(|| self.fallback_names.get(&id))
@@ -2758,6 +2771,7 @@ impl Core {
         let _ = std::fs::remove_file(crate::pty::terminal_log_path(&self.state_dir, id));
         let _ = std::fs::remove_file(crate::pty::terminal_screen_path(&self.state_dir, id));
         let _ = std::fs::remove_file(crate::pty::terminal_frames_path(&self.state_dir, id));
+        let _ = std::fs::remove_file(crate::pty::terminal_used_path(&self.state_dir, id));
         let _ = std::fs::remove_file(terminal_mark_path(&self.state_dir, id));
         // A remote terminal's token and seen-markers go with it: a recycled id
         // must never inherit another terminal's identity.
@@ -3828,6 +3842,9 @@ impl Core {
             self.terminal_index = out;
         }
         self.sync_terminal_meta();
+        for s in self.sessions.iter().filter(|s| s.is_shell()) {
+            s.save_used(&crate::pty::terminal_used_path(&self.state_dir, s.id));
+        }
     }
 
     /// Publish what each live terminal is *doing* — is a foreground command
@@ -5835,7 +5852,7 @@ mod tests {
         let (_g, root, mut core) = scratch_core("adopt");
         let info = core.spawn_terminal(None, Some("my shell".into()), true).unwrap();
         let screen = crate::pty::terminal_screen_path(&core.state_dir, info.id);
-        core.sessions[0].send(b"echo BEFORE-$((6*7))\r");
+        core.sessions[0].send(b"echo BEFORE-$((6*7))\r").unwrap();
         assert!(wait_until(|| std::fs::read_to_string(&screen).is_ok_and(|t| t.contains("BEFORE-42"))));
         core.sync_adopt_manifest();
         let (project_dir, state_dir) = (core.project_dir.clone(), core.state_dir.clone());
@@ -5848,7 +5865,7 @@ mod tests {
         assert_eq!((s.id, s.sid(), s.is_shell(), s.is_alive()), (info.id, sid, true, true));
         assert_eq!(again.display_name(info.id).as_deref(), Some("my shell"));
         assert!(again.next_id > info.id, "a new row could reuse the adopted id");
-        again.sessions[0].send(b"echo AFTER-$((6*7))\r");
+        again.sessions[0].send(b"echo AFTER-$((6*7))\r").unwrap();
         assert!(wait_until(|| std::fs::read_to_string(&screen).is_ok_and(|t| t.contains("AFTER-42"))));
         again.teardown();
         let _ = std::fs::remove_dir_all(&root);
@@ -6629,7 +6646,8 @@ mod tests {
             .iter_mut()
             .find(|s| s.id == info.id)
             .unwrap()
-            .send(b"sleep 5\r");
+            .send(b"sleep 5\r")
+            .unwrap();
         assert!(
             wait_until(|| state_now(&mut core)
                 .map(|m| m["command_running"] == serde_json::json!(true))
@@ -7103,7 +7121,7 @@ mod tests {
             false
         };
         std::thread::sleep(Duration::from_secs(8));
-        core.sessions[0].send(b"say only the word ok\r");
+        core.sessions[0].send(b"say only the word ok\r").unwrap();
         let reported = |core: &Core| -> Option<String> {
             std::fs::read_to_string(mulpex_core::session_id_path(&core.state_dir, id))
                 .ok()
@@ -7131,7 +7149,7 @@ mod tests {
         );
 
         // Now move the transcript under it.
-        core.sessions[0].send(b"/clear\r");
+        core.sessions[0].send(b"/clear\r").unwrap();
         let moved = poll(&mut core, 60, &|c| reported(c).as_deref() != Some(minted.as_str()));
         assert!(moved, "/clear did not move the transcript — pick another divergence");
         let real = reported(&core).unwrap();

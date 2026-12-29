@@ -20,6 +20,9 @@ pub enum Event {
     Output(u64, Vec<u8>),
     /// The PTY changed size here in the stream: (cols, rows).
     Resize(u16, u16),
+    /// Input for this session was dropped: its queue is full, so the program has
+    /// stopped reading its terminal.
+    Refused,
     /// The child is gone.
     Exit,
     /// The daemon is gone, and every session with it.
@@ -112,6 +115,7 @@ impl Client {
                         let sid = v["sid"].as_u64().unwrap_or(0) as u32;
                         match ev {
                             "exit" => self.dispatch(sid, Event::Exit),
+                            "input_refused" => self.dispatch(sid, Event::Refused),
                             "resize" => self.dispatch(
                                 sid,
                                 Event::Resize(v["cols"].as_u64().unwrap_or(80) as u16, v["rows"].as_u64().unwrap_or(24) as u16),
@@ -205,9 +209,9 @@ impl Client {
 
     /// Keystrokes. Both bytes of an ESC+CR must reach the PTY in one write
     /// (CLAUDE.md, Shift+Enter) — one frame here is one `write_all` there.
-    pub fn send_input(&self, sid: u32, bytes: &[u8]) {
+    pub fn send_input(&self, sid: u32, bytes: &[u8]) -> std::io::Result<()> {
         let mut w = self.w.lock().unwrap();
-        let _ = w.write_all(&proto::input_frame(sid, bytes));
+        w.write_all(&proto::input_frame(sid, bytes))
     }
 
     /// Close the connection without asking anything of the daemon: its

@@ -127,21 +127,85 @@ pub fn reorder_projects(state: State<AppState>, app: AppHandle, handles: Vec<Pro
     let _ = app.emit("projects-changed", wsinfo);
 }
 
-/// Bind a session's frontend terminal channel: flush any pre-attach output, then
-/// stream live PTY bytes (base64) to xterm. Called once per session after its
-/// xterm mounts.
+/// Bind a session's frontend terminal channel: rebuild its pane from the last
+/// serialized screen and the ring, then stream live PTY bytes (base64) to
+/// xterm. Called every time the pane gets an xterm; `gen` numbers the attaches
+/// (`pty::Pane::gen`).
 #[tauri::command]
 pub fn attach_session(
     state: State<AppState>,
     project_handle: ProjectHandle,
     id: usize,
     channel: Channel<String>,
+    gen: u64,
 ) {
     if let Some(core) = state.ws.lock().unwrap().project_mut(project_handle) {
         if let Some(session) = core.session_mut(id) {
-            session.attach(channel);
+            session.attach(channel, gen);
         }
     }
+}
+
+/// The pane's xterm was dropped (it left the few that stay live): keep its
+/// screen and stop streaming. `snapshot` is `None` when it could not be
+/// serialized — the previous one then stays.
+#[tauri::command]
+pub fn detach_session(
+    state: State<AppState>,
+    project_handle: ProjectHandle,
+    id: usize,
+    gen: u64,
+    snapshot: Option<crate::pty::Snapshot>,
+) {
+    if let Some(session) = state.ws.lock().unwrap().project_mut(project_handle).and_then(|c| c.session_mut(id)) {
+        session.detach(gen, snapshot);
+    }
+}
+
+/// This page just loaded and holds no xterm; its attaches count from `gen`.
+#[tauri::command]
+pub fn panes_reset(state: State<AppState>, gen: u64) {
+    for core in &state.ws.lock().unwrap().projects {
+        for s in &core.sessions {
+            s.reset_pane(gen);
+        }
+    }
+}
+
+/// The window's answer to a `typing-check` event: whether the row's own input
+/// box is on screen (`typing.rs`).
+#[tauri::command]
+pub fn typing_checked(state: State<AppState>, project_handle: ProjectHandle, id: usize, prompt_open: bool) {
+    let stuck = {
+        let ws = state.ws.lock().unwrap();
+        let Some(s) = ws.project(project_handle).and_then(|c| c.sessions.iter().find(|s| s.id == id)) else { return };
+        s.typing_checked(prompt_open).then(|| (format!("ignoring: {} #{id}, {}", s.kind.word(), s.typing_facts()), s.child_pid()))
+    };
+    if let Some((head, pid)) = stuck {
+        crate::typing::report(&head, pid);
+    }
+}
+
+/// Typing into a remote row went wrong on this side of the link: keep the facts
+/// beside the host's own reports. Never what was typed.
+#[tauri::command]
+pub fn input_report(text: String) {
+    crate::typing::report(&text.chars().take(2000).collect::<String>(), None);
+}
+
+/// Terminals with nothing running in them, in every project (`idle.rs`).
+#[tauri::command]
+pub async fn idle_terminals(app: AppHandle) -> Result<Vec<crate::idle::IdleTerminal>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::idle::list(&app)).await.map_err(|e| e.to_string())
+}
+
+/// Close those of them the user ticked; answers which were left open, and why.
+#[tauri::command]
+pub async fn close_idle_terminals(
+    app: AppHandle,
+    targets: Vec<crate::idle::IdleTarget>,
+) -> Result<Vec<crate::idle::Skipped>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::idle::close(&app, &targets)).await.map_err(|e| e.to_string())
 }
 
 /// Spawn a fresh agent instance in the given project and return its info: a
@@ -682,19 +746,18 @@ pub fn set_mute_menu_checked(app: AppHandle, checked: bool) {
     crate::menu::set_mute_checked(&app, checked);
 }
 
-/// Forward raw bytes to a session's PTY (from xterm `onData`).
+/// Forward raw bytes to a session's PTY (from xterm `onData`), or say why
+/// nobody received them.
 #[tauri::command]
 pub fn send_bytes(
     state: State<AppState>,
     project_handle: ProjectHandle,
     id: usize,
     data: Vec<u8>,
-) {
-    if let Some(core) = state.ws.lock().unwrap().project_mut(project_handle) {
-        if let Some(session) = core.session_mut(id) {
-            session.send(&data);
-        }
-    }
+) -> Result<(), String> {
+    let mut ws = state.ws.lock().unwrap();
+    let session = ws.project_mut(project_handle).and_then(|c| c.session_mut(id)).ok_or("this row is gone")?;
+    session.send(&data).map(|_| ())
 }
 
 /// Resize **every** session in **every** open project to the center pane's
@@ -868,9 +931,17 @@ pub fn restart_app(app: AppHandle, detach: Option<bool>) {
 #[tauri::command]
 pub fn save_snapshots(state: State<AppState>, snapshots: Vec<crate::ptyd::PaneSnapshot>) {
     let ws = state.ws.lock().unwrap();
+    // Most rows have no xterm: their screens are the stored ones.
+    for core in &ws.projects {
+        for s in &core.sessions {
+            if let Some(snap) = s.snapshot() {
+                crate::ptyd::write_snapshot(&core.state_dir, s.id, &snap);
+            }
+        }
+    }
     for s in &snapshots {
         if let Some(core) = ws.project(s.project_handle) {
-            crate::ptyd::write_snapshot(&core.state_dir, s);
+            crate::ptyd::write_snapshot(&core.state_dir, s.id, &s.snap);
         }
     }
     crate::ptyd::snapshots_saved();

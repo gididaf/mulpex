@@ -22,7 +22,7 @@ reasoning in `docs/`.
 | File | Covers | Read it before touching |
 | --- | --- | --- |
 | [docs/ptyd.md](docs/ptyd.md) | `mulpex-ptyd`, the daemon that owns every PTY so claudes and terminals outlive an app restart: who owns what, the stable scratch root, quit vs detach vs crash, adoption (`ptyd-rows.json`), repainting an adopted pane (snapshot / ring from spawn / redraw), `PROTO` and why an update never replaces a running daemon, `latest.json`'s `ptyd`/`ptyd_min`, the TCC measurement | `crates/mulpex-ptyd/*`, `pty.rs` `Session`/`OutputSink`, `ptyd.rs`, `Core::open`, `lib.rs` `teardown`, `updater.ts`, `remote_update.rs`, anything about restarting |
-| [docs/rendering.md](docs/rendering.md) | One geometry; RTL/BiDi; terminals alive while hidden | `terminals.ts`, `TerminalView/Pane.svelte`, `styles.css`, any spawn/resize path |
+| [docs/rendering.md](docs/rendering.md) | One geometry; RTL/BiDi; light panes (only the last 8 shown have an xterm, the rest are rebuilt exactly); typing that gets no reaction (verdicts, reports, Restart) | `terminals.ts`, `paneSnapshot.ts`, `typing.ts`, `typing.rs`, `OutputSink`, `TerminalView/Pane.svelte`, `styles.css`, any spawn/resize path |
 | [docs/frontend.md](docs/frontend.md) | Sidebar order (claudes above terminals), context menu, dropped paths, mute, drag-reorder, tab badges, attention/dock, hub panel, the always-shown side panel (⌘⇧B Board with the open questions in a strip on top, ⌘⇧A opens one · ⌘⇧F Docs · ⌘⇧P Pins · ⌘⇧E Explain) — Board (`hub_board`: one per project, the user's columns + descriptions claudes follow, edits told by themselves ~2 s after the user pauses (real changes only; no UPDATE button since 2026-12-02), question cards = AskUserQuestion's dialog, answered at once, images; in use only while it has columns — no on/off switch, and claudes leave an empty board alone) · Pins · Explain tabs (one global column — every PTY shares one geometry) | `src/lib/components/*`, `stores.ts`, `attention.ts`, `App.svelte` |
 | [docs/sessions.md](docs/sessions.md) | One Mulpex per home (`app.lock`; a second launch focuses the first and exits; a restart waits); finding the `claude` binary + login env; status words (`needs`/`working`); watchers vs work in flight (`watchers.txt`, agentalk); failed starts; stable instance numbers; failed restores; ⌘⇧R restart-in-place; ⌘⌥W Wrap Up (`/wrap-up`: check nothing is lost, then close itself or say why not); ⌘⇧K Request Compact (checkpoint note → `/compact` → resume prompt) and the right-click auto-compact rule for an orchestrator and its claudes; the update checkpoint (every claude stops via an app-sent hub message, `checkpoint.json`, wake after relaunch once each listener is up; ⌘⇧Q Checkpoint & Quit removed 2026-11-30) | `instance.rs`, `main.rs`, `claude_bin.rs`, `pty.rs` spawn, `hook.rs` status writes, `persist.rs`, `reap_dead` |
 | [docs/hub.md](docs/hub.md) | Idle-wake listener, ⌘⇧D Ask All Claudes (`hub_reply_broadcast`), `hub_set_name`, cross-project `<project>#<n>`, `hub_spawn` + argv task delivery and its hook-side verification, `hub_close`, `hub_send` to a list (`cc`, skipped recipients) or to a sidebar name (`hub_instances` shows names), the Board (`hub_board`: what a claude sees, the outbox, the store, migration from To Do), async questions (AskUserQuestion + `metadata.source: "async"` → hook deny → the Board tab's questions strip → `[async qN]` mail) | `mcp.rs`, `hook.rs`, `registry.rs`, `state.rs` poll-loop handshakes |
@@ -134,6 +134,8 @@ src-tauri/            the Tauri app (Rust backend)
                       — docs/codex.md
   src/spawnprint.rs   what marks a running claude ↻ outdated (rules/tools changed since
                       its spawn) — docs/frontend.md
+  src/typing.rs       does an agent react to typing: the verdict + its report — docs/rendering.md
+  src/idle.rs         Close Idle Terminals… — docs/shell-terminals.md
   src/webcrash.rs     a crashed page reloads itself; Linux memory killer off — docs/linux.md
   src/broadcast.rs    ⌘⇧D Ask All Claudes: one question to every claude, answers via
                       `hub_reply_broadcast`, a Sonnet summary — docs/hub.md
@@ -141,8 +143,10 @@ src-tauri/            the Tauri app (Rust backend)
   src/project.rs      recents + open-project set (~/.mulpex/recents.txt, open.txt)
   src/snapshot.rs     serde types shared w/ frontend (adds ProjectHandle, WorkspaceInfo)
 src/                  Svelte/Vite frontend
-  lib/terminals.ts    TerminalManager: one xterm per session keyed by (project,id),
-                      alive-while-hidden across ALL projects, central resize
+  lib/terminals.ts    TerminalManager: a container per session keyed by (project,id), an
+                      xterm for the last 8 shown (light panes), central resize
+  lib/paneSnapshot.ts a pane serialized at an exact stream offset, and back — docs/rendering.md
+  lib/typing.ts, typingWatch.ts  the one way into a PTY; says when typing did not arrive
   lib/ipc.ts          typed command/event/channel wrappers
   lib/stores.ts       per-project state map + derived active-project projections (PTY bytes bypass)
   lib/updater.ts      update check/download/apply + the cross-project busy-session count
@@ -290,7 +294,7 @@ stale reference resolves to a no-op) and its **own scratch dir** `temp/mulpex-<d
   persistent **`ProjectTabBar`** (click / `+` open / ✕ close) plus a **`⌘P`
   `CommandPalette`** fuzzy switcher (drag-and-drop no longer opens projects — see
   [docs/frontend.md](docs/frontend.md)). `TerminalManager` keys xterms by `(handle,id)` and keeps
-  **every project's** terminals alive while hidden; exactly one is visible globally.
+  an xterm only for the last few shown, across all projects; exactly one is visible globally.
 - **Persistence:** the open-project set is saved to `~/.mulpex/open.txt` (distinct from
   `recents.txt`) on open/close; on launch every project reopens (`--resume`).
 

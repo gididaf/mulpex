@@ -48,6 +48,8 @@
     parent: number | null;
     exited: boolean;
     failed: string | null;
+    /** It does not react to typing. Absent from an older host. */
+    stuck?: "frozen" | "ignoring" | "not-reading" | null;
     /** The open question or plan, while the claude waits on it. */
     dialog: DialogView | null;
     /** The Board: its active cards outside the last column. */
@@ -539,6 +541,12 @@
     else alert(r.why ?? "Couldn't close it");
   }
 
+  /** The Restart button of a claude that does not react to typing. */
+  async function restartRow(handle: number, id: number) {
+    const r = await request({ t: "restart-instance", handle, id }, 30_000);
+    if (!r.ok) alert(r.why ?? "Couldn't restart it");
+  }
+
   /** ⌘⇧K from the phone: start or cancel a compact request on the Mac. */
   async function toggleCompact(handle: number, id: number) {
     const r = await request({ t: "compact-request", handle, id });
@@ -928,6 +936,8 @@
       onclose={() => chat && closeInstance(chat.handle, chat.id, chatRow?.agent === "codex" ? "codex" : "claude")}
       compact={chatRow?.compact ?? null}
       oncompact={() => chat && toggleCompact(chat.handle, chat.id)}
+      stuck={!!chatRow?.stuck}
+      onrestart={() => (chat ? restartRow(chat.handle, chat.id) : Promise.resolve())}
       onkey={sendKey}
       dialog={chatRow?.status === "needs" ? (chatRow.dialog ?? null) : null}
       onanswer={sendAnswer}

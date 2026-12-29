@@ -35,6 +35,8 @@ pub const ALLOWED: &[&str] = &[
     "close_session",
     "restart_session",
     "wrap_up",
+    "idle_terminals",
+    "close_idle_terminals",
     "reorder_sessions",
     "reparent_session",
     "rename_session",
@@ -129,6 +131,8 @@ pub const ALLOWED: &[&str] = &[
 ///   this Mulpex's own window is never moved around from afar.
 /// - `attach_session`, `send_bytes`, `resize_terminals`: have their own paths
 ///   (`sub`, `in`, the geometry lease in `desktop.rs`).
+/// - `detach_session`, `panes_reset`, `typing_checked`, `input_report`: about THIS
+///   window's own xterms and link.
 /// - `set_compact_phase`, `compact_give_up`: ⌘⇧K's state machine runs in
 ///   THIS frontend (`compact.ts`), reached through `fa`; writing the phase from
 ///   afar would race it.
@@ -154,6 +158,10 @@ pub const DENIED: &[&str] = &[
     "switch_project",
     "focus_session",
     "attach_session",
+    "detach_session",
+    "panes_reset",
+    "typing_checked",
+    "input_report",
     "send_bytes",
     "resize_terminals",
     "set_compact_phase",
@@ -190,6 +198,7 @@ pub const DENIED: &[&str] = &[
     "host_attach",
     "host_detach",
     "host_input",
+    "host_reconnect",
     "host_geo",
     "host_upload",
     "host_clipboard_image",
@@ -236,6 +245,10 @@ pub fn dispatch(app: &AppHandle, cmd: &str, args: &Value, device: &str) -> Resul
         "close_session" => out(c::close_session(st(), h()?, id()?)?),
         "restart_session" => out(c::restart_session(st(), app.clone(), h()?, id()?)?),
         "wrap_up" => out(c::wrap_up(st(), h()?, id()?)?),
+        "idle_terminals" => out(crate::idle::list(app)),
+        "close_idle_terminals" => {
+            out(crate::idle::close(app, &arg::<Vec<crate::idle::IdleTarget>>(args, "targets")?))
+        }
         "reorder_sessions" => out(c::reorder_sessions(st(), h()?, arg(args, "ids")?)),
         "reparent_session" => {
             out(c::reparent_session(st(), h()?, id()?, arg(args, "parent")?, arg(args, "ids")?))

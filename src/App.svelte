@@ -31,7 +31,6 @@
     saveCheck,
     focusSession,
     getHubSnapshot,
-    sendBytes,
     remoteReply,
     setSessionMuted,
     setSessionCollapsed,
@@ -42,6 +41,7 @@
     restartApp,
     saveSnapshots,
     remoteSnapshotReply,
+    typingChecked,
     type BootstrapInfo,
     type WorkspaceInfo,
     type ClaudeStatus,
@@ -97,6 +97,8 @@
   } from "./lib/stores";
   import { hostProjects } from "./lib/stores";
   import { terminals } from "./lib/terminals";
+  import { inOrder, sendBytes } from "./lib/typing";
+  import type { PromptBoxReport } from "./lib/promptbox";
   import {
     activeHost,
     appVersion,
@@ -145,6 +147,7 @@
   import RenameDialog from "./lib/components/RenameDialog.svelte";
   import SaveDialog from "./lib/components/SaveDialog.svelte";
   import RoleDialog from "./lib/components/RoleDialog.svelte";
+  import IdleTerminalsDialog from "./lib/components/IdleTerminalsDialog.svelte";
   import LoadDialog from "./lib/components/LoadDialog.svelte";
   import NewClaudeDialog from "./lib/components/NewClaudeDialog.svelte";
   import SecretsDialog from "./lib/components/SecretsDialog.svelte";
@@ -473,6 +476,8 @@
   /** Mulpex ▸ Live Token…: the host (0 = this machine) whose settings are open. */
   let liveTokenHost = $state<number | null>(null);
   let systemReplaceHost = $state<number | null>(null);
+  /** The machine whose idle terminals are being listed. */
+  let idleHost = $state<number | null>(null);
   // Where its "View system prompt" looks: the active project, if on that machine.
   const systemReplaceProject = $derived.by(() => {
     const p = $activeProjectHandle == null ? undefined : $projects.get($activeProjectHandle);
@@ -1188,13 +1193,18 @@
       terminals.refocus();
       return;
     }
+    await restartNow(handle, id);
+  }
+
+  /** The restart itself, unasked: also the button on a row that stopped reacting. */
+  async function restartNow(handle: ProjectHandle, id: number) {
     try {
       await restartSession(handle, id);
     } catch (e) {
       // The backend refuses without killing anything when there is no transcript
       // to resume yet, which is the message worth showing — the instance the user
       // was about to lose is still running.
-      flashNotice(`Could not restart ${rowLabel(s.kind, id)}: ${e}`, 8000);
+      flashNotice(`Could not restart ${rowLabel(rowOf(handle, id)?.kind, id)}: ${e}`, 8000);
       terminals.refocus();
       return;
     }
@@ -1231,8 +1241,7 @@
   /** "No prompt to type into", with the reader's reason, and what this window's
    *  xterm held saved to `<mulpex home>/diag/promptbox/` — a refusal the user
    *  can't explain from what they see (`promptbox.ts::promptBoxReport`). */
-  function noPromptWhy(handle: ProjectHandle, id: number, via: string): string {
-    const r = terminals.promptBoxReport(handle, id);
+  function noPromptWhy(handle: ProjectHandle, id: number, via: string, r: PromptBoxReport): string {
     const p = get(projects).get(handle);
     const kind = p?.sessions.find((x) => x.id === id)?.kind;
     const head = `${new Date().toISOString()} ${via}: ${p?.name ?? "?"} ${addr(kind, id)} (handle ${handle})`;
@@ -1250,22 +1259,27 @@
     return s?.kind !== "codex" && p?.statuses.get(id) === "needs";
   }
 
-  /** The prompt state that rules out typing into claude#id, as a toast; null when
-   *  typing is fine. A draft is fine here: the line is appended to it. */
-  function secretsBlocked(handle: ProjectHandle, id: number): string | null {
-    if (dialogOpen(handle, id)) return "Answer or close the open question first";
-    if (terminals.promptBox(handle, id) === "none") return noPromptWhy(handle, id, "secrets");
-    return null;
+  /** Whether typing into claude#id is ruled out, as a toast, and what its prompt
+   *  holds. A draft is fine here: the line is appended to it. The prompt may take
+   *  a moment to read, so the dialog is looked for after that. */
+  async function secretsBlocked(handle: ProjectHandle, id: number): Promise<{ why: string | null; draft: boolean }> {
+    const r = await terminals.promptBoxReport(handle, id);
+    const why = dialogOpen(handle, id)
+      ? "Answer or close the open question first"
+      : r.box === "none"
+        ? noPromptWhy(handle, id, "secrets", r)
+        : null;
+    return { why, draft: r.box === "draft" };
   }
 
   /** ⌘K: open the Secrets dialog for a claude (`secrets.rs`). Checked up front
    *  too, so you don't type a password only to be refused at Send. */
-  function openSecrets(handle: ProjectHandle, id: number) {
+  async function openSecrets(handle: ProjectHandle, id: number) {
     const s = get(projects)
       .get(handle)
       ?.sessions.find((x) => x.id === id);
     if (!s || s.kind === "shell" || s.exited) return;
-    const why = secretsBlocked(handle, id);
+    const { why } = await secretsBlocked(handle, id);
     if (why) {
       flashToast(why);
       return;
@@ -1278,13 +1292,11 @@
    *  turn (`mulpex_core::secrets::context`); the tag only says which request
    *  they're for. */
   function sendSecretsTag(handle: ProjectHandle, id: number, keys: string[]) {
-    const why = secretsBlocked(handle, id);
-    if (why) {
-      flashToast(why);
-      return;
-    }
-    const lead = terminals.promptBox(handle, id) === "draft" ? " " : "";
-    sendBytes(handle, id, new TextEncoder().encode(`${lead}🔑 ${keys.join(", ")} `));
+    void inOrder(handle, id, async () => {
+      const { why, draft } = await secretsBlocked(handle, id);
+      if (why) return flashToast(why);
+      await sendBytes(handle, id, new TextEncoder().encode(`${draft ? " " : ""}🔑 ${keys.join(", ")} `));
+    });
   }
 
   /** Remote Control: a phone's message for claude#id (`remote/mod.rs::on_type`;
@@ -1293,39 +1305,54 @@
    *  the phone. One bracketed paste plus Enter, in one write: measured to arrive
    *  exact, newlines and Hebrew included. */
   type RemoteTypeEvent = { handle: ProjectHandle; id: number; text: string; rid: string };
-  function remoteType({ handle, id, text, rid }: RemoteTypeEvent) {
-    const why = promptBlocked(handle, id, "phone", "There's unsent text in this claude's prompt on the Mac");
-    if (!why) typePrompt(handle, id, text);
+  async function remoteType({ handle, id, text, rid }: RemoteTypeEvent) {
+    const why = await typeIfFree(handle, id, text, "phone", "There's unsent text in this claude's prompt on the Mac");
     remoteReply(rid, why == null, why);
+  }
+
+  /** Type `text` and Enter into instance#id's prompt, or say why not. */
+  function typeIfFree(handle: ProjectHandle, id: number, text: string, via: string, draftWhy: string): Promise<string | null> {
+    return inOrder(handle, id, async () => {
+      const why = await promptBlocked(handle, id, via, draftWhy);
+      if (why) return why;
+      return (await typePrompt(handle, id, text)) ? null : "It did not reach that claude";
+    });
   }
 
   /** Why a prompt can't be typed into instance#id right now, or null. Never
    *  onto a draft or into an open dialog. A busy claude is fine: Claude Code
    *  queues what is typed while it works. */
-  function promptBlocked(handle: ProjectHandle, id: number, via: string, draftWhy: string): string | null {
-    const p = get(projects).get(handle);
-    const s = p?.sessions.find((x) => x.id === id);
-    if (!p || !s || s.kind === "shell" || s.exited || s.failed) return "That claude isn't running";
-    if (saveStatusOf(handle, id)) return "That claude was handed off and stopped";
-    if (dialogOpen(handle, id)) return "Answer the open question first";
-    const box = terminals.promptBox(handle, id);
-    if (box === "draft") return draftWhy;
-    if (box === "none") return noPromptWhy(handle, id, via);
+  async function promptBlocked(handle: ProjectHandle, id: number, via: string, draftWhy: string): Promise<string | null> {
+    const state = (): string | null => {
+      const s = rowOf(handle, id);
+      if (!s || s.kind === "shell" || s.exited || s.failed) return "That claude isn't running";
+      if (saveStatusOf(handle, id)) return "That claude was handed off and stopped";
+      if (dialogOpen(handle, id)) return "Answer the open question first";
+      return null;
+    };
+    const before = state();
+    if (before) return before;
+    const r = await terminals.promptBoxReport(handle, id);
+    // Again: reading it can take a moment, and a question may have opened.
+    const why = state();
+    if (why) return why;
+    if (r.box === "draft") return draftWhy;
+    if (r.box === "none") return noPromptWhy(handle, id, via, r);
     return null;
   }
 
   /** One bracketed paste plus Enter, in one write: measured to arrive exact,
    *  newlines and Hebrew included. Control characters out: an ESC inside could
    *  end the paste early (`ESC[201~`) and turn the rest into keystrokes. */
-  function typePrompt(handle: ProjectHandle, id: number, text: string) {
+  function typePrompt(handle: ProjectHandle, id: number, text: string): Promise<boolean> {
     const clean = text.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
-    sendBytes(handle, id, new TextEncoder().encode(`\x1b[200~${clean}\x1b[201~\r`));
+    return sendBytes(handle, id, new TextEncoder().encode(`\x1b[200~${clean}\x1b[201~\r`));
   }
 
   // Explain's "Send to claude" card (`lib/explain.ts::sendToClaude`).
   setPromptTyper({
     check: (h, id) => promptBlocked(h, id, "explain", "There's unsent text in this claude's prompt"),
-    type: typePrompt,
+    type: (h, id, text) => typeIfFree(h, id, text, "explain", "There's unsent text in this claude's prompt"),
   });
 
   /** Remote Control: a phone answering claude#id's open question or plan. The
@@ -1338,11 +1365,14 @@
     const s = p?.sessions.find((x) => x.id === id);
     if (!p || !s || s.kind === "shell" || s.exited) return remoteReply(rid, false, "That claude isn't running");
     if (p.statuses.get(id) !== "needs") return remoteReply(rid, false, "That question was already answered");
-    for (const c of chunks) {
-      sendBytes(handle, id, new TextEncoder().encode(c));
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    remoteReply(rid, true, null);
+    const sent = await inOrder(handle, id, async () => {
+      for (const c of chunks) {
+        if (!(await sendBytes(handle, id, new TextEncoder().encode(c)))) return false;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      return true;
+    });
+    remoteReply(rid, sent, sent ? null : "It did not reach that claude");
   }
 
   /** Remote Control: start a claude or terminal in a project, or close an
@@ -1350,7 +1380,7 @@
    *  project and never moving the Mac's focus — the new row just appears, the
    *  way an instance's `hub_spawn` does. The phone confirms a close itself. */
   type RemoteActionEvent = {
-    action: "new" | "close" | "compact";
+    action: "new" | "close" | "compact" | "restart";
     handle: ProjectHandle;
     id: number | null;
     /** `codex` from a phone that offers ⌘⌥T; an older phone sends only these two. */
@@ -1365,6 +1395,17 @@
       if (id == null) return remoteReply(rid, false, "No claude to compact");
       const why = saveStatusOf(handle, id) ? "That claude was handed off and stopped" : toggleCompact(handle, id);
       return remoteReply(rid, why == null, why);
+    }
+    // The Restart button of a row that does not react to typing.
+    if (action === "restart") {
+      if (id == null || !rowOf(handle, id)) return remoteReply(rid, false, "That claude isn't open");
+      try {
+        await restartSession(handle, id);
+        remoteReply(rid, true, null);
+      } catch (e) {
+        remoteReply(rid, false, String(e));
+      }
+      return;
     }
     if (action === "close") {
       if (id == null || !p.sessions.some((s) => s.id === id)) return remoteReply(rid, false, "Already closed");
@@ -1389,10 +1430,14 @@
   /** Remote Control's key bar. Arrows follow the claude's cursor-key mode, as
    *  xterm itself would send them. */
   type RemoteKeyEvent = { handle: ProjectHandle; id: number; key: string };
-  function remoteKey({ handle, id, key }: RemoteKeyEvent) {
+  function remoteKey(k: RemoteKeyEvent) {
+    void inOrder(k.handle, k.id, () => pressKey(k));
+  }
+  async function pressKey({ handle, id, key }: RemoteKeyEvent) {
     const s = get(projects).get(handle)?.sessions.find((x) => x.id === id);
     if (!s || s.exited) return;
-    const app = terminals.appCursorKeys(handle, id);
+    const arrow = ["up", "down", "left", "right"].includes(key);
+    const app = arrow && (await terminals.appCursorKeys(handle, id));
     const bytes: Record<string, string> = {
       esc: "\x1b",
       "ctrl-c": "\x03",
@@ -1408,7 +1453,7 @@
       "ctrl-z": "\x1a",
     };
     const b = bytes[key];
-    if (b) sendBytes(handle, id, new TextEncoder().encode(b));
+    if (b) await sendBytes(handle, id, new TextEncoder().encode(b));
   }
 
   /** ⌘⇧E: show the side panel's Explain tab — a chat about the focused
@@ -1536,20 +1581,23 @@
    * turns a plain `line\r` into a newline in the box, not a submit (measured,
    * codex 0.149.1).
    */
-  function codexWake({ handle, id, line }: CodexWakeEvent) {
-    const p = get(projects).get(handle);
-    const s = p?.sessions.find((x) => x.id === id);
-    let why: string | null = null;
-    if (!p || !s || s.kind !== "codex" || s.exited || s.failed) why = "not a running codex";
-    else if (saveStatusOf(handle, id)) why = "it is being handed off";
-    else if (p.statuses.get(id) !== "waiting") why = "it is not idle";
-    else {
-      const box = terminals.promptBox(handle, id);
-      if (box === "draft") why = "a draft is in its box";
-      else if (box === "none") why = "no input box on screen";
-    }
-    const clean = line.replace(/[\x00-\x1f\x7f]/g, "");
-    if (!why) sendBytes(handle, id, new TextEncoder().encode(`\x1b[200~${clean}\x1b[201~\r`));
+  async function codexWake({ handle, id, line }: CodexWakeEvent) {
+    const state = (): string | null => {
+      const p = get(projects).get(handle);
+      const s = p?.sessions.find((x) => x.id === id);
+      if (!p || !s || s.kind !== "codex" || s.exited || s.failed) return "not a running codex";
+      if (saveStatusOf(handle, id)) return "it is being handed off";
+      if (p.statuses.get(id) !== "waiting") return "it is not idle";
+      return null;
+    };
+    const why = await inOrder(handle, id, async () => {
+      const box = state() ? "none" : await terminals.promptBox(handle, id);
+      const why = state() ?? (box === "draft" ? "a draft is in its box" : box === "none" ? "no input box on screen" : null);
+      if (why) return why;
+      const clean = line.replace(/[\x00-\x1f\x7f]/g, "");
+      const sent = await sendBytes(handle, id, new TextEncoder().encode(`\x1b[200~${clean}\x1b[201~\r`));
+      return sent ? null : "it did not reach it";
+    });
     wakeTyped(handle, id, why == null, why ?? "").catch(() => {});
   }
 
@@ -1803,6 +1851,9 @@
         if (h != null && cur != null) wrapUpInstance(h, cur);
         break;
       }
+      case "close_idle_terminals":
+        idleHost = get(activeHost);
+        break;
       case "messages":
         showMessages.update((v) => !v);
         break;
@@ -2036,6 +2087,14 @@
           console.error("pane snapshots failed:", err);
         }
       }),
+      // Text typed into an agent drew no reaction, though it redraws when asked:
+      // is its own prompt on screen (`typing.rs`)?
+      listen<SessionExitedEvent>("typing-check", async (e) => {
+        const { handle, id } = e.payload;
+        const box = await terminals.promptBox(handle, id);
+        void typingChecked(handle, id, box !== "none" && !dialogOpen(handle, id));
+      }),
+      listen<SessionExitedEvent>("pane-refresh", (e) => terminals.refresh(e.payload.handle, e.payload.id)),
       listen<RemoteTypeEvent>("remote-type", (e) => remoteType(e.payload)),
       listen<RemoteKeyEvent>("remote-key", (e) => remoteKey(e.payload)),
       listen<RemoteKeysEvent>("remote-keys", (e) => remoteKeys(e.payload)),
@@ -2141,7 +2200,7 @@
     void invoke<boolean>("debug_dump_enabled").then((on) => {
       if (!on) return;
       dumpTimer = setInterval(async () => {
-        for (const d of terminals.dumpAll()) void invoke("debug_dump", { name: d.key, text: d.text });
+        for (const d of await terminals.dumpAll()) void invoke("debug_dump", { name: d.key, text: d.text });
         // What the window shows, for a test that can't look at it.
         const ui = {
           activeHost: get(activeHost),
@@ -2149,7 +2208,7 @@
           activeSession: get(activeId),
           hosts: [...get(hosts).values()].map((h) => ({ slot: h.slot, name: h.name, state: h.state, error: h.error, geo: h.geo, update: h.update, version: h.version, wire: h.wire })),
           projects: [...get(projects).values()].map((p) => ({ handle: p.handle, name: p.name, dir: p.dir, sessions: p.sessions.map((s) => s.id) })),
-          text: [...document.querySelectorAll(".empty, .banner, .toast, .notice, [role=dialog], [role=menu]")].map((e) => e.textContent?.trim()),
+          text: [...document.querySelectorAll(".empty, .banner, .driven, .toast, .notice, [role=dialog], [role=menu]")].map((e) => e.textContent?.trim()),
           rows: [...document.querySelectorAll<HTMLElement>(".sidebar .row, .sidebar .group")].map((e) => e.innerText.replace(/\s+/g, " ").trim()),
           pane: document.querySelector<HTMLElement>("main .card")?.innerText ?? null,
           panelTab: get(panelTab),
@@ -2203,7 +2262,7 @@
           driveLog.push(`rawInput h=${h} id=${id}`);
           if (h != null && id != null) {
             const r = await Promise.race([
-              sendBytes(h, id, new TextEncoder().encode(a.rawInput)).then(() => "ok", (e) => `err ${e}`),
+              sendBytes(h, id, new TextEncoder().encode(a.rawInput)).then((ok) => (ok ? "ok" : "err")),
               new Promise((res) => setTimeout(() => res("timeout 3s"), 3000)),
             ]);
             driveLog.push(`sendBytes → ${r}`);
@@ -2253,6 +2312,7 @@
       // rendered for. Building at xterm's 80x24 default and resizing afterwards
       // corrupts the pane permanently; see `terminals.ts::create`.
       terminals.setGeometry(ws.cols, ws.rows);
+      await terminals.start();
       if (ws.geometry_owner) {
         geometryDriver.set(ws.geometry_owner);
         terminals.setLock({ cols: ws.cols, rows: ws.rows });
@@ -2337,6 +2397,10 @@
     <main class="pane">
       <TerminalPane
         onsaveretry={retrySave}
+        onrestart={(id) => {
+          const h = get(activeProjectHandle);
+          if (h != null) void restartNow(h, id);
+        }}
         onsaveclose={(id) => {
           const h = get(activeProjectHandle);
           if (h != null) closeInstance(h, id);
@@ -2490,6 +2554,15 @@
       project={systemReplaceProject}
       onclose={() => {
         systemReplaceHost = null;
+        terminals.refocus();
+      }}
+    />
+  {/if}
+  {#if idleHost != null}
+    <IdleTerminalsDialog
+      host={idleHost}
+      onclose={() => {
+        idleHost = null;
         terminals.refocus();
       }}
     />

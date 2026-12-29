@@ -5,6 +5,21 @@ history: it records the evidence behind claims made elsewhere in the docs, so a 
 "verified live" from "compiles clean". Nothing here is a rule; the rules live in
 [CLAUDE.md](../CLAUDE.md) and the subsystem docs.
 
+- **Light panes + visible typing, 2026-12-29** ([rendering.md](rendering.md)):
+  - Old and new `terminals.ts` in Playwright WebKit (visible, really drawing), mocked backend, 300 rows
+    each printing 2 lines a second: CPU 40% → 4%, memory 1522 → 443 MB; while driven 54% → 0%.
+  - The real app, window hidden, 200 busy shells: web process 10% → 0% CPU, 174 → 70 MB; app 17% → 6%.
+  - Pane behaviour in WebKit and Chromium: warm panes opened (scrollback, bottom, keyboard), typing
+    once, selection, both kinds of link, no row drawn off screen, 14 rows → 8 panes, rebuild, driven and
+    back, 40 quick switches. That run found the selection redraw.
+  - Drop/rebuild compared cell by cell: synthetic streams plus recorded real codex, claude (Hebrew, a
+    table, the slash menu) and zsh (`top`, `less`, `vim`, coloured git output).
+  - `test-remote-hosts.sh`, `test-ptyd.sh` (both `CLAUDE=1`), `test-typing.sh`, `test-remote-update.sh`
+    (`CLAUDE=1`): all pass. `bench-remote-restart.sh` N=20: 0.2 MB sent, echo 1.0 s, a pane opened in 1.9 s.
+  - A frozen claude is reported 8–10 s after typing. Phone page in WebKit through a real relay: banner
+    after 7.8 s, Restart gives a new process and the banner goes.
+  - **Not proven**: what made typing dead in real use. **Not measured**: Linux, where the CPU was lost
+    to software drawing; a real phone.
 - **Black panes and slow load with 300 rows, 2026-12-28** (production bundles in Playwright WebKit on
   macOS with a mocked backend; [frontend.md](frontend.md), [rendering.md](rendering.md)):
   - v0.74.0, ⌘T with `sessions-changed` ahead of the reply: `each_key_duplicate`, then stale bottom

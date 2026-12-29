@@ -17,7 +17,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mulpexptyd-XXXXXX")"
 WORK="$(cd "$WORK" && pwd -P)"
-BIN="$ROOT/target/headless/debug/mulpex"
+BIN="${BIN:-$ROOT/target/headless/debug/mulpex}"
 H="$WORK/home"
 
 if [ -z "${NOBUILD:-}" ]; then
@@ -68,7 +68,7 @@ same_dumps() { # $1 before-dir, $2 label
   for f in "$WORK/$1"/1-*.txt; do
     n="$(basename "$f")"
     if diff <(tail -n +2 "$f") <(tail -n +2 "$H/dump/$n") >/dev/null 2>&1; then ok "$2: pane $n IDENTICAL"
-    else bad "$2: pane $n DIFFERS"; diff <(tail -n +2 "$f") <(tail -n +2 "$H/dump/$n") | head -8; fi
+    else bad "$2: pane $n DIFFERS"; diff <(tail -n +2 "$f") <(tail -n +2 "$H/dump/$n") | head -8 || true; fi
   done
 }
 pid_in() { grep -aoE "$1=[0-9]+" "$H/dump/$2.txt" | head -1 | cut -d= -f2; }
@@ -86,6 +86,8 @@ if [ -n "${CLAUDE:-}" ]; then
   drive '{"menu":"new_session"}'; sleep 10
   # A fresh folder: answer Claude Code's trust question ("Yes, I trust").
   drive '{"termInput":"\u001b[B"}'; drive '{"termInput":"\r"}'; sleep 6
+  # Its start-up notices leave by themselves; a difference must be ours.
+  sleep 20
 fi
 sleep 5
 snap_dumps before
@@ -125,6 +127,7 @@ if [ -n "$CLAUDE_PID" ]; then
 fi
 
 echo "› 2. crash (kill -9)"
+[ -n "$CLAUDE_PID" ] && sleep 10 # its status line follows its answer
 snap_dumps before2
 kill -9 "$APP"; sleep 1
 kill -0 "$P1" 2>/dev/null && ok "term#1 survived the crash" || bad "term#1 died with the app"

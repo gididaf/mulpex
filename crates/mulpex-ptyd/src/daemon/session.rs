@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -86,13 +86,19 @@ pub struct SpawnReq {
     pub meta: Value,
 }
 
+/// How many keystroke frames wait for a program that is not reading.
+const INPUT_QUEUE: usize = 1024;
+
 pub struct DSession {
     pub sid: u32,
     pub key: String,
     pub meta: Mutex<Value>,
     pub pid: Option<libc::pid_t>,
     master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    /// Keystrokes on their way in, one `write` each. A thread of the session's own
+    /// does the writing: a program that stops reading its terminal blocks that
+    /// write, and it must not hold up the socket every other session types through.
+    input: mpsc::SyncSender<Vec<u8>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     pub ring: Mutex<Ring>,
     pub alive: Arc<AtomicBool>,
@@ -144,14 +150,24 @@ impl DSession {
         let child = pair.slave.spawn_command(cmd)?;
         let pid = child.process_id().map(|p| p as libc::pid_t);
         let mut reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
+        let mut writer = pair.master.take_writer()?;
+        let (input, typed) = mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE);
+        // Ends when the session is dropped, or when the child is gone and the
+        // write fails.
+        thread::spawn(move || {
+            for bytes in typed {
+                if writer.write_all(&bytes).and_then(|()| writer.flush()).is_err() {
+                    break;
+                }
+            }
+        });
         let s = Arc::new(Self {
             sid,
             key: req.key,
             meta: Mutex::new(req.meta),
             pid,
             master: Mutex::new(pair.master),
-            writer: Mutex::new(writer),
+            input,
             child: Mutex::new(child),
             ring: Mutex::new(Ring::new(req.ring_cap, (cols, rows))),
             alive: Arc::new(AtomicBool::new(true)),
@@ -225,11 +241,9 @@ impl DSession {
         Ok(s)
     }
 
-    pub fn write(&self, bytes: &[u8]) {
-        if let Ok(mut w) = self.writer.lock() {
-            let _ = w.write_all(bytes);
-            let _ = w.flush();
-        }
+    /// Queue keystrokes. False when the queue is full: they are dropped.
+    pub fn write(&self, bytes: &[u8]) -> bool {
+        !matches!(self.input.try_send(bytes.to_vec()), Err(mpsc::TrySendError::Full(_)))
     }
 
     pub fn size(&self) -> (u16, u16) {

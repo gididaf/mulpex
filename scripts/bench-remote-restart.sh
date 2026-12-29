@@ -13,7 +13,7 @@ N="${N:-24}"; MB="${MB:-1.5}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mulpex-bench-XXXXXX")"
 PORT="${PORT:-18797}"
 RELAY_URL="http://127.0.0.1:$PORT"
-BIN="$ROOT/target/headless/debug/mulpex"
+BIN="${BIN:-$ROOT/target/headless/debug/mulpex}"
 if [ -z "${NOBUILD:-}" ]; then
   echo "› building"
   npm run build >/dev/null

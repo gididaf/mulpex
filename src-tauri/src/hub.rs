@@ -18,6 +18,7 @@ use crate::snapshot::{
     CodexWake, HubSnapshot, HubUpdate, ProjectHandle, SessionExited, SessionInfo, SessionsChanged,
 };
 use crate::state::AppState;
+use crate::typing::Step;
 
 /// Same cadence as the old `STATUS_POLL`. Most changes coincide with PTY output,
 /// but the idle notification produces none, so we poll as a backstop.
@@ -96,6 +97,11 @@ pub fn start(app: AppHandle) {
             let mut questions_changed: Vec<ProjectHandle> = Vec::new();
             // Codex rows with no thread yet, whose wake line the window types.
             let mut wakes: Vec<CodexWake> = Vec::new();
+            // Agents that did not react to typing (`typing.rs`), and dormant
+            // panes whose kept screen the ring is about to roll past.
+            let mut checks: Vec<(ProjectHandle, usize)> = Vec::new();
+            let mut stuck: Vec<(String, Option<libc::pid_t>)> = Vec::new();
+            let mut refresh: Vec<(ProjectHandle, usize)> = Vec::new();
             // What every project publishes about itself to the others. This loop
             // is the only context that holds every `Core` at once, so it is the
             // only thing that can describe the workspace honestly.
@@ -168,6 +174,19 @@ pub fn start(app: AppHandle) {
                 // Which claudes cannot hear peer mail. Before the snapshot,
                 // which carries each row's `deaf`.
                 core.refresh_deaf();
+                for s in &core.sessions {
+                    match s.tick_typing() {
+                        Some(Step::Check) => checks.push((core.handle, s.id)),
+                        Some(Step::Verdict(why)) => stuck.push((
+                            format!("{why:?}: {} #{} in {}, {}", s.kind.word(), s.id, core.project_name, s.typing_facts()),
+                            s.child_pid(),
+                        )),
+                        Some(Step::Nudge) | None => {}
+                    }
+                    if s.wants_refresh() {
+                        refresh.push((core.handle, s.id));
+                    }
+                }
                 let snap = core.hub_snapshot();
                 // An instance that ended a turn still unnamed gets a provisional
                 // label from its own task, so the row stops showing the user's
@@ -217,6 +236,16 @@ pub fn start(app: AppHandle) {
                 Registry::write_if_changed(&state_root, &reg);
             }
 
+            for (handle, id) in checks {
+                let _ = app.emit("typing-check", SessionExited { handle, id });
+            }
+            for (handle, id) in refresh {
+                let _ = app.emit("pane-refresh", SessionExited { handle, id });
+            }
+            // `ps` can take a moment on a machine that is swapping.
+            if !stuck.is_empty() {
+                std::thread::spawn(move || stuck.iter().for_each(|(head, pid)| crate::typing::report(head, *pid)));
+            }
             for w in wakes {
                 let _ = app.emit("codex-wake", w);
             }

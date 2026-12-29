@@ -81,6 +81,17 @@ const SNAPSHOT_WAIT: Duration = Duration::from_secs(3);
 /// mirrors").
 const RING_REPLAY_MAX: u64 = 64 * 1024;
 
+/// A kept screen opens a mirror by itself — without this window, whose webview
+/// can take seconds to answer — while it and the ring after it are this small.
+const KEPT_MAX: u64 = 512 * 1024;
+
+/// `kept` as the answer this window's xterm would have given, if it will do.
+fn kept_reply(tap: &DesktopTap, kept: Option<crate::pty::Snapshot>) -> Option<SnapReply> {
+    let s = kept?;
+    let fits = s.offset >= tap.start && s.offset <= tap.total && s.data.len() as u64 + tap.total - s.offset <= KEPT_MAX;
+    fits.then_some(SnapReply { data: Some(s.data), offset: s.offset, cols: s.cols, rows: s.rows })
+}
+
 /// Whether a new mirror of `tap` waits for this window's screen snapshot.
 fn wants_snapshot(tap: &DesktopTap) -> bool {
     tap.start > 0 || tap.total - tap.start > RING_REPLAY_MAX
@@ -118,8 +129,11 @@ pub(super) struct Desk {
 
 enum Sub {
     /// Waiting for this window's xterm to serialize the screen (`rid`).
-    Pending { rid: String, tap: DesktopTap, since: Instant },
-    Live { rx: Receiver<TapMsg>, skip: u64, backlog: VecDeque<TapMsg>, bytes: usize },
+    /// `kept`: the screen is already here.
+    Pending { rid: String, tap: DesktopTap, kept: Option<SnapReply>, since: Instant },
+    /// `at`: the stream offset of what was sent so far. Every frame says it, so
+    /// the mirror can be compared with what a keystroke's answer says.
+    Live { rx: Receiver<TapMsg>, skip: u64, backlog: VecDeque<TapMsg>, bytes: usize, at: u64 },
 }
 
 struct Upload {
@@ -198,16 +212,18 @@ fn app() -> Option<tauri::AppHandle> {
     inner().lock().unwrap().app.clone()
 }
 
-fn tap_session(h: ProjectHandle, id: usize) -> Option<DesktopTap> {
+/// The tap, and the screen kept for a pane this window has no xterm for.
+fn tap_session(h: ProjectHandle, id: usize) -> Option<(DesktopTap, Option<crate::pty::Snapshot>)> {
     #[cfg(test)]
     if let Some(t) = super::tests::fake_desktop_tap(h, id) {
-        return Some(t);
+        return Some((t, None));
     }
     let app = app()?;
     let state = app.state::<crate::state::AppState>();
     let ws = state.ws.lock().unwrap();
     let s = ws.project(h)?.sessions.iter().find(|s| s.id == id)?;
-    Some(s.desktop_tap())
+    let kept = s.snapshot();
+    Some((s.desktop_tap(), kept))
 }
 
 fn geometry_and_owner() -> ((u16, u16), Option<(String, String)>) {
@@ -270,17 +286,16 @@ fn release_geometry(device: &str) {
     crate::commands::emit_geometry(&app, geo, None);
 }
 
-fn write_input(h: ProjectHandle, id: usize, bytes: &[u8]) {
+/// Type into session `id`: where its output stood, or why nobody received it.
+fn write_input(h: ProjectHandle, id: usize, bytes: &[u8]) -> Result<u64, String> {
     #[cfg(test)]
-    if super::tests::fake_input(h, id, bytes) {
-        return;
+    if let Some(r) = super::tests::fake_input(h, id, bytes) {
+        return r;
     }
-    let Some(app) = app() else { return };
+    let app = app().ok_or("Mulpex isn't ready")?;
     let state = app.state::<crate::state::AppState>();
     let mut ws = state.ws.lock().unwrap();
-    if let Some(s) = ws.project_mut(h).and_then(|c| c.session_mut(id)) {
-        s.send(bytes);
-    }
+    ws.project_mut(h).and_then(|c| c.session_mut(id)).ok_or("this row is gone")?.send(bytes)
 }
 
 /// Nudge session `id` into a full repaint: one row smaller, then back. Both
@@ -324,13 +339,14 @@ fn deflate(data: &[u8]) -> Vec<u8> {
 }
 
 /// One terminal frame: bytes (`o`) or a resize (`r`) of session `id` in `h`.
-/// Bytes over 2 KB go deflated (`z`), which roughly halves a screenful.
-fn frame(h: ProjectHandle, id: usize, msg: &TapMsg) -> String {
+/// Bytes over 2 KB go deflated (`z`), which roughly halves a screenful. `at` is
+/// the stream offset after them.
+fn frame(h: ProjectHandle, id: usize, msg: &TapMsg, at: u64) -> String {
     match msg {
         TapMsg::Bytes(b) if b.len() > 2048 => {
-            json!({"t": "o", "h": h, "id": id, "z": b64(&deflate(b))}).to_string()
+            json!({"t": "o", "h": h, "id": id, "z": b64(&deflate(b)), "at": at}).to_string()
         }
-        TapMsg::Bytes(b) => json!({"t": "o", "h": h, "id": id, "d": b64(b)}).to_string(),
+        TapMsg::Bytes(b) => json!({"t": "o", "h": h, "id": id, "d": b64(b), "at": at}).to_string(),
         TapMsg::Resize(c, r) => json!({"t": "r", "h": h, "id": id, "cols": c, "rows": r}).to_string(),
     }
 }
@@ -366,33 +382,34 @@ fn ring_from(tap: &DesktopTap, from: u64) -> Vec<TapMsg> {
 ///   everything since spawn — exact without any xterm;
 /// - otherwise the ring alone, marked `partial` (it may show debris).
 ///
-/// Returns (the snapshot frame, the frames after it, bytes to skip live).
+/// Returns (the snapshot frame, the frames after it, bytes to skip live, the
+/// offset the snapshot stands at).
 fn compose(
     h: ProjectHandle,
     id: usize,
     tap: &DesktopTap,
     snap: Option<SnapReply>,
     geo: (u16, u16),
-) -> (String, Vec<TapMsg>, u64) {
-    let snap_frame = |cols: u16, rows: u16, data: &[u8], partial: bool| {
+) -> (String, Vec<TapMsg>, u64, u64) {
+    let snap_frame = |cols: u16, rows: u16, data: &[u8], partial: bool, at: u64| {
         json!({"t": "snap", "h": h, "id": id, "cols": cols, "rows": rows,
-               "z": b64(&deflate(data)), "partial": partial})
+               "z": b64(&deflate(data)), "partial": partial, "at": at})
         .to_string()
     };
     if let Some(SnapReply { data: Some(data), offset: q, cols, rows }) = snap {
         if q >= tap.start {
-            let first = snap_frame(cols, rows, data.as_bytes(), false);
+            let first = snap_frame(cols, rows, data.as_bytes(), false, q);
             return if q <= tap.total {
-                (first, ring_from(tap, q), 0)
+                (first, ring_from(tap, q), 0, q)
             } else {
-                (first, Vec::new(), q - tap.total)
+                (first, Vec::new(), q - tap.total, q)
             };
         }
     }
     if tap.start == 0 {
-        return (snap_frame(tap.init.0, tap.init.1, b"", false), ring_from(tap, 0), 0);
+        return (snap_frame(tap.init.0, tap.init.1, b"", false, 0), ring_from(tap, 0), 0, 0);
     }
-    (snap_frame(geo.0, geo.1, b"", true), ring_from(tap, tap.start), 0)
+    (snap_frame(geo.0, geo.1, b"", true, tap.start), ring_from(tap, tap.start), 0, tap.start)
 }
 
 /// Strip an uploaded path to safe relative components: no root, no `..`, no
@@ -513,7 +530,13 @@ impl Server {
             "in" => {
                 let data = req.get("d").and_then(Value::as_str).and_then(super::crypto::unb64);
                 if let (Some(h), Some(id), Some(data)) = (h, id, data) {
-                    write_input(h, id, &data);
+                    // Every batch is answered, so typing never fails silently:
+                    // `at` is where the output stood, for the other side to see
+                    // whether its mirror is behind.
+                    let r = write_input(h, id, &data);
+                    let msg = json!({"t": "ia", "h": h, "id": id, "n": req.get("n"), "ok": r.is_ok(),
+                                     "at": r.as_ref().ok(), "err": r.as_ref().err()});
+                    return self.send_sealed(ws, cid, &msg.to_string()).map(|_| true);
                 }
             }
             "sub" => {
@@ -654,21 +677,22 @@ impl Server {
 /// all, else ask this window's xterm for its screen. `Some(frame)` to send now
 /// — `gone` when there is no such session.
 fn subscribe(desk: &mut Desk, h: ProjectHandle, id: usize) -> Option<String> {
-    let Some(tap) = tap_session(h, id) else {
+    let Some((tap, kept)) = tap_session(h, id) else {
         if std::env::var_os("MULPEX_DEBUG_REMOTE").is_some() {
             eprintln!("mulpex: sub h={h} id={id}: no such session, answering gone");
         }
         return Some(json!({"t": "gone", "h": h, "id": id}).to_string());
     };
     let rid = b64(&super::crypto::random32()[..12]);
-    if wants_snapshot(&tap) {
+    let kept = kept_reply(&tap, kept);
+    if kept.is_none() && wants_snapshot(&tap) {
         if let Some(app) = app() {
             let _ = app.emit("host-serialize", json!({"rid": rid, "handle": h, "id": id}));
         }
     }
     // A small ring that holds everything since spawn needs no snapshot: the
     // next pass replays it (`compose`).
-    desk.subs.insert((h, id), Sub::Pending { rid, tap, since: Instant::now() });
+    desk.subs.insert((h, id), Sub::Pending { rid, tap, kept, since: Instant::now() });
     None
 }
 
@@ -676,9 +700,9 @@ fn pump_subs(desk: &mut Desk, geo: (u16, u16), out: &mut Vec<String>) {
     let keys: Vec<(ProjectHandle, usize)> = desk.subs.keys().copied().collect();
     for (h, id) in keys {
         // A snapshot that came back, or the wait for one that ran out.
-        let promote = match desk.subs.get(&(h, id)) {
-            Some(Sub::Pending { rid, tap, since }) => {
-                let reply = take_snap(rid);
+        let promote = match desk.subs.get_mut(&(h, id)) {
+            Some(Sub::Pending { rid, tap, kept, since }) => {
+                let reply = kept.take().or_else(|| take_snap(rid));
                 if reply.is_none() && wants_snapshot(tap) && since.elapsed() < SNAPSHOT_WAIT {
                     continue;
                 }
@@ -695,7 +719,7 @@ fn pump_subs(desk: &mut Desk, geo: (u16, u16), out: &mut Vec<String>) {
                 let r = reply.as_ref().map(|r| (r.data.as_ref().map(|d| d.len()), r.offset, r.cols, r.rows));
                 eprintln!("mulpex: mirror h={h} id={id} ring={}..{} screen={r:?}", tap.start, tap.total);
             }
-            let (first, rest, skip) = compose(h, id, &tap, reply, geo);
+            let (first, rest, skip, at) = compose(h, id, &tap, reply, geo);
             // Only the tail of the output, and no screen to put under it: make
             // the program repaint, so the mirror shows its whole screen again
             // (claude redraws everything on SIGWINCH). Happens when this
@@ -705,9 +729,9 @@ fn pump_subs(desk: &mut Desk, geo: (u16, u16), out: &mut Vec<String>) {
             }
             out.push(first);
             let bytes = rest.iter().map(msg_len).sum();
-            desk.subs.insert((h, id), Sub::Live { rx: tap.rx, skip, backlog: rest.into(), bytes });
+            desk.subs.insert((h, id), Sub::Live { rx: tap.rx, skip, backlog: rest.into(), bytes, at });
         }
-        let Some(Sub::Live { rx, skip, backlog, bytes }) = desk.subs.get_mut(&(h, id)) else { continue };
+        let Some(Sub::Live { rx, skip, backlog, bytes, at }) = desk.subs.get_mut(&(h, id)) else { continue };
         let mut gone = false;
         loop {
             match rx.try_recv() {
@@ -756,10 +780,14 @@ fn pump_subs(desk: &mut Desk, geo: (u16, u16), out: &mut Vec<String>) {
             match m {
                 TapMsg::Bytes(b) if b.len() > CHUNK => {
                     for c in b.chunks(CHUNK) {
-                        out.push(frame(h, id, &TapMsg::Bytes(c.to_vec())));
+                        *at += c.len() as u64;
+                        out.push(frame(h, id, &TapMsg::Bytes(c.to_vec()), *at));
                     }
                 }
-                m => out.push(frame(h, id, &m)),
+                m => {
+                    *at += msg_len(&m) as u64;
+                    out.push(frame(h, id, &m, *at));
+                }
             }
         }
         if gone && backlog.is_empty() {
@@ -861,7 +889,8 @@ mod tests {
     #[test]
     fn a_snapshot_inside_the_ring_is_followed_by_the_bytes_after_it() {
         let t = tap(10, b"abcdefgh", vec![(14, 90, 20)]);
-        let (first, rest, skip) = compose(1, 2, &t, snap("SCREEN", 12), (80, 24));
+        let (first, rest, skip, at) = compose(1, 2, &t, snap("SCREEN", 12), (80, 24));
+        assert_eq!(at, 12);
         let f: Value = serde_json::from_str(&first).unwrap();
         assert_eq!((f["cols"].as_u64(), f["partial"].as_bool()), (Some(120), Some(false)));
         assert_eq!(inflate(f["z"].as_str().unwrap()), b"SCREEN");
@@ -875,7 +904,8 @@ mod tests {
     #[test]
     fn a_snapshot_ahead_of_the_tap_skips_what_it_already_shows() {
         let t = tap(0, b"abc", vec![]);
-        let (_, rest, skip) = compose(1, 2, &t, snap("S", 7), (80, 24));
+        let (_, rest, skip, at) = compose(1, 2, &t, snap("S", 7), (80, 24));
+        assert_eq!(at, 7);
         assert!(rest.is_empty());
         assert_eq!(skip, 4);
     }
@@ -883,7 +913,7 @@ mod tests {
     #[test]
     fn a_whole_ring_replays_from_the_spawn_size() {
         let t = tap(0, b"hello", vec![(2, 90, 20)]);
-        let (first, rest, _) = compose(1, 2, &t, None, (80, 24));
+        let (first, rest, ..) = compose(1, 2, &t, None, (80, 24));
         let f: Value = serde_json::from_str(&first).unwrap();
         assert_eq!((f["cols"].as_u64(), f["rows"].as_u64()), (Some(100), Some(30)));
         assert_eq!(
@@ -895,11 +925,25 @@ mod tests {
     #[test]
     fn without_a_snapshot_a_rolled_ring_is_partial() {
         let t = tap(50, b"xyz", vec![]);
-        let (first, rest, _) = compose(1, 2, &t, snap("S", 10), (80, 24));
+        let (first, rest, ..) = compose(1, 2, &t, snap("S", 10), (80, 24));
         let f: Value = serde_json::from_str(&first).unwrap();
         assert_eq!(f["partial"], true, "the snapshot fell out of the ring");
         assert_eq!((f["cols"].as_u64(), f["rows"].as_u64()), (Some(80), Some(24)));
         assert_eq!(rest, vec![TapMsg::Bytes(b"xyz".to_vec())]);
+    }
+
+    /// A pane this window has no xterm for opens from its kept screen, as long
+    /// as the ring still continues it and there is little to send.
+    #[test]
+    fn a_kept_screen_answers_only_when_the_ring_continues_it() {
+        let kept = |offset, len| {
+            Some(crate::pty::Snapshot { data: "x".repeat(len), offset, cols: 80, rows: 24, notes: 0 })
+        };
+        let t = tap(100, &vec![b'y'; 700 * 1024], vec![]);
+        assert!(kept_reply(&t, kept(t.total - 10, 1000)).is_some());
+        assert!(kept_reply(&t, kept(100, 10)).is_none(), "too much ring after it");
+        assert!(kept_reply(&t, kept(99, 10)).is_none(), "the ring rolled past it");
+        assert!(kept_reply(&t, None).is_none());
     }
 
     #[test]
@@ -913,13 +957,13 @@ mod tests {
 
     #[test]
     fn frames_deflate_big_output() {
-        let small: Value = serde_json::from_str(&frame(3, 4, &TapMsg::Bytes(b"hi".to_vec()))).unwrap();
+        let small: Value = serde_json::from_str(&frame(3, 4, &TapMsg::Bytes(b"hi".to_vec()), 2)).unwrap();
         assert_eq!(small["d"], b64(b"hi"));
         let big = vec![b'a'; 10_000];
-        let f: Value = serde_json::from_str(&frame(3, 4, &TapMsg::Bytes(big.clone()))).unwrap();
+        let f: Value = serde_json::from_str(&frame(3, 4, &TapMsg::Bytes(big.clone()), 2)).unwrap();
         assert!(f["z"].as_str().unwrap().len() < 1000);
         assert_eq!(inflate(f["z"].as_str().unwrap()), big);
-        let r: Value = serde_json::from_str(&frame(3, 4, &TapMsg::Resize(9, 8))).unwrap();
+        let r: Value = serde_json::from_str(&frame(3, 4, &TapMsg::Resize(9, 8), 2)).unwrap();
         assert_eq!((r["t"].as_str(), r["cols"].as_u64()), (Some("r"), Some(9)));
     }
 }

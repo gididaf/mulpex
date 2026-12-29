@@ -37,4 +37,12 @@
     position: absolute;
     inset: 0;
   }
+  /* Out of the pane, at its full size: xterm watches whether it can be seen and
+     stops drawing when not. `visibility` alone doesn't tell it that, and
+     `display: none` would lose the scroll position. */
+  .term:global(.away) {
+    visibility: hidden;
+    left: -300vw;
+    right: 300vw;
+  }
 </style>

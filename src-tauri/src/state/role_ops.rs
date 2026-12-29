@@ -307,6 +307,7 @@ impl Core {
             closing_at: None,
             closing_by: None,
             role: self.role_mark(s.id),
+            stuck: None,
         }
     }
 

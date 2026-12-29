@@ -209,6 +209,12 @@ questions as `needs`).
 Role rows come first; one with nobody on it shows its waiting mail and **Start** (`role-start`, with
 the second-computer question). See and start only → [roles.md](roles.md).
 
+## A claude that does not react (2026-12-29)
+
+A row carries `stuck` (rendering.md, "Typing that gets no reaction"); its chat then shows "isn't
+reacting to typing" with **Restart** (`restart-instance`, the desktop's own ⌘⇧R path, not asked
+twice). Older phone pages ignore the field.
+
 ## Another Mulpex as the client
 
 A second Mulpex can pair the same way (the dialog's **Copy link**) and drive this one as a remote

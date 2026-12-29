@@ -24,9 +24,9 @@ send to, resize or count it as running. → [../docs/roles.md](../docs/roles.md)
 **`DocsTab.svelte` must stay mounted, its iframes never reordered**: a moved or remounted iframe
 reloads and loses an unsaved edit. → [../docs/docs-sheets.md](../docs/docs-sheets.md)
 
-**A local pane's channel carries control frames too** (`terminals.ts::localChannel`): a message
-starting with `{` is `snap`/`r` from `pty.rs::compose`, rebuilding a pane the PTY daemon kept
-through an app restart. `received` must stay the stream offset. → [../docs/ptyd.md](../docs/ptyd.md)
+**A local pane's channel carries control frames too** (`terminals.ts::stream`): a message
+starting with `{` is `snap`/`r`/… from `pty.rs::compose`, rebuilding a pane from its kept
+screen and the ring. `StreamCut` must stay at the stream offset. → [../docs/ptyd.md](../docs/ptyd.md)
 
 **Linux** has no native menu: `components/MenuBar.svelte` draws one in the window and
 `lib/linuxKeys.ts` maps Super chords to the menu ids, so a new menu item goes in both (`platform.ts`
@@ -46,8 +46,10 @@ them without asking.
 throws mid-render and freezes parts of the page for good; uncaught errors are in
 `<mulpex home>/diag/ui-errors.log`. → [../docs/frontend.md](../docs/frontend.md)
 
-Hidden terminals use `visibility: hidden`, **never** `display: none` — the latter zeroes their size
-and breaks `fit()`.
+**Most rows have no xterm** ("light panes", `terminals.ts`): only the last 8 shown. Reading a row's
+screen is async; type only through `typing.ts::sendBytes`, inside `inOrder` when you read the prompt
+first. Hidden ones are moved off the page (`.away`), **never** `display: none`.
+→ [../docs/rendering.md](../docs/rendering.md)
 
 Anything Mulpex *types* into a claude (⌘K's key tag, Remote Control's messages) first has
 `promptbox.ts` read its input box off the xterm buffer — a guess at someone else's TUI, measured on

@@ -66,18 +66,75 @@ xterm.js at the *right* size matches tmux exactly, and a plain replay of a captu
 nothing wrong. The bug is invisible unless the replay reproduces the *size history*, so the harness
 has to record the PTY's resize offsets alongside the bytes and apply them at the identical point.
 
-## Terminals kept alive while hidden
+## Light panes (2026-12-29)
 
-`TerminalPane` stacks the xterms of **every session across every open project** absolutely (keyed
-`(handle,id)`); exactly one — the active project's active session — is `visibility: visible`, all
-the rest `visibility: hidden` (**never** `display:none`, which would zero their size and break
-`fit()`). Hidden terminals (including whole background *projects*) keep receiving `term.write()`,
-so background Claudes keep rendering. Geometry is central — and load-bearing, not just tidy: a
-`ResizeObserver` on the pane fits the visible terminal, then applies the same `cols/rows` to every
-session + backend PTY (all PTYs share one size, as the TUI did) via a single workspace-wide
-`resize_terminals(cols, rows)`, so no project is left at spawn size. A terminal whose PTY is a
-different size is corrupted **permanently**, so the sizes are also matched before a terminal is
-ever attached — see **One geometry, or the pane is corrupted forever**.
+Until this date every row of every open project had an xterm, drawing away while hidden. A host with
+~400 rows spent about six cores and 5 GB on that.
+
+- **Every row has a container** (`TerminalPane`, stacked, keyed `(handle,id)`), but only the last
+  `LIVE_PANES` (8) shown have an xterm, local and remote rows together (`terminals.ts::show`/`drop`).
+- **Dropping a local pane** serializes it (`paneSnapshot.ts`) at an exact stream offset and hands that
+  to the backend, which has every byte since in the ring. Showing it paints the one, then the other
+  (`pty.rs::compose`). It opens at the bottom.
+- **A row never shown** has no xterm at all: its sink is `Dormant` and buffers nothing.
+- **The cut is safe** (`StreamCut`): an offset never falls inside an escape sequence or a UTF-8
+  character; it is where the unfinished one starts.
+- **`pane-refresh`**: when half a ring has gone by since a dormant pane's screen was kept, the backend
+  asks for it again. The frontend catches up an xterm that is never in the page (a *warm* one),
+  serializes it and lets it go. Too late → what the ring has, then a redraw.
+- **Reading a row without an xterm** (is its prompt empty?) uses the same warm xterm, so `promptBox`,
+  `screenText` and `appCursorKeys` are async. Check the row again after the await, and type inside
+  `typing.ts::inOrder`, or two callers glue their texts together.
+- **A program that asks its terminal something** (`ESC[6n`, DA, `OSC 11;?`; codex waits for these at
+  start) has nobody to answer while dormant: `asks_terminal` asks for a warm pane at once. The `q`
+  frame says from where in the stream an xterm may answer, so a replayed question is not answered
+  twice. A remote mirror never answers; its host does.
+- **While a remote desktop drives this Mulpex** no local pane has an xterm (`setLock`); the window
+  shows who has it and **Take back**.
+
+**Off screen means moved off, not only hidden** (`TerminalView.svelte` `.away`): xterm stops drawing
+when an IntersectionObserver says it can't be seen, which `visibility: hidden` alone does not tell it.
+Never `display: none`: it loses the size and the scroll position.
+
+**xterm redraws every row for the selection on every scrolled line**, with nothing selected and for a
+hidden pane too (`SelectionService` → `handleSelectionChanged` → `renderRows`, 5.5.0). So a hidden
+pane was drawn anyway, and the shown one twice. `quietSelection` skips it when nothing is, or was,
+selected. Check it again after an xterm upgrade.
+
+**Our own serializer**, not `@xterm/addon-serialize`: that one loses bold after dim, links, the hidden
+cursor, the scroll region, the saved cursor and the mouse encoding. `paneSnapshot.test.mjs` compares
+drop/rebuild cycles with an always-live xterm cell by cell; `PANE_STREAM=file PANE_SIZE=120x40 npm test`
+does it for a recorded stream.
+
+**Geometry** stays central: a `ResizeObserver` on the pane fits the visible terminal, then applies the
+same `cols/rows` to every live local xterm and every PTY (`resize_terminals`, workspace-wide). A pane
+still catching up is sized by its own stream first (`caughtUp`).
+
+**Links a program prints** (OSC 8) open through `linkHandler` → `openUrl`, http/https only. xterm's own
+handler calls `window.confirm`, which a Tauri page does not have.
+
+## Typing that gets no reaction (2026-12-29)
+
+A pane could show its transcript and ignore the keyboard, with no sign of why. Now every batch of keys
+has an outcome (`typing.ts::sendBytes`, the only way to send any):
+
+| What is seen | What happens |
+| --- | --- |
+| Nobody received it (row gone, daemon dead) | The pane says so. |
+| A remote host does not answer for 5 s | "may not have arrived", and the link is dialled again. Keys are never sent twice. |
+| The host answered, but its output stays ahead of the mirror for 3 s | Frozen picture: subscribe again; still behind → reconnect (`typingWatch.ts`). |
+| It arrived, and the agent prints nothing | `SessionInfo.stuck`, a banner with **Restart**, here, on a driving Mac and on the phone. |
+
+The last one is judged where the PTY is (`src-tauri/src/typing.rs`): no output 4 s after **text** (not
+Enter or arrows, which an idle prompt may rightly ignore) → make the program redraw. No output even then:
+`frozen`. It redraws, and its prompt is on screen: `ignoring`. The daemon's queue for the row is full:
+`not-reading`. Agents only, since a shell may hide typing on purpose. Any output takes it back. Nothing
+restarts by itself.
+
+Each verdict leaves a report in `<home>/diag/input/` (newest 20): offsets, last output, process state,
+never what was typed. **The original cause is not proven**; the next report should name it.
+
+`scripts/test-typing.sh` freezes a real claude, the host app, and kills the daemon.
 
 ## RTL (Hebrew/Arabic) — three separate fixes, all load-bearing
 

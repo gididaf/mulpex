@@ -11,15 +11,20 @@
   import { geometryTakeBack, cancelSelfClose } from "../ipc";
   import Countdown from "./Countdown.svelte";
   import RoleCard from "./RoleCard.svelte";
+  import { typingTrouble } from "../typing";
+  import { addr } from "../agents";
 
   let {
     onsaveclose,
     onsaveretry,
+    onrestart,
   }: {
     /** Close a row ⌘S holds, once its save is done. */
     onsaveclose: (id: number) => void;
     /** Re-run its failed save. */
     onsaveretry: (id: number) => void;
+    /** Restart a row that does not react to typing (no confirmation). */
+    onrestart: (id: number) => void;
   } = $props();
 
   let paneEl: HTMLDivElement;
@@ -27,9 +32,9 @@
   const activeSave = $derived($activeId != null ? $saves.get($activeId) : undefined);
 
   // Every session across ALL open projects, so background projects' terminals
-  // stay mounted (alive-while-hidden). Only the active project's active session
-  // is visible; the rest are visibility:hidden but keep rendering. A role with
-  // nobody on it has no process, so it must never get an xterm.
+  // have a place to be shown in. Only the last few shown hold an xterm
+  // (`terminals.ts`, light panes). A role with nobody on it has no process, so
+  // it must never get one.
   const all = $derived(
     [...$projects.values()].flatMap((p) =>
       p.sessions.filter((s) => !isEmptyRole(s)).map((s) => ({
@@ -51,6 +56,22 @@
   // Remote Hosts: who sizes the panes in front, and whether their host is up.
   const hostSt = $derived($activeHost ? $hosts.get($activeHost) : undefined);
   const notMine = $derived(!!hostSt && hostSt.state === "connected" && !!hostSt.geo && !hostSt.geo.mine);
+
+  // A remote desktop drives this Mulpex: nothing is drawn here meanwhile
+  // (`terminals.ts::setLock`), and this window says who has it.
+  const driven = $derived(!$activeHost && !!$activeProject ? $geometryDriver : null);
+
+  // The row in front does not react to typing (`typing.rs`), or what was typed
+  // did not get there (`typing.ts`).
+  const STUCK = {
+    frozen: "isn't reacting: it prints nothing at all",
+    ignoring: "isn't reacting: it ignores what you type",
+    "not-reading": "isn't reacting: it stopped reading what you type",
+  } as const;
+  const stuck = $derived(activeRow?.stuck && !activeRow.exited ? STUCK[activeRow.stuck] : null);
+  const trouble = $derived(
+    $activeProject && $activeId != null ? $typingTrouble.get(`${$activeProject.handle}:${$activeId}`) : undefined,
+  );
 
   onMount(() => {
     // Refit whenever the pane's size changes: initial layout, window resize,
@@ -106,10 +127,23 @@
         ◆ {hostName($activeHost)}'s panes are sized by {hostSt?.geo?.owner ?? "its own window"}
         <button onclick={() => claimHost($activeHost)}>Take over</button>
       </div>
-    {:else if !$activeHost && $geometryDriver}
-      <div class="banner">
-        {$geometryDriver} is driving this Mulpex — panes are shown at its size
+    {/if}
+    {#if driven}
+      <div class="driven" role="status">
+        <div><b>{driven}</b> is using this Mulpex</div>
+        <div class="dim">Nothing is shown here meanwhile. Everything keeps running.</div>
         <button onclick={() => geometryTakeBack()}>Take back</button>
+      </div>
+    {/if}
+    {#if (stuck || trouble) && !driven && closingAt == null && $activeId != null && (!$activeHost || $activeHostOnline)}
+      {@const id = $activeId}
+      <div class="banner warn" role="alert">
+        {#if stuck}
+          {addr(activeRow?.kind, id)} {stuck}
+          <button onclick={() => onrestart(id)}>Restart</button>
+        {:else}
+          <span class="why">{trouble}</span>
+        {/if}
       </div>
     {/if}
     {#if closingAt != null && $activeProject && $activeId != null}
@@ -187,6 +221,34 @@
     border-color: var(--border-focus);
     color: var(--text);
   }
+  .banner.warn {
+    top: 0.6rem;
+    bottom: auto;
+    border-color: var(--warn, #e0a34a);
+    color: var(--text);
+  }
+  .banner .why {
+    white-space: normal;
+    padding-right: 0.3rem;
+  }
+  .driven {
+    position: absolute;
+    inset: 0;
+    z-index: 8;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.6rem;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 0.95rem;
+  }
+  .driven .dim {
+    color: var(--text-dim);
+    font-size: 0.8rem;
+  }
+  .driven button,
   .banner button {
     background: var(--bg);
     color: var(--text);

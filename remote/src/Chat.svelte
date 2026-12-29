@@ -32,6 +32,8 @@
     onclose,
     compact = null,
     oncompact,
+    stuck = false,
+    onrestart,
     board = 0,
     onboard,
     asks,
@@ -60,6 +62,9 @@
     compact?: "requested" | "compacting" | "resume" | null;
     /** Start or cancel that request. */
     oncompact: () => void;
+    /** It does not react to typing. */
+    stuck?: boolean;
+    onrestart: () => Promise<void>;
     /** Open items on this claude's To Do list. */
     board?: number;
     /** Open the To Do screen for this claude. */
@@ -67,6 +72,13 @@
     /** This claude's open async questions, drawn above the composer. */
     asks?: Snippet;
   } = $props();
+
+  let restarting = $state(false);
+  async function restart() {
+    restarting = true;
+    await onrestart();
+    restarting = false;
+  }
 
   let draft = $state("");
   let sending = $state(false);
@@ -214,6 +226,12 @@
       {compact === "requested" ? "compact: waiting for checkpoint…" : "compacting…"}
     </div>
   {/if}
+  {#if stuck && !gone}
+    <div class="stuck" role="alert">
+      <span>This {agent} isn't reacting to typing.</span>
+      <button onclick={restart} disabled={restarting}>{restarting ? "Restarting…" : "Restart"}</button>
+    </div>
+  {/if}
 
   <div class="scroll" bind:this={scroller} onscroll={onScroll}>
     {#if loading}
@@ -330,6 +348,24 @@
     font: inherit;
     font-size: 0.8rem;
     white-space: nowrap;
+  }
+  .stuck {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.85rem;
+    color: var(--yellow);
+    border-bottom: 1px solid var(--border);
+  }
+  .stuck button {
+    padding: 0.35rem 0.9rem;
+    border: 1px solid var(--yellow);
+    border-radius: 6px;
+    background: none;
+    color: inherit;
+    font: inherit;
   }
   .compact-line {
     padding: 0.3rem 0.75rem;

@@ -117,11 +117,14 @@ order of preference:
    and comes back, which a full-screen program answers with a full repaint.
 
 The channel stays `Channel<String>`: base64 is output, and a message starting
-with `{` (which base64 never does) is a control frame — `snap {cols, rows,
-offset, s}` or `r {cols, rows}` (`terminals.ts::localChannel`). Resizes are
+with `{` (which base64 never does) is a control frame (`terminals.ts::stream`):
+`snap {cols, rows, offset, s, notes}`, `r {cols, rows}`, `at {offset}`, `n {s}`
+(a line of Mulpex's own), `q` (from here the xterm may answer the program) and
+`live {partial}` (caught up). Resizes are
 replayed at their exact stream offsets, the same rule as a remote mirror
-(docs/rendering.md). `received` stays the stream offset, so the next restart's
-snapshot is cut at the right byte. Text the app writes into a pane
+(docs/rendering.md). `StreamCut` keeps the stream offset, so the next
+snapshot is cut at the right byte. The same rebuild runs every time a light pane
+is shown again (rendering.md). Text the app writes into a pane
 (`Session::notice`) is pane-only and never counted at an offset.
 
 **A second attach is a reloaded page** (its web process died, docs/linux.md):
@@ -212,7 +215,16 @@ init, and streaming starts exactly after it — both under the ring lock),
 `resize`, `kill` (replies once reaped), `set_meta`, `live_token` (its reply carries
 `routes: true` since 2026-10-19), `live_token_stats`, `detach`. An additive op or reply field
 that the app detects at runtime is not a `PROTO` bump (docs/live-token.md).
-Events: `exit`, `resize` (at its place in the stream). A new connection's
+Events: `exit`, `resize` (at its place in the stream), `input_refused` (since
+2026-12-29: additive, no `PROTO` bump).
+
+**Each session has its own writer thread and a queue of 1024 input frames.** A
+program that stops reading its terminal blocks whoever writes to it; that used to be
+the socket thread, so one stuck row stopped typing into every row. Queue full: the
+frame is dropped and `input_refused` says so. Like all daemon code it reaches a
+machine only after its next full quit.
+
+ A new connection's
 `hello` replaces the old one; a session streams to an app only after that app
 spawned or attached it.
 
@@ -222,7 +234,8 @@ spawned or attached it.
   `tests/reattach.rs` against the real binary: a session survives its app
   vanishing mid-stream with output contiguous across the two connections and the
   resize at the right offset; kill reaches a background group; exit is
-  reported; shutdown, the lock and idle exit.
+  reported; shutdown, the lock and idle exit; a session that never reads does not
+  block another one's input.
 - `cargo test -p mulpex` runs the app's session tests against a daemon inside
   the test process (`ptyd::tests_daemon`, scratch home); `a_reopened_project_
   adopts_the_sessions_the_daemon_kept` is the adoption path.

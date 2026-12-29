@@ -74,12 +74,12 @@ When a mirror starts (`sub`), `desktop.rs::compose` picks one of three openings:
 
 1. **The ring still holds everything since spawn:** replay it from the PTY's spawn size. This is
    exact and needs no frontend.
-2. **Otherwise, ask this window's xterm for its screen** (`host-serialize`, answered through
-   `remote_snapshot_reply`):
-   - `terminals.serialize` counts the bytes handed to `term.write` (`received`) and queues an
-     empty write.
-   - Its callback runs once everything before it is parsed, so the serialized screen, plus 2,000
-     lines of scrollback (`@xterm/addon-serialize`), is exactly stream offset `q`.
+2. **Otherwise, the pane's screen at an exact offset `q`.** A dormant pane's is already kept by the
+   backend, so the host's window is not asked (light panes, [rendering.md](rendering.md)). For a
+   live one, the window's xterm is (`host-serialize`, answered through `remote_snapshot_reply`):
+   - `terminals.serialize` takes the offset of what was handed to `term.write` and queues an empty
+     write; by its callback everything before it is parsed.
+   - It carries 2,000 lines of scrollback (`paneSnapshot.ts`).
    - The host then sends the screen, then `ring[q..]`, then live output. If the xterm got ahead
      of the tap, the live stream skips what the screen already shows.
 3. **No answer within 3 s** (a throttled webview): send the ring alone, marked `partial`. The host
@@ -92,7 +92,13 @@ Frames:
 - `snap`: the screen, deflated;
 - `o`: bytes, deflated when they are over 2 KB;
 - `r`: a resize;
+- `ia`: the answer to a batch of keys (`n`): written or not and why, and the row's output offset;
 - `gone`.
+
+`snap` and `o` carry `at`, the stream offset they leave the pane at. With `ia` it tells a frozen
+picture from a claude that does not react (rendering.md, "Typing that gets no reaction").
+
+Both ends ping every 20 s; ~45 s without any incoming frame counts as a dropped link.
 
 Mirrors acknowledge received output (`ack` every 256 KB). The host stops streaming 4 MB ahead,
 and re-snapshots a session whose unsent backlog passes 8 MB.
@@ -124,8 +130,8 @@ re-subscribes the new one (a replay from spawn). Separately, `session-restarted`
 
 ## Lazy mirrors (2026-11-30)
 
-A remote pane streams to this Mac only while it is **shown or among the last `LIVE_MIRRORS` (8)
-shown** (`terminals.ts::showMirror` / `dropMirror`, an LRU of keys). Every other row has only its
+A remote pane streams to this Mac only while it is **shown or among the last `LIVE_PANES` (8)
+shown** (`terminals.ts::show` / `drop`, one LRU with the local panes since 2026-12-29). Every other row has only its
 empty, hidden container: no xterm (since 2026-12-28), no stream. Shown again, it gets a new xterm and
 a fresh `snap`, so for the time of one round trip it is empty. Until then every row of every host had
 an xterm, streaming or not, and a host with 300 rows took 24 s to load.
@@ -158,8 +164,9 @@ Every PTY has one geometry (root CLAUDE.md), so two windows cannot both size the
 - while it does, this window's `resize_terminals` is ignored.
 
 The rest of the lease:
-- **On the host's own window:** `geometry-changed` makes its frontend hold every xterm at the
-  leased size (`terminals.setLock`) and show "<Mac> is driving this Mulpex · Take back".
+- **On the host's own window:** `geometry-changed` makes its frontend drop every local xterm
+  (`terminals.setLock`) and show only "<Mac> is using this Mulpex · Take back": nobody looks there, and
+  drawing it cost a host most of its CPU.
 - **On the Mac:** it claims the lease:
   - when it connects;
   - whenever its window gets focus;

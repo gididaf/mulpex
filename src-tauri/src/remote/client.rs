@@ -34,6 +34,11 @@ use super::{set_read_tick, Ws};
 /// How long a read waits: keystrokes go out and echoes come in within it.
 const TICK: Duration = Duration::from_millis(4);
 const PING_EVERY: Duration = Duration::from_secs(20);
+/// A link this long without any frame — both ends ping every `PING_EVERY`, and
+/// the relay answers — is dead, whatever the socket says. Until 2026-12-29
+/// nothing noticed: the last picture stayed up and typing went nowhere.
+pub(super) const SILENT: Duration = Duration::from_secs(45);
+pub(super) const SILENT_WHY: &str = "the relay stopped answering";
 /// Acknowledge received output in steps this big (`desktop.rs` stops sending
 /// when too far ahead of the acknowledgements).
 const ACK_EVERY: u64 = 256 * 1024;
@@ -372,6 +377,7 @@ fn serve(
     let mut ch: Option<crypto::Channel> = None;
     let (tx, rx): (Sender<String>, Receiver<String>) = std::sync::mpsc::channel();
     let mut last_ping = Instant::now();
+    let mut last_heard = Instant::now();
     let mut received: u64 = 0;
     let mut acked: u64 = 0;
     let me = super::desktop::hostname();
@@ -404,13 +410,22 @@ fn serve(
             last_ping = Instant::now();
         }
         let text = match ws.read() {
-            Ok(Message::Text(t)) => t.to_string(),
+            Ok(Message::Text(t)) => {
+                last_heard = Instant::now();
+                t.to_string()
+            }
             Ok(Message::Close(_)) => return End::Retry("the relay closed the connection".into()),
-            Ok(_) => continue,
+            Ok(_) => {
+                last_heard = Instant::now();
+                continue;
+            }
             Err(tungstenite::Error::Io(e))
                 if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
             {
-                continue
+                if last_heard.elapsed() >= SILENT {
+                    return End::Retry(SILENT_WHY.into());
+                }
+                continue;
             }
             Err(e) => return End::Retry(e.to_string()),
         };
@@ -607,7 +622,7 @@ fn on_message(slot: u32, epoch: u64, tx: &Sender<String>, m: Value) -> Option<En
             }
             emit("host-geo", json!({"slot": slot, "geo": m}));
         }
-        t @ ("snap" | "o" | "r" | "gone") => {
+        t @ ("snap" | "o" | "r" | "gone" | "ia") => {
             let h = m.get("h").and_then(Value::as_u64).unwrap_or(0);
             let id = m.get("id").and_then(Value::as_u64).unwrap_or(0) as usize;
             let mut out = json!({"t": t});
@@ -619,10 +634,16 @@ fn on_message(slot: u32, epoch: u64, tx: &Sender<String>, m: Value) -> Option<En
                         _ => Vec::new(),
                     };
                     out["d"] = json!(b64std(&bytes));
+                    out["at"] = m["at"].clone();
                     if t == "snap" {
                         out["cols"] = m["cols"].clone();
                         out["rows"] = m["rows"].clone();
                         out["partial"] = m["partial"].clone();
+                    }
+                }
+                "ia" => {
+                    for k in ["n", "ok", "at", "err"] {
+                        out[k] = m[k].clone();
                     }
                 }
                 "r" => {
@@ -1150,11 +1171,28 @@ fn mirror_log(line: &str) {
     }
 }
 
-/// Keystrokes for a host's session. Dropped while it's unreachable.
+/// Keystrokes for a host's session, numbered `n`; the host's answer comes on
+/// the pane's channel (`ia`). An error: they were not sent at all.
 #[tauri::command]
-pub fn host_input(host: u32, project_handle: u64, id: usize, data: Vec<u8>) {
+pub fn host_input(host: u32, project_handle: u64, id: usize, data: Vec<u8>, n: u64) -> Result<(), String> {
     let h = project_handle.saturating_sub(base_of(host));
-    let _ = send_to(host, json!({"t": "in", "h": h, "id": id, "d": b64(&data)}));
+    send_to(host, json!({"t": "in", "h": h, "id": id, "d": b64(&data), "n": n}))
+}
+
+/// Drop a link that no longer answers and dial again. Not while it carries an
+/// update order.
+#[tauri::command]
+pub fn host_reconnect(host: u32) {
+    {
+        let g = inner().lock().unwrap();
+        let Some(c) = g.conns.get(&host) else { return };
+        if c.state != "connected" || c.update.as_ref().is_some_and(|u| !u.ended()) {
+            return;
+        }
+    }
+    mirror_log(&format!("reconnect host={host}: typing got no answer"));
+    fail_pending_of(host);
+    start(host, None);
 }
 
 /// Drive the host's geometry from this window.
@@ -1332,7 +1370,7 @@ mod tests {
         let mut times = Vec::new();
         for i in 0..50 {
             let t = Instant::now();
-            host_input(slot, base_of(slot) + 1, 1, format!("k{i}").into_bytes());
+            host_input(slot, base_of(slot) + 1, 1, format!("k{i}").into_bytes(), i as u64).unwrap();
             let want = format!("<k{i}>");
             wait("an echo", &|| text(&frames).ends_with(&want));
             times.push(t.elapsed());

@@ -172,13 +172,13 @@ export function editTurn(key: string, index: number, f: (t: ExplainTurn) => Expl
   set(key, { ...cur, turns });
 }
 
-/** Types a prompt into instance#id's input box and submits it. `check` says
- *  why it can't right now (an open question, unsent text, no prompt on
- *  screen), or null. Registered by `App.svelte`, which owns the prompt checks
+/** Types a prompt into instance#id's input box and submits it. Both answer why
+ *  it can't right now (an open question, unsent text, no prompt on screen), or
+ *  null; `type` checks again itself. Registered by `App.svelte`, which owns the prompt checks
  *  Remote Control uses too. */
 export interface PromptTyper {
-  check(handle: number, id: number): string | null;
-  type(handle: number, id: number, line: string): void;
+  check(handle: number, id: number): Promise<string | null>;
+  type(handle: number, id: number, line: string): Promise<string | null>;
 }
 let typer: PromptTyper | null = null;
 export const setPromptTyper = (f: PromptTyper) => (typer = f);
@@ -190,12 +190,11 @@ export async function sendToClaude(handle: number, id: number, index: number, te
   const key = explainKey(handle, id);
   const t = text.trim();
   if (!t) return;
-  let why: string | null = typer ? typer.check(handle, id) : "Not ready yet";
+  let why: string | null = typer ? await typer.check(handle, id) : "Not ready yet";
   if (why == null) {
     try {
       const line = await explainPromptLine(handle, t);
-      why = typer!.check(handle, id);
-      if (why == null) typer!.type(handle, id, line);
+      why = await typer!.type(handle, id, line);
     } catch (err) {
       why = String(err);
     }

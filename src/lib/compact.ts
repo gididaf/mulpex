@@ -36,13 +36,13 @@
 import { derived, get, writable } from "svelte/store";
 import { activeProjectHandle, descendantsOf, projects, saveStatusOf } from "./stores";
 import { terminals } from "./terminals";
+import { inOrder, sendBytes } from "./typing";
 import { compactsHeld } from "./checkpoint";
 import { isRemote } from "./hosts";
 import { addrIn, agentOf, runsClaudeCode } from "./agents";
 import { Attempts } from "./compactRetry";
 import {
   compactGiveUp,
-  sendBytes,
   setCompactPhase,
   type Agent,
   type CompactPhase,
@@ -183,7 +183,7 @@ function active(h: ProjectHandle, id: number): boolean {
 function startCompact(h: ProjectHandle, id: number, by: number | null) {
   const r: Req = { phase: "requested", typedAt: 0, sawStart: false, refusedBefore: false, by, idleSince: 0 };
   setPhase(h, id, r, "requested");
-  step(h, id);
+  void safeStep(h, id);
 }
 
 // ---- Auto-compact (a row's context-menu rule) ----
@@ -288,17 +288,25 @@ function sweepOrphans(h: ProjectHandle) {
 
 /** Why `/compact` (or RESUME) can't be typed into claude#id now, or null if it can.
  *  `idle` = its turn is over, so only the box stands in the way. */
-function blocker(h: ProjectHandle, id: number): { idle: boolean; why: string } | null {
+async function blocker(h: ProjectHandle, id: number): Promise<{ idle: boolean; why: string } | null> {
+  const before = turnOver(h, id);
+  if (before) return before;
+  const box = await terminals.promptBox(h, id);
+  // Again: reading a pane with no xterm takes a moment.
+  const now = turnOver(h, id);
+  if (now) return now;
+  if (box === "empty") return null;
+  return { idle: true, why: box === "draft" ? "its input box has a draft" : "Mulpex can't find its input box" };
+}
+
+function turnOver(h: ProjectHandle, id: number): { idle: boolean; why: string } | null {
   const p = get(projects).get(h);
   const status = p?.statuses.get(id);
   // A turn that ended with background shells still running reads `working`, but
   // the claude has stopped — waiting for `waiting` would wait for the test run.
   const bgOnly =
     status === "working" && !!p?.hub?.statuses.find((e) => e.id === id)?.background_only;
-  if (status !== "waiting" && !bgOnly) return { idle: false, why: `status ${status ?? "unknown"}` };
-  const box = terminals.promptBox(h, id);
-  if (box === "empty") return null;
-  return { idle: true, why: box === "draft" ? "its input box has a draft" : "Mulpex can't find its input box" };
+  return status !== "waiting" && !bgOnly ? { idle: false, why: `status ${status ?? "unknown"}` } : null;
 }
 
 /** Wait for the box, but not forever: an idle row with an untypeable box gives up. */
@@ -311,17 +319,30 @@ function waitForBox(h: ProjectHandle, id: number, r: Req, b: { idle: boolean; wh
   if (Date.now() - r.idleSince > IDLE_GIVE_UP_MS) giveUp(h, id, r, b.why);
 }
 
+/** Rows whose step is running: it reads the pane, which can take longer than the
+ *  poll that starts it. */
+const stepping = new Set<string>();
+
 /** One request's step, isolated: a throw here must not stall every other row. */
-function safeStep(h: ProjectHandle, id: number) {
+async function safeStep(h: ProjectHandle, id: number) {
+  const k = keyOf(h, id);
+  if (stepping.has(k)) return;
+  stepping.add(k);
   try {
-    step(h, id);
+    await inOrder(h, id, () => step(h, id));
   } catch (e) {
-    console.error(`compact step ${h}:${id}`, e);
+    console.error(`compact step ${k}`, e);
+  } finally {
+    stepping.delete(k);
   }
 }
 
+/** Whether `r` is still this row's request: it may have been cancelled, or its
+ *  row gone, while its pane was read. */
+const still = (h: ProjectHandle, id: number, r: Req) => get(reqs).get(keyOf(h, id)) === r;
+
 /** Advance one request as far as the claude's state allows. */
-function step(h: ProjectHandle, id: number) {
+async function step(h: ProjectHandle, id: number): Promise<void> {
   let r = get(reqs).get(keyOf(h, id));
   if (!r || r.phase === "failed") return;
   const p = get(projects).get(h);
@@ -346,10 +367,12 @@ function step(h: ProjectHandle, id: number) {
       put(h, id, { ...r, phase: "resume", idleSince: 0 });
       return step(h, id);
     }
-    const b = blocker(h, id);
+    const b = await blocker(h, id);
+    const refusedBefore = !b && REFUSED.test(await terminals.screenText(h, id));
+    if (!still(h, id, r)) return;
     if (b) return waitForBox(h, id, r, b);
-    sendBytes(h, id, compactBytes(agentOf(s.kind) ?? "claude"));
-    const refusedBefore = REFUSED.test(terminals.screenText(h, id));
+    // Not reached it: its pane says so, and the next step tries again.
+    if (!(await sendBytes(h, id, compactBytes(agentOf(s.kind) ?? "claude")))) return;
     put(h, id, { ...r, phase: "compacting", typedAt: Date.now(), sawStart: false, refusedBefore, idleSince: 0 });
     void setCompactPhase(h, id, "compacting");
     return;
@@ -367,7 +390,9 @@ function step(h: ProjectHandle, id: number) {
       r = { ...r, sawStart: true };
       put(h, id, r);
     }
-    if (!r.refusedBefore && REFUSED.test(terminals.screenText(h, id))) return giveUp(h, id, r, "too little to compact");
+    const refused = !r.refusedBefore && REFUSED.test(await terminals.screenText(h, id));
+    if (!still(h, id, r)) return;
+    if (refused) return giveUp(h, id, r, "too little to compact");
     if (!r.sawStart && since > START_TIMEOUT_MS) return giveUp(h, id, r, "it never started");
     // Started, then the flag cleared with no `SessionStart` (the next prompt or
     // turn end clears a refused one).
@@ -377,11 +402,12 @@ function step(h: ProjectHandle, id: number) {
   }
 
   if (r.phase === "resume") {
-    const b = blocker(h, id);
+    const b = await blocker(h, id);
+    if (!still(h, id, r)) return;
     if (b) return waitForBox(h, id, r, b);
     const unread = p.hub?.pending.find((e) => e.id === id)?.count ?? 0;
     const text = resumeText(agentOf(s.kind) ?? "claude", unread);
-    sendBytes(h, id, new TextEncoder().encode(`\x1b[200~${text}\x1b[201~\r`));
+    if (!(await sendBytes(h, id, new TextEncoder().encode(`\x1b[200~${text}\x1b[201~\r`)))) return;
     put(h, id, null);
     writePhase(h, id, null);
   }

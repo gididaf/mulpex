@@ -256,6 +256,8 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let wrap_up = MenuItemBuilder::with_id("wrap_up", "Wrap Up")
         .accelerator("Cmd+Alt+W")
         .build(app)?;
+    // The terminals nothing runs in, across every project (`idle.rs`).
+    let close_idle = MenuItemBuilder::with_id("close_idle_terminals", "Close Idle Terminals…").build(app)?;
     // ⌘⇧D: ask every claude in every project one question (`broadcast.rs`).
     // Was ⌘⇧B until 2026-11-30; it is rarely used, so the Board took ⌘⇧B.
     // Also claimed in the webview, like ⌘⇧P.
@@ -291,6 +293,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&secrets)
         .item(&compact)
         .item(&wrap_up)
+        .item(&close_idle)
         .item(&ask_all)
         .separator()
         .item(&show_board)

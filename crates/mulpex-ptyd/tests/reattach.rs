@@ -199,3 +199,42 @@ fn shutdown_lock_and_idle_exit() {
     assert!(st.success() && t.elapsed() < Duration::from_secs(5));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A program that stopped reading its terminal blocks whoever writes to it. That
+/// must be its own row's trouble only: typing into the others still arrives.
+#[test]
+fn a_session_that_stopped_reading_does_not_block_the_others() {
+    let home = scratch("deaf");
+    let mut d = start(&home, 60_000);
+    let c = Client::connect(&proto::socket_path(&home), "test").unwrap();
+    let (deaf, _) = spawn_sh(&c, "p/1", "stty raw -echo; echo ready; exec sleep 100");
+    let (ok, _) = spawn_sh(&c, "p/2", "stty -echo; echo ready; while read l; do echo got-$l; done");
+    let (seen_deaf, seen_ok) = (Arc::new(Collect::default()), Arc::new(Collect::default()));
+    for (sid, seen) in [(deaf, &seen_deaf), (ok, &seen_ok)] {
+        c.register(sid, seen.clone());
+        c.request(json!({"op": "attach", "sid": sid})).unwrap();
+    }
+    // Attach streams from here on; "ready" may already be in the ring.
+    std::thread::sleep(Duration::from_millis(500));
+
+    // Far beyond what the kernel and the queue hold.
+    let refused = || seen_deaf.0.lock().unwrap().iter().any(|e| *e == Event::Refused);
+    let t = Instant::now();
+    while !refused() {
+        assert!(t.elapsed() < Duration::from_secs(10), "a full queue was never reported");
+        for _ in 0..200 {
+            c.send_input(deaf, &[b'x'; 512]).unwrap();
+        }
+    }
+
+    c.send_input(ok, b"hello\n").unwrap();
+    wait_for(|| String::from_utf8_lossy(&seen_ok.bytes_from(0)).contains("got-hello"), "the other session's answer");
+    assert!(!seen_ok.0.lock().unwrap().iter().any(|e| *e == Event::Refused));
+
+    // And the deaf one can still be closed.
+    c.request(json!({"op": "kill", "sid": deaf})).unwrap();
+    wait_for(|| seen_deaf.exited(), "the deaf session's end");
+    c.request(json!({"op": "shutdown"})).ok();
+    let _ = d.wait();
+    let _ = std::fs::remove_dir_all(&home);
+}

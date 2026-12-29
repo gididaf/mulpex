@@ -60,6 +60,7 @@ const READ_TICK: Duration = Duration::from_millis(100);
 const DESK_TICK: Duration = Duration::from_millis(4);
 /// Keeps an idle connection from being dropped by anything in between.
 const PING_EVERY: Duration = Duration::from_secs(20);
+use client::{SILENT, SILENT_WHY};
 /// How long a pairing QR code stays good. One use, then a fresh one.
 const PAIR_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -612,6 +613,8 @@ pub fn project_view(
                 "parent": s.parent,
                 "exited": s.exited,
                 "failed": s.failed,
+                // Typing into it draws no reaction (`typing.rs`): a warning + Restart.
+                "stuck": s.stuck,
                 // The Board: this claude's badge.
                 "board_open": s.board_open,
                 "board_unread": s.board_unread,
@@ -944,8 +947,7 @@ fn write_terminal(handle: ProjectHandle, id: usize, bytes: &[u8]) -> bool {
     if s.kind != crate::pty::SessionKind::Shell {
         return false;
     }
-    s.send(bytes);
-    true
+    s.send(bytes).is_ok()
 }
 
 /// One phone following one claude's transcript.
@@ -1041,6 +1043,7 @@ impl Server {
     /// reconnect.
     fn serve(&mut self, ws: &mut Ws) -> Result<(), String> {
         let mut last_ping = Instant::now();
+        let mut last_heard = Instant::now();
         loop {
             let (seq, view, devices) = {
                 let g = inner().lock().unwrap();
@@ -1106,14 +1109,24 @@ impl Server {
             }
             set_read_tick(ws, if self.desktops_online() { DESK_TICK } else { READ_TICK });
             match ws.read() {
-                Ok(Message::Text(t)) => self.on_relay(ws, t.as_str())?,
+                Ok(Message::Text(t)) => {
+                    last_heard = Instant::now();
+                    self.on_relay(ws, t.as_str())?
+                }
                 Ok(Message::Close(_)) => return Err("the relay closed the connection".into()),
-                Ok(_) => {}
+                Ok(_) => last_heard = Instant::now(),
                 Err(tungstenite::Error::Io(e))
                     if matches!(
                         e.kind(),
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) => {}
+                    ) =>
+                {
+                    // Judged only with nothing left to read: after this loop was
+                    // held up, what the relay sent meanwhile is still waiting.
+                    if last_heard.elapsed() >= SILENT {
+                        return Err(SILENT_WHY.into());
+                    }
+                }
                 Err(e) => return Err(e.to_string()),
             }
         }
@@ -1330,10 +1343,12 @@ impl Server {
             // (Not `close`: that one closes the phone's chat view.)
             // ⌘⇧K from the phone (`compact-request`) toggles a claude's compact
             // request through the desktop's own path.
-            Some(t @ ("new-instance" | "close-instance" | "compact-request")) => {
+            // `restart-instance`: the Restart button on a row that is `stuck`.
+            Some(t @ ("new-instance" | "close-instance" | "compact-request" | "restart-instance")) => {
                 let action = match t {
                     "new-instance" => "new",
                     "close-instance" => "close",
+                    "restart-instance" => "restart",
                     _ => "compact",
                 };
                 let rid = req.get("rid").and_then(Value::as_str).unwrap_or("").chars().take(64).collect::<String>();
@@ -1949,14 +1964,14 @@ mod tests {
         ((h, id) == (1, 1)).then(|| sink.desktop_tap())
     }
 
-    pub(super) fn fake_input(h: ProjectHandle, id: usize, bytes: &[u8]) -> bool {
-        if FAKE_GEO.lock().unwrap().is_none() {
-            return false;
-        }
-        if let (Some(sink), (1, 1)) = (FAKE_SINK.lock().unwrap().clone(), (h, id)) {
-            sink.push(format!("<{}>", String::from_utf8_lossy(bytes)).as_bytes());
-        }
-        true
+    pub(super) fn fake_input(h: ProjectHandle, id: usize, bytes: &[u8]) -> Option<Result<u64, String>> {
+        FAKE_GEO.lock().unwrap().as_ref()?;
+        let (Some(sink), (1, 1)) = (FAKE_SINK.lock().unwrap().clone(), (h, id)) else {
+            return Some(Err("this row is gone".into()));
+        };
+        let at = sink.total();
+        sink.push(format!("<{}>", String::from_utf8_lossy(bytes)).as_bytes());
+        Some(Ok(at))
     }
 
     /// A remote desktop against the real connection thread and a stand-in
@@ -2234,6 +2249,7 @@ mod tests {
             closing_at: None,
             closing_by: None,
             role: None,
+            stuck: None,
         };
         let empty = crate::snapshot::RoleMark {
             slug: "deployer".into(),

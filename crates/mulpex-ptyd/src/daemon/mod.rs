@@ -244,7 +244,11 @@ fn serve(server: Arc<Server>, stream: UnixStream) {
             proto::INPUT => {
                 if let Some((sid, bytes)) = proto::parse_input(&payload) {
                     if let Some(s) = server.session(sid) {
-                        s.write(bytes);
+                        if !s.write(bytes) {
+                            if let Some(g) = gen {
+                                server.reply(g, json!({"ev": "input_refused", "sid": sid}));
+                            }
+                        }
                     }
                 }
             }

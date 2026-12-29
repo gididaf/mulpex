@@ -12,7 +12,7 @@
 //! environment, the hub files — and a mirror of the output ring.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -138,6 +138,11 @@ pub fn terminal_log_path(state_dir: &Path, id: usize) -> PathBuf {
     state_dir.join("terminals").join(format!("{id}.log"))
 }
 
+/// When a terminal was last used (`Session::save_used`).
+pub fn terminal_used_path(state_dir: &Path, id: usize) -> PathBuf {
+    state_dir.join("terminals").join(format!("{id}.used"))
+}
+
 pub fn terminal_screen_path(state_dir: &Path, id: usize) -> PathBuf {
     state_dir.join("terminals").join(format!("{id}.screen"))
 }
@@ -223,11 +228,12 @@ fn delivery_settled(state_dir: &Path, id: usize) -> bool {
         .unwrap_or(true)
 }
 
-/// Where a session's PTY output goes. Before the frontend has created its xterm
-/// and attached a `Channel`, output is buffered so a restored (`--resume`d)
-/// session's initial repaint isn't lost; on attach the buffer is flushed and we
-/// switch to live streaming. Bytes are base64-encoded over the channel (a plain
-/// `Serialize` payload that survives Tauri IPC without ArrayBuffer plumbing).
+/// Where a session's PTY output goes. Most rows have no xterm (docs/rendering.md
+/// "Light panes"): they are `Dormant`, and what they print is only in the ring.
+/// On attach the pane is rebuilt from its last serialized screen plus the ring
+/// after it (`compose`), then streams live. Bytes are base64-encoded over the
+/// channel (a plain `Serialize` payload that survives Tauri IPC without
+/// ArrayBuffer plumbing).
 ///
 /// The bytes come from the daemon (`mulpex-ptyd`), which owns the PTY; this is
 /// the app's mirror of its ring, at the same absolute offsets — which is what
@@ -242,10 +248,68 @@ pub struct OutputSink {
     /// xterm got. Taken BEFORE `state` in `push`, so a tap can never see a byte
     /// the channel hasn't been handed, or miss one it has.
     tail: Mutex<Tail>,
-    /// How an adopted session's pane is rebuilt on its first attach (instead of
-    /// flushing a buffer it never had). `None` for a session spawned this run.
-    replay: Mutex<Option<Replay>>,
+    /// What a pane is rebuilt from besides the ring. Locked after `tail`,
+    /// before `state`.
+    pane: Mutex<Pane>,
 }
+
+#[derive(Default)]
+struct Pane {
+    /// The screen as an xterm last serialized it: when its pane was dropped,
+    /// refreshed, or handed over by the previous app.
+    snapshot: Option<Snapshot>,
+    /// Mulpex's own lines (`push_local`). Not output, so at no stream offset;
+    /// a snapshot says how many of them it already shows.
+    notes: Vec<String>,
+    /// The frontend's number for the attach that owns the channel. A detach
+    /// or an attach that arrives late carries an older one and is ignored:
+    /// obeyed, it would silence the pane now on screen.
+    gen: u64,
+    /// When the frontend was last asked to refresh `snapshot`.
+    asked: Option<Instant>,
+    /// Output up to here went through an xterm, which answered what the program
+    /// asked its terminal in it. A pane rebuilt over it must not answer again.
+    answered: u64,
+    /// The program asked its terminal something while no xterm was there
+    /// (`asks_terminal`): one is wanted at once, not in `REFRESH_EVERY`.
+    query: bool,
+}
+
+/// Whether `b` holds a question a terminal answers (cursor position, device
+/// attributes, a colour, a mode…). A codex waits for its answers while it
+/// starts, and gives up without them; so a pane nobody looks at needs an xterm
+/// for that moment too (measured on codex 0.149.1: `ESC[6n ESC]10;? ESC]11;?
+/// ESC[?u ESC[c`).
+fn asks_terminal(b: &[u8]) -> bool {
+    b.iter().enumerate().filter(|(_, &c)| c == 0x1b).any(|(i, _)| {
+        let rest = &b[i + 1..];
+        match rest.first() {
+            Some(b'[') => {
+                let end = rest[1..].iter().position(|c| (0x40..=0x7e).contains(c));
+                let Some(end) = end else { return false };
+                let params = &rest[1..1 + end];
+                match rest[1 + end] {
+                    b'n' | b'c' => true,
+                    b'q' => params.first() == Some(&b'>'),
+                    b'u' => params == b"?",
+                    b'p' => params.ends_with(b"$"),
+                    b't' => matches!(params, b"14" | b"16" | b"18"),
+                    _ => false,
+                }
+            }
+            Some(b']') => {
+                let end = rest.iter().position(|&c| c == 0x07 || c == 0x1b).unwrap_or(rest.len());
+                rest[..end].ends_with(b";?")
+            }
+            Some(b'P') => rest[1..].starts_with(b"$q") || rest[1..].starts_with(b"+q"),
+            _ => false,
+        }
+    })
+}
+
+/// How long a refresh gets before it is asked for again, which is also how
+/// often a row that prints without pause is refreshed.
+const REFRESH_EVERY: Duration = Duration::from_secs(3);
 
 /// How much of a terminal's recent output a phone repaints from.
 const TAIL_BYTES: usize = 256 * 1024;
@@ -301,6 +365,8 @@ struct Tail {
     shell: bool,
     ring: std::collections::VecDeque<u8>,
     start: u64,
+    /// The PTY's size at `start`, when known (a resize that rolled off says).
+    start_size: Option<(u16, u16)>,
     resizes: std::collections::VecDeque<(u64, u16, u16)>,
     init: (u16, u16),
     /// The PTY's size now, (cols, rows).
@@ -316,80 +382,109 @@ impl Tail {
 }
 
 enum SinkState {
-    Buffering(Vec<u8>),
+    Dormant,
     Attached(Channel<String>),
 }
 
-/// An xterm's screen as the frontend serialized it just before the previous
-/// app restarted (`ptyd::save_snapshots`): everything up to `offset`.
-#[derive(Debug, Clone)]
+/// An xterm's screen as the frontend serialized it: everything up to `offset`,
+/// which never falls inside an escape sequence or a character (`paneSnapshot.ts`).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct Snapshot {
     pub data: String,
     pub offset: u64,
     pub cols: u16,
     pub rows: u16,
-}
-
-/// What an adopted pane is rebuilt from on its first attach.
-#[derive(Debug, Clone, Default)]
-pub struct Replay {
-    pub snapshot: Option<Snapshot>,
+    /// How many of the pane's notes it shows.
+    #[serde(default)]
+    pub notes: usize,
 }
 
 /// One message on a local pane's channel. Plain base64 is output (base64 never
 /// starts with `{`); a JSON object is a control frame for `terminals.ts`:
 /// `snap` resets the xterm to a size (optionally painting a serialized screen)
-/// and says which stream offset it now shows; `r` resizes it at that point in
-/// the stream.
-fn snap_msg(cols: u16, rows: u16, offset: u64, screen: &str) -> String {
-    serde_json::json!({"t": "snap", "cols": cols, "rows": rows, "offset": offset, "s": screen}).to_string()
+/// and says which stream offset and how many notes it now shows; `r` resizes it
+/// at that point in the stream; `n` is a line of Mulpex's own; `live` ends the
+/// catch-up, and says whether the program was asked to redraw.
+fn snap_msg(cols: u16, rows: u16, offset: u64, screen: &str, notes: usize) -> String {
+    serde_json::json!({"t": "snap", "cols": cols, "rows": rows, "offset": offset, "s": screen, "notes": notes}).to_string()
 }
 
 fn resize_msg(cols: u16, rows: u16) -> String {
     serde_json::json!({"t": "r", "cols": cols, "rows": rows}).to_string()
 }
 
+fn note_msg(text: &str) -> String {
+    serde_json::json!({"t": "n", "s": text}).to_string()
+}
+
+/// From here on the xterm answers the program's questions (`Pane::answered`).
+fn answer_msg() -> String {
+    serde_json::json!({"t": "q"}).to_string()
+}
+
+fn live_msg(partial: bool) -> String {
+    serde_json::json!({"t": "live", "partial": partial}).to_string()
+}
+
 /// How a rebuilt pane gets from nothing to the live stream, in channel
-/// messages. Three cases, in order of preference (docs/ptyd.md):
+/// messages. In order of preference (docs/ptyd.md):
 ///
 /// 1. A snapshot at an offset the ring still holds: paint it, then the ring
 ///    from there — exact.
 /// 2. The ring still starts at spawn: reset to the spawn size and replay all of
 ///    it, resizes included — exact.
-/// 3. Neither (a crash, after more than a ring of output): replay what there is
-///    at the current size, and report `true` so the caller makes the program
-///    redraw (`Session::repaint`).
-fn compose(t: &Tail, replay: &Replay) -> (Vec<String>, bool) {
+/// 3. A snapshot the ring has rolled past: paint it for its scrollback and its
+///    modes (alt screen, mouse, bracketed paste), then what the ring has.
+/// 4. No snapshot either (a crash, after more than a ring of output): what the
+///    ring has, at the size it was drawn for.
+///
+/// 3 and 4 report `true` so the caller makes the program redraw
+/// (`Session::repaint`).
+fn compose(t: &Tail, pane: &Pane) -> (Vec<String>, bool) {
     let total = t.total();
-    if let Some(s) = replay.snapshot.as_ref().filter(|s| s.offset >= t.start && s.offset <= total) {
-        let mut out = vec![snap_msg(s.cols, s.rows, s.offset, &s.data)];
-        out.extend(ring_msgs(t, s.offset));
-        return (out, false);
-    }
-    if t.start == 0 {
-        let mut out = vec![snap_msg(t.init.0, t.init.1, 0, "")];
-        out.extend(ring_msgs(t, 0));
-        return (out, false);
-    }
-    // The size in force at `start` is unknown; the first marker after it (if
-    // any) fixes it from there on.
-    let mut out = vec![snap_msg(t.size.0, t.size.1, t.start, "")];
-    out.extend(ring_msgs(t, t.start));
-    (out, true)
+    let snap = pane.snapshot.as_ref().filter(|s| s.offset <= total);
+    let paint = |s: &Snapshot| snap_msg(s.cols, s.rows, s.offset, &s.data, s.notes);
+    let (mut out, partial) = match snap {
+        Some(s) if s.offset >= t.start => {
+            let mut out = vec![paint(s)];
+            out.extend(ring_msgs(t, s.offset, pane.answered));
+            (out, false)
+        }
+        _ if t.start == 0 => {
+            let mut out = vec![snap_msg(t.init.0, t.init.1, 0, "", 0)];
+            out.extend(ring_msgs(t, 0, pane.answered));
+            (out, false)
+        }
+        _ => {
+            let (cols, rows) = t.start_size.unwrap_or(t.size);
+            let mut out = match snap {
+                Some(s) => vec![paint(s), resize_msg(cols, rows), serde_json::json!({"t": "at", "offset": t.start}).to_string()],
+                None => vec![snap_msg(cols, rows, t.start, "", 0)],
+            };
+            out.extend(ring_msgs(t, t.start, pane.answered));
+            (out, true)
+        }
+    };
+    let used = snap.map_or(0, |s| s.notes);
+    out.extend(pane.notes.iter().skip(used).map(|n| note_msg(n)));
+    (out, partial)
 }
 
 /// The ring from absolute offset `from`, cut at each resize so the xterm
 /// changes size exactly where the PTY did.
-fn ring_msgs(t: &Tail, from: u64) -> Vec<String> {
-    let mut out = Vec::new();
+fn ring_msgs(t: &Tail, from: u64, answered: u64) -> Vec<String> {
     let bytes: Vec<u8> = t.ring.iter().copied().collect();
+    let mut marks: Vec<(u64, String)> =
+        t.resizes.iter().filter(|r| r.0 >= from).map(|&(off, cols, rows)| (off, resize_msg(cols, rows))).collect();
+    marks.push((answered.clamp(from, t.total()), answer_msg()));
+    marks.sort_by_key(|m| m.0);
+    let mut out = Vec::new();
     let mut at = from;
-    for &(off, cols, rows) in t.resizes.iter().filter(|r| r.0 >= from) {
-        let (a, b) = ((at - t.start) as usize, (off - t.start) as usize);
-        if b > a {
-            out.push(b64encode(&bytes[a..b]));
+    for (off, msg) in marks {
+        if off > at {
+            out.push(b64encode(&bytes[(at - t.start) as usize..(off - t.start) as usize]));
         }
-        out.push(resize_msg(cols, rows));
+        out.push(msg);
         at = off;
     }
     let a = (at - t.start) as usize;
@@ -402,19 +497,20 @@ fn ring_msgs(t: &Tail, from: u64) -> Vec<String> {
 impl OutputSink {
     pub(crate) fn new(shell: bool, init: (u16, u16)) -> Self {
         Self {
-            state: Mutex::new(SinkState::Buffering(Vec::new())),
+            state: Mutex::new(SinkState::Dormant),
             tail: Mutex::new(Tail {
                 cap: tail_cap(shell),
                 shell,
                 ring: Default::default(),
                 start: 0,
+                start_size: Some(init),
                 resizes: Default::default(),
                 init,
                 size: init,
                 taps: Vec::new(),
                 dtaps: Vec::new(),
             }),
-            replay: Mutex::new(None),
+            pane: Mutex::new(Pane::default()),
         }
     }
 
@@ -432,36 +528,36 @@ impl OutputSink {
     /// Called for every chunk of PTY output.
     pub(crate) fn push(&self, bytes: &[u8]) {
         let mut t = self.tail.lock().unwrap();
+        // A question can arrive in two pieces.
+        let seam: Vec<u8> = t.ring.iter().skip(t.ring.len().saturating_sub(12)).copied().collect();
         t.ring.extend(bytes);
         let over = t.ring.len().saturating_sub(t.cap);
         t.ring.drain(..over);
         t.start += over as u64;
         let start = t.start;
         while t.resizes.front().is_some_and(|r| r.0 < start) {
-            t.resizes.pop_front();
+            t.start_size = t.resizes.pop_front().map(|r| (r.1, r.2));
         }
         // A watcher that went away dropped its receiver; forget it.
         t.taps.retain(|tx| tx.send(bytes.to_vec()).is_ok());
         t.dtaps.retain(|tx| tx.send(TapMsg::Bytes(bytes.to_vec())).is_ok());
-        let mut st = self.state.lock().unwrap();
-        match &mut *st {
+        let mut pane = self.pane.lock().unwrap();
+        match &*self.state.lock().unwrap() {
             SinkState::Attached(ch) => {
                 let _ = ch.send(b64encode(bytes));
             }
-            SinkState::Buffering(buf) => buf.extend_from_slice(bytes),
+            SinkState::Dormant => pane.query |= asks_terminal(bytes) || asks_terminal(&[&seam, &bytes[..bytes.len().min(12)]].concat()),
         }
     }
 
     /// Text for the pane only: not output, so not in the ring and not at any
-    /// stream offset (an offset-keyed snapshot must never count it).
-    fn push_local(&self, bytes: &[u8]) {
+    /// stream offset (an offset-keyed snapshot must never count it). Kept, so a
+    /// pane built later shows it too.
+    fn push_local(&self, text: &str) {
         let _t = self.tail.lock().unwrap();
-        let mut st = self.state.lock().unwrap();
-        match &mut *st {
-            SinkState::Attached(ch) => {
-                let _ = ch.send(b64encode(bytes));
-            }
-            SinkState::Buffering(buf) => buf.extend_from_slice(bytes),
+        self.pane.lock().unwrap().notes.push(text.to_string());
+        if let SinkState::Attached(ch) = &*self.state.lock().unwrap() {
+            let _ = ch.send(note_msg(text));
         }
     }
 
@@ -479,15 +575,26 @@ impl OutputSink {
     }
 
     /// Start from the daemon's ring (an adopted session), to be rebuilt by
-    /// `replay` on the first attach.
-    fn seed(&self, start: u64, ring: Vec<u8>, resizes: Vec<(u64, u16, u16)>, init: (u16, u16), size: (u16, u16), replay: Replay) {
+    /// `compose` when shown.
+    fn seed(&self, start: u64, ring: Vec<u8>, resizes: Vec<(u64, u16, u16)>, init: (u16, u16), size: (u16, u16), snapshot: Option<Snapshot>) {
         let mut t = self.tail.lock().unwrap();
         t.start = start;
         t.ring = ring.into();
         t.resizes = resizes.into();
         t.init = init;
         t.size = size;
-        *self.replay.lock().unwrap() = Some(replay);
+        t.start_size = if start == 0 {
+            Some(init)
+        } else if t.resizes.is_empty() {
+            Some(size)
+        } else {
+            None
+        };
+        // The notes it counted went with the app that wrote them.
+        // Whatever it asked, the previous app's window answered.
+        let mut pane = self.pane.lock().unwrap();
+        pane.snapshot = snapshot.map(|s| Snapshot { notes: 0, ..s });
+        pane.answered = t.total();
     }
 
     /// Watch this terminal: its recent output now, every new byte after. Under
@@ -518,44 +625,98 @@ impl OutputSink {
         }
     }
 
-    /// Bind the frontend channel: flush anything buffered (or, for an adopted
-    /// session, rebuild the pane from its snapshot and the ring), then stream
-    /// live. Holding both locks across the swap means no output can interleave
-    /// between the catch-up and the live stream. Returns whether the pane
-    /// could not be rebuilt exactly and wants a redraw.
-    pub fn attach(&self, ch: Channel<String>) -> bool {
+    /// Bind the frontend channel: rebuild the pane from its snapshot and the
+    /// ring, then stream live. Holding the locks across the swap means no output
+    /// can interleave between the catch-up and the live stream. A page that was
+    /// reloaded (its web process crashed, `lib.rs::on_page_crash`) attaches its
+    /// blank xterms the same way. Returns whether the pane could not be rebuilt
+    /// exactly and wants a redraw.
+    pub fn attach(&self, ch: Channel<String>, gen: u64) -> bool {
         let t = self.tail.lock().unwrap();
-        let mut st = self.state.lock().unwrap();
-        let mut redraw = false;
-        if let Some(replay) = self.replay.lock().unwrap().take() {
-            let (msgs, partial) = compose(&t, &replay);
-            for m in msgs {
-                let _ = ch.send(m);
-            }
-            // Pane-only text that arrived since (a failure notice).
-            if let SinkState::Buffering(buf) = &*st {
-                if !buf.is_empty() {
-                    let _ = ch.send(b64encode(buf));
-                }
-            }
-            redraw = partial;
-        } else if let SinkState::Buffering(buf) = &*st {
-            if !buf.is_empty() {
-                let _ = ch.send(b64encode(buf));
-            }
-        } else {
-            // Attached before: the page was reloaded (its web process crashed,
-            // `lib.rs::on_page_crash`) and this is a brand-new, blank xterm. Rebuild
-            // it from the ring exactly as an adopted pane is, or it stays blank
-            // until claude happens to redraw — which for most rows is never.
-            let (msgs, partial) = compose(&t, &Replay::default());
-            for m in msgs {
-                let _ = ch.send(m);
-            }
-            redraw = partial;
+        let mut pane = self.pane.lock().unwrap();
+        if gen < pane.gen {
+            return false;
         }
-        *st = SinkState::Attached(ch);
-        redraw
+        pane.gen = gen;
+        let (msgs, partial) = compose(&t, &pane);
+        for m in msgs {
+            let _ = ch.send(m);
+        }
+        let _ = ch.send(live_msg(partial));
+        pane.query = false;
+        *self.state.lock().unwrap() = SinkState::Attached(ch);
+        partial
+    }
+
+    /// The pane's xterm is gone: keep its screen, stop streaming. Ignored when
+    /// a newer attach owns the channel.
+    pub fn detach(&self, gen: u64, snapshot: Option<Snapshot>) {
+        let t = self.tail.lock().unwrap();
+        let mut pane = self.pane.lock().unwrap();
+        if gen != pane.gen {
+            return;
+        }
+        self.sleep(&t, &mut pane);
+        if let Some(s) = snapshot.filter(|s| s.offset <= t.total()) {
+            pane.snapshot = Some(s);
+        }
+    }
+
+    /// A new page (first load, or a reload after a crash) has no xterm for this
+    /// pane, and numbers its attaches from `gen` on.
+    fn reset(&self, gen: u64) {
+        let t = self.tail.lock().unwrap();
+        let mut pane = self.pane.lock().unwrap();
+        pane.gen = gen;
+        self.sleep(&t, &mut pane);
+    }
+
+    fn sleep(&self, t: &Tail, pane: &mut Pane) {
+        let mut st = self.state.lock().unwrap();
+        if matches!(&*st, SinkState::Attached(_)) {
+            pane.answered = t.total();
+        }
+        pane.asked = None;
+        *st = SinkState::Dormant;
+    }
+
+    /// Whether this dormant pane should be rebuilt and serialized again before
+    /// the ring rolls past the screen it has: half a ring has gone by. Says yes
+    /// once per `REFRESH_EVERY`.
+    pub fn wants_refresh(&self) -> bool {
+        let t = self.tail.lock().unwrap();
+        if !matches!(&*self.state.lock().unwrap(), SinkState::Dormant) {
+            return false;
+        }
+        let mut pane = self.pane.lock().unwrap();
+        if pane.query && !pane.asked.is_some_and(|a| a.elapsed() < Duration::from_secs(1)) {
+            pane.asked = Some(Instant::now());
+            return true;
+        }
+        let base = pane.snapshot.as_ref().map_or(0, |s| s.offset);
+        // No screen to keep: only the ring is left (a crash).
+        if pane.snapshot.is_none() && t.start > 0 {
+            return false;
+        }
+        if t.total().saturating_sub(base) <= (t.cap / 2) as u64 || pane.asked.is_some_and(|a| a.elapsed() < REFRESH_EVERY) {
+            return false;
+        }
+        pane.asked = Some(Instant::now());
+        true
+    }
+
+    /// The dormant pane's snapshot, while the ring still continues it.
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        let t = self.tail.lock().unwrap();
+        if !matches!(&*self.state.lock().unwrap(), SinkState::Dormant) {
+            return None;
+        }
+        self.pane.lock().unwrap().snapshot.clone().filter(|s| s.offset >= t.start && s.offset <= t.total())
+    }
+
+    /// The stream's absolute offset now.
+    pub fn total(&self) -> u64 {
+        self.tail.lock().unwrap().total()
     }
 }
 
@@ -570,6 +731,7 @@ struct SinkFeed {
     /// launch's `--resume`.
     lost: Arc<AtomicBool>,
     activity: Arc<Activity>,
+    refused: Arc<AtomicBool>,
     early: Mutex<Option<Vec<Event>>>,
 }
 
@@ -578,6 +740,26 @@ struct SinkFeed {
 struct Activity {
     saw_output: AtomicBool,
     last: Mutex<Option<Instant>>,
+    /// When the PTY last changed size: a shell redraws its prompt for that,
+    /// which is not somebody using it.
+    resized: Mutex<Option<Instant>>,
+    /// Epoch ms of the last sign of use: typed into, or output that was not
+    /// the answer to a resize (Close Idle Terminals, `idle.rs`).
+    used_ms: AtomicU64,
+    used_saved: AtomicU64,
+}
+
+/// Output this soon after a resize is the redraw it caused.
+const RESIZE_REDRAW: Duration = Duration::from_secs(2);
+
+impl Activity {
+    fn used(&self) {
+        self.used_ms.store(now_ms(), Ordering::Relaxed);
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 impl SinkFeed {
@@ -587,8 +769,15 @@ impl SinkFeed {
                 self.sink.push_at(at, &bytes);
                 self.activity.saw_output.store(true, Ordering::Relaxed);
                 *self.activity.last.lock().unwrap() = Some(Instant::now());
+                if !self.activity.resized.lock().unwrap().is_some_and(|t| t.elapsed() < RESIZE_REDRAW) {
+                    self.activity.used();
+                }
             }
-            Event::Resize(cols, rows) => self.sink.resized(cols, rows),
+            Event::Resize(cols, rows) => {
+                self.sink.resized(cols, rows);
+                *self.activity.resized.lock().unwrap() = Some(Instant::now());
+            }
+            Event::Refused => self.refused.store(true, Ordering::Relaxed),
             Event::Exit => self.alive.store(false, Ordering::Relaxed),
             Event::Lost => {
                 self.lost.store(true, Ordering::Relaxed);
@@ -644,6 +833,10 @@ pub struct Session {
     /// The spawn fingerprint this claude was started with (`spawnprint.rs`);
     /// empty if it was spawned before Mulpex recorded one.
     spawn_print: String,
+    activity: Arc<Activity>,
+    /// The daemon said this session's typing queue is full (`Event::Refused`).
+    refused: Arc<AtomicBool>,
+    typing: Mutex<crate::typing::Watch>,
 }
 
 /// Where a spawn's child runs and with what — the app builds all of it, the
@@ -885,6 +1078,8 @@ impl Session {
         let alive = Arc::new(AtomicBool::new(true));
         let lost = Arc::new(AtomicBool::new(false));
         let activity = Arc::new(Activity::default());
+        activity.used();
+        let refused = Arc::new(AtomicBool::new(false));
         client.register(
             sid,
             Arc::new(SinkFeed {
@@ -892,6 +1087,7 @@ impl Session {
                 alive: Arc::clone(&alive),
                 lost: Arc::clone(&lost),
                 activity: Arc::clone(&activity),
+                refused: Arc::clone(&refused),
                 early: Mutex::new(None),
             }),
         );
@@ -955,7 +1151,7 @@ impl Session {
                 }
                 let mut line = seed.into_bytes();
                 line.push(b'\r');
-                client.send_input(sid, &line);
+                let _ = client.send_input(sid, &line);
             });
         }
 
@@ -1014,6 +1210,9 @@ impl Session {
             rows,
             cols,
             spawn_print: SPAWN_PRINT.to_string(),
+            activity,
+            refused,
+            typing: Default::default(),
         })
     }
 
@@ -1029,11 +1228,14 @@ impl Session {
         let sink = Arc::new(OutputSink::new(shell, (80, 24)));
         let alive = Arc::new(AtomicBool::new(true));
         let lost = Arc::new(AtomicBool::new(false));
+        let activity = Arc::new(Activity::default());
+        let refused = Arc::new(AtomicBool::new(false));
         let feed = Arc::new(SinkFeed {
             sink: Arc::clone(&sink),
             alive: Arc::clone(&alive),
             lost: Arc::clone(&lost),
-            activity: Arc::new(Activity::default()),
+            activity: Arc::clone(&activity),
+            refused: Arc::clone(&refused),
             early: Mutex::new(Some(Vec::new())),
         });
         client.register(sid, feed.clone());
@@ -1064,7 +1266,7 @@ impl Session {
             resizes,
             pair(&a["init"]),
             (cols, rows),
-            Replay { snapshot },
+            snapshot,
         );
         if a["alive"] == false {
             alive.store(false, Ordering::Relaxed);
@@ -1084,6 +1286,9 @@ impl Session {
             rows,
             cols,
             spawn_print: info["meta"]["print"].as_str().unwrap_or("").to_string(),
+            activity,
+            refused,
+            typing: Default::default(),
         })
     }
 
@@ -1109,8 +1314,8 @@ impl Session {
 
     /// Bind this session's frontend terminal channel (flushing pre-attach
     /// output, or rebuilding an adopted pane).
-    pub fn attach(&self, ch: Channel<String>) {
-        if self.sink.attach(ch) {
+    pub fn attach(&self, ch: Channel<String>, gen: u64) {
+        if self.sink.attach(ch, gen) {
             self.repaint();
         }
     }
@@ -1140,9 +1345,96 @@ impl Session {
         self.sink.desktop_tap()
     }
 
-    /// Forward raw bytes to the child's stdin (from xterm `onData`).
-    pub fn send(&mut self, bytes: &[u8]) {
-        self.client.send_input(self.sid, bytes);
+    /// Forward raw bytes to the child's stdin (from xterm `onData`). Returns
+    /// where its output stands, or why nobody received them.
+    pub fn send(&mut self, bytes: &[u8]) -> Result<u64, String> {
+        if self.lost_with_daemon() {
+            return Err("the Mulpex PTY daemon is not running".into());
+        }
+        if !self.is_alive() {
+            return Err("it has exited".into());
+        }
+        let at = self.sink.total();
+        self.client.send_input(self.sid, bytes).map_err(|e| format!("PTY daemon: {e}"))?;
+        self.activity.used();
+        if self.kind.is_agent() {
+            self.typing.lock().unwrap().typed(bytes, at);
+        }
+        Ok(at)
+    }
+
+    /// Epoch ms of the last sign of use (`Activity::used_ms`), 0 = not known.
+    pub fn used_ms(&self) -> u64 {
+        self.activity.used_ms.load(Ordering::Relaxed)
+    }
+
+    /// Keep `used_ms` in `path`, so it outlives an app restart. At most once a
+    /// minute per session.
+    pub fn save_used(&self, path: &Path) {
+        let used = self.used_ms();
+        if used >= self.activity.used_saved.load(Ordering::Relaxed) + 60_000 {
+            self.activity.used_saved.store(used, Ordering::Relaxed);
+            let _ = std::fs::write(path, used.to_string());
+        }
+    }
+
+    /// An adopted session's `used_ms`, from the previous app.
+    pub fn set_used_ms(&self, ms: u64) {
+        self.activity.used_ms.store(ms, Ordering::Relaxed);
+        self.activity.used_saved.store(ms, Ordering::Relaxed);
+    }
+
+    /// Whether the agent answers what is typed (`typing.rs`): one step, from the
+    /// poll loop. A `Nudge` is carried out here.
+    pub fn tick_typing(&self) -> Option<crate::typing::Step> {
+        if !self.kind.is_agent() || !self.is_alive() {
+            return None;
+        }
+        let step = self.typing.lock().unwrap().tick(self.sink.total(), self.refused.swap(false, Ordering::Relaxed));
+        if step == Some(crate::typing::Step::Nudge) {
+            self.repaint();
+        }
+        step
+    }
+
+    /// The frontend's answer to `Step::Check`.
+    pub fn typing_checked(&self, prompt_open: bool) -> bool {
+        self.typing.lock().unwrap().checked(prompt_open, self.sink.total())
+    }
+
+    /// Why this agent counts as not reacting, if it does.
+    pub fn stuck(&self) -> Option<crate::typing::Stuck> {
+        self.typing.lock().unwrap().stuck()
+    }
+
+    /// The facts for `typing::report`, never what was typed.
+    pub fn typing_facts(&self) -> String {
+        let last = self.activity.last.lock().unwrap().map_or("none since the app started".into(), |t| format!("{} ms ago", t.elapsed().as_millis()));
+        format!("output offset {}, last output {last}, pid {:?}, {}x{}", self.sink.total(), self.child_pid, self.cols, self.rows)
+    }
+
+    /// The dormant pane needs its screen serialized again (`OutputSink`).
+    pub fn wants_refresh(&self) -> bool {
+        self.is_alive() && self.sink.wants_refresh()
+    }
+
+    /// The page was loaded again: no pane has an xterm (`OutputSink::reset`).
+    pub fn reset_pane(&self, gen: u64) {
+        self.sink.reset(gen);
+    }
+
+    /// The dormant pane's kept screen, if the ring still continues it.
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        self.sink.snapshot()
+    }
+
+    /// This pane's xterm was dropped (`OutputSink::detach`).
+    pub fn detach(&self, gen: u64, snapshot: Option<Snapshot>) {
+        self.sink.detach(gen, snapshot);
+    }
+
+    pub fn child_pid(&self) -> Option<libc::pid_t> {
+        self.child_pid
     }
 
     /// Resize the PTY so the child re-lays-out. No-op if unchanged. The sink
@@ -1199,12 +1491,12 @@ impl Session {
     /// printed on its way out (an error of its own, usually) rather than
     /// replacing it, and it works whether the frontend has attached yet or not:
     /// a session that dies during startup restore does so long before its xterm
-    /// exists, and `Buffering` holds the notice until `attach_session` flushes.
+    /// exists, and the sink keeps the notice for every pane built later.
     pub fn notice(&self, text: &str) {
         // CRLF, not LF: the PTY is in raw mode, so a bare newline moves down a
         // row without returning to column 0 and the next line starts staircased
         // under the end of this one.
-        self.sink.push_local(format!("\r\n{text}\r\n").as_bytes());
+        self.sink.push_local(&format!("\r\n{text}\r\n"));
     }
 }
 
@@ -1639,36 +1931,160 @@ mod tests {
         (ch, got)
     }
 
-    /// A reloaded page (its web process crashed) attaches a blank xterm to a
-    /// sink that is already streaming: it must be rebuilt from the ring, not
-    /// left blank. From spawn when the ring still holds it (exact); otherwise
-    /// what there is, asking for a redraw.
+    fn msgs(got: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+        got.lock().unwrap().clone()
+    }
+
+    fn snapshot(data: &str, offset: u64) -> Snapshot {
+        Snapshot { data: data.into(), offset, cols: 120, rows: 40, notes: 0 }
+    }
+
+    /// A pane built again (a reloaded page, a row opened after its xterm was
+    /// dropped) replays the ring from spawn while the ring still holds it.
     #[test]
     fn a_second_attach_replays_the_ring() {
         let sink = OutputSink::new(false, (100, 30));
         sink.push(b"one ");
         let (first, got1) = recording_channel();
-        assert!(!sink.attach(first));
+        assert!(!sink.attach(first, 1));
         sink.resized(120, 40);
         sink.push(b"two");
-        assert_eq!(got1.lock().unwrap().len(), 3, "buffered flush, resize, live");
+        let before = msgs(&got1);
 
         let (second, got2) = recording_channel();
-        assert!(!sink.attach(second), "the ring starts at spawn: exact, no redraw");
-        let msgs = got2.lock().unwrap().clone();
-        assert_eq!(msgs[0], snap_msg(100, 30, 0, ""));
-        assert_eq!(msgs[1], b64encode(b"one "));
-        assert_eq!(msgs[2], resize_msg(120, 40));
-        assert_eq!(msgs[3], b64encode(b"two"));
+        assert!(!sink.attach(second, 2), "the ring starts at spawn: exact, no redraw");
+        let want = [snap_msg(100, 30, 0, "", 0), answer_msg(), b64encode(b"one "), resize_msg(120, 40), b64encode(b"two"), live_msg(false)];
+        assert_eq!(msgs(&got2), want);
         sink.push(b"!");
-        assert_eq!(got2.lock().unwrap().last().unwrap(), &b64encode(b"!"), "then live");
-        assert_eq!(got1.lock().unwrap().len(), 3, "the dead page's channel gets nothing more");
+        assert_eq!(msgs(&got2).last().unwrap(), &b64encode(b"!"), "then live");
+        assert_eq!(msgs(&got1), before, "the first channel gets nothing more");
 
         sink.push(&vec![b'z'; CLAUDE_TAIL_BYTES]);
-        let (third, _got3) = recording_channel();
-        assert!(sink.attach(third), "a rolled-over ring can't be exact: redraw");
+        let (third, got3) = recording_channel();
+        assert!(sink.attach(third, 3), "a rolled-over ring can't be exact: redraw");
+        assert_eq!(msgs(&got3).last().unwrap(), &live_msg(true));
     }
 
+    /// Dropping a pane keeps its screen; opening it again paints that and only
+    /// what was printed since.
+    #[test]
+    fn a_dropped_pane_comes_back_from_its_screen() {
+        let sink = OutputSink::new(false, (120, 40));
+        sink.push(b"0123456789");
+        let (a, got) = recording_channel();
+        sink.attach(a, 1);
+        sink.detach(1, Some(snapshot("SCREEN", 8)));
+        let n = msgs(&got).len();
+        sink.push(b"abc");
+        sink.resized(90, 20);
+        sink.push(b"d");
+        assert_eq!(msgs(&got).len(), n, "nothing is streamed to a dropped pane");
+        assert_eq!(sink.snapshot(), Some(snapshot("SCREEN", 8)));
+
+        let (b, got) = recording_channel();
+        assert!(!sink.attach(b, 2));
+        let want = [
+            snap_msg(120, 40, 8, "SCREEN", 0),
+            b64encode(b"89"),
+            answer_msg(),
+            b64encode(b"abc"),
+            resize_msg(90, 20),
+            b64encode(b"d"),
+            live_msg(false),
+        ];
+        assert_eq!(msgs(&got), want);
+        assert_eq!(sink.snapshot(), None, "a pane on screen has no kept one");
+    }
+
+    /// The pane was opened again before its drop arrived: the late drop must not
+    /// silence the pane on screen, nor a late attach steal it.
+    #[test]
+    fn a_late_detach_or_attach_is_ignored() {
+        let sink = OutputSink::new(false, (120, 40));
+        let (a, _ga) = recording_channel();
+        let (b, gb) = recording_channel();
+        sink.attach(a, 1);
+        sink.attach(b, 2);
+        sink.detach(1, Some(snapshot("OLD", 0)));
+        let (c, gc) = recording_channel();
+        assert!(!sink.attach(c, 1));
+        sink.push(b"x");
+        assert_eq!(msgs(&gb).last().unwrap(), &b64encode(b"x"));
+        assert!(msgs(&gc).is_empty());
+        // A new page starts over: its first number may be anything.
+        sink.reset(50);
+        sink.push(b"y");
+        assert_eq!(msgs(&gb).last().unwrap(), &b64encode(b"x"), "dormant after a reload");
+    }
+
+    /// A program that asks its terminal something while its pane has no xterm
+    /// gets one at once, and each question is answered by one xterm only.
+    #[test]
+    fn a_question_to_the_terminal_wakes_a_dormant_pane() {
+        for q in [&b"\x1b[6n"[..], b"x\x1b[?6n", b"\x1b[c", b"\x1b[>0c", b"\x1b[>0q", b"\x1b[?u", b"\x1b[?2026$p", b"\x1b]11;?\x07", b"\x1b]10;?\x1b\\", b"\x1b[18t"] {
+            assert!(asks_terminal(q), "{q:?}");
+        }
+        for not in [&b"\x1b[31m"[..], b"\x1b[2 q", b"\x1b[>5u", b"\x1b[<u", b"\x1b]0;why?\x07", b"\x1b[22;0t", b"6n", b"\x1b["] {
+            assert!(!asks_terminal(not), "{not:?}");
+        }
+        let sink = OutputSink::new(false, (80, 24));
+        sink.push(b"hi\x1b[");
+        assert!(!sink.wants_refresh());
+        sink.push(b"6n");
+        assert!(sink.wants_refresh());
+        let (a, got) = recording_channel();
+        sink.attach(a, 1);
+        assert_eq!(msgs(&got)[1], answer_msg(), "never seen by an xterm: answered from the start");
+        sink.push(b"\x1b[c");
+        sink.detach(1, None);
+        assert!(!sink.wants_refresh());
+        let (b, got) = recording_channel();
+        sink.attach(b, 2);
+        assert_eq!(msgs(&got), [snap_msg(80, 24, 0, "", 0), b64encode(b"hi\x1b[6n\x1b[c"), answer_msg(), live_msg(false)]);
+    }
+
+    /// A line of Mulpex's own ("failed to start…") is kept for the pane built
+    /// later, and painted once.
+    #[test]
+    fn a_note_survives_until_its_pane_is_built() {
+        let sink = OutputSink::new(false, (120, 40));
+        sink.push(b"out");
+        sink.push_local("why it failed");
+        let (a, got) = recording_channel();
+        sink.attach(a, 1);
+        assert_eq!(msgs(&got).iter().filter(|m| **m == note_msg("why it failed")).count(), 1);
+        sink.detach(1, Some(Snapshot { notes: 1, ..snapshot("out + why", 3) }));
+        sink.push_local("more");
+        let (b, got) = recording_channel();
+        sink.attach(b, 2);
+        assert_eq!(msgs(&got), [snap_msg(120, 40, 3, "out + why", 1), answer_msg(), note_msg("more"), live_msg(false)]);
+    }
+
+    /// A dormant pane asks for a new screen once half a ring went by, before the
+    /// ring rolls past the one it has; a stale screen is still painted, for its
+    /// scrollback and modes.
+    #[test]
+    fn a_dormant_pane_asks_for_a_refresh_in_time() {
+        let sink = OutputSink::new(false, (120, 40));
+        assert!(!sink.wants_refresh());
+        sink.push(&vec![b'a'; CLAUDE_TAIL_BYTES / 2 + 1]);
+        assert!(sink.wants_refresh());
+        assert!(!sink.wants_refresh(), "asked once, then not again at once");
+        let (a, _g) = recording_channel();
+        sink.attach(a, 1);
+        let at = sink.total();
+        sink.detach(1, Some(snapshot("S", at)));
+        assert!(!sink.wants_refresh(), "fresh");
+        sink.push(&vec![b'b'; CLAUDE_TAIL_BYTES + 5]);
+        assert!(sink.wants_refresh());
+        assert_eq!(sink.snapshot(), None, "the ring no longer continues it");
+        let (b, got) = recording_channel();
+        assert!(sink.attach(b, 2), "redraw");
+        let m = msgs(&got);
+        assert_eq!(m[0], snap_msg(120, 40, at, "S", 0));
+        assert_eq!(m[1], resize_msg(120, 40));
+        assert_eq!(m[2], format!("{{\"offset\":{},\"t\":\"at\"}}", at + 5));
+    }
 
     /// The task a spawner writes must reach the child WHOLE. This is the
     /// regression that cost two instances their briefs: the prompt used to be
