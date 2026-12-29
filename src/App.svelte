@@ -115,7 +115,7 @@
   import { pastePaths } from "./lib/paths";
   import { IS_LINUX } from "./lib/platform";
   import { addPin, dropPins, loadPins, reloadPins } from "./lib/pins";
-  import { openPanel } from "./lib/rightPanel";
+  import { openPanel, panelTab } from "./lib/rightPanel";
   import { dropBoard, loadBoard, takeDrop } from "./lib/board";
   import { closePage, dropDocs, loadDocs } from "./lib/docs";
   import { dropQuestions, loadQuestions, showQuestion } from "./lib/questions";
@@ -2152,6 +2152,9 @@
           text: [...document.querySelectorAll(".empty, .banner, .toast, .notice, [role=dialog], [role=menu]")].map((e) => e.textContent?.trim()),
           rows: [...document.querySelectorAll<HTMLElement>(".sidebar .row, .sidebar .group")].map((e) => e.innerText.replace(/\s+/g, " ").trim()),
           pane: document.querySelector<HTMLElement>("main .card")?.innerText ?? null,
+          panelTab: get(panelTab),
+          panelTabShown: document.querySelector<HTMLElement>("[aria-label='Side panel'] [role=tab][aria-selected=true]")?.innerText ?? null,
+          explainBox: document.querySelector<HTMLTextAreaElement>("[aria-label=Explain] textarea:last-of-type")?.value ?? null,
           panel: document.querySelector<HTMLElement>(".roles")?.innerText ?? null,
           dialogs: { pickerHost, showConnect, renameHostFor: renameHostFor?.slot ?? null },
           compactsHeld: get(compactsHeld),

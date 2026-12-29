@@ -10,7 +10,7 @@
   // column for the whole app, never per instance, and why a drag of its edge
   // only commits its width on release.
   import { activeProjectHandle, activeId } from "../stores";
-  import { rightPanel, setTab, setPanelFrac, clampFrac, resetPanelWidth, tabsWidth, type PanelTab } from "../rightPanel";
+  import { panelTab, setTab, setPanelFrac, clampFrac, resetPanelWidth, tabsWidth, type PanelTab } from "../rightPanel";
   import { boards, unreadCount, proposalCount } from "../board";
   import { pins, pinKey } from "../pins";
   import { explains, explainKey, isStreaming } from "../explain";
@@ -142,8 +142,8 @@
         <button
           role="tab"
           class="tab"
-          class:on={$rightPanel.tab === t.tab}
-          aria-selected={$rightPanel.tab === t.tab}
+          class:on={$panelTab === t.tab}
+          aria-selected={$panelTab === t.tab}
           title={t.keys}
           onclick={() => pick(t.tab)}
         >
@@ -159,17 +159,17 @@
     </div>
   </header>
   <div class="body">
-    {#if $rightPanel.tab === "board"}
+    {#if $panelTab === "board"}
       <BoardTab />
-    {:else if $rightPanel.tab === "roles"}
+    {:else if $panelTab === "roles"}
       <RolesTab />
-    {:else if $rightPanel.tab === "pins"}
+    {:else if $panelTab === "pins"}
       <PinsTab />
-    {:else if $rightPanel.tab === "explain"}
+    {:else if $panelTab === "explain"}
       <ExplainTab />
     {/if}
     <!-- Never unmounted: its open pages would reload. -->
-    <DocsTab on={$rightPanel.tab === "docs"} />
+    <DocsTab on={$panelTab === "docs"} />
   </div>
 </aside>
 {#if ghostX != null}

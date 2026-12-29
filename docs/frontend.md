@@ -393,9 +393,12 @@ the app's own menus and before the webview gets a keydown, so neither layer can 
 same day Board took ⌘⇧B from Ask All Claudes (rarely used), which moved to ⌘⇧D. Until 2026-11-30 ⌘⇧L (and a ✕ in the header) showed and hid
 the whole panel; the user asked for one key per tab instead, to swap between them quickly. Each tab
 shows the focused instance's content, except the Board and Docs, which are the project's. Shell:
-`RightPanel.svelte`; state: `lib/rightPanel.ts` (`frac`, `tab`, in localStorage as
-`mulpex.rightPanel`, migrated once from the old `mulpex.pinsPanel`; a saved `open: false` from
-before is ignored). ⌘⇧P with a selection pins and opens the Pins tab; with none it shows Pins.
+`RightPanel.svelte`; state: `lib/rightPanel.ts` (`frac`, `tabs`, in localStorage as
+`mulpex.rightPanel`; the width is migrated once from the old `mulpex.pinsPanel`; a saved
+`open: false` or global `tab` from before is ignored).
+**Each project remembers its own tab** (since 2026-12-29; the Board until one is picked), across
+restarts, keyed by host slot + folder (`lib/panelTabs.ts`). So a project switch can unmount a tab:
+text the user is typing there must live outside the component (Explain's drafts do). ⌘⇧P with a selection pins and opens the Pins tab; with none it shows Pins.
 ⌘⇧F shows the project's Docs & Sheets; an open page there is a live iframe that must never be
 unmounted or moved ([docs-sheets.md](docs-sheets.md)).
 ⌘⇧E shows the Explain chat with its question box focused, quoting any selected text ([explain.md](explain.md)).

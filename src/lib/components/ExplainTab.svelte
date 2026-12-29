@@ -1,3 +1,9 @@
+<script module lang="ts">
+  /** Unsent drafts per instance, so switching instances doesn't mix them. Kept
+   *  out of the component: a project on another tab unmounts it. */
+  const drafts: Record<string, string> = $state({});
+</script>
+
 <script lang="ts">
   import { tick } from "svelte";
   import { explains, explainQuotes, removeQuote, explainKey, closeExplain, askExplain, isStreaming, explainFocus, splitAnswer, editTurn, sendToClaude } from "../explain";
@@ -21,8 +27,6 @@
   const ex = $derived(handle != null && id != null ? $explains.get(explainKey(handle, id)) : undefined);
   const busy = $derived(ex ? isStreaming(ex) : false);
 
-  /** Unsent drafts per instance, so switching instances doesn't mix them. */
-  let drafts: Record<string, string> = $state({});
   const dkey = $derived(handle != null && id != null ? explainKey(handle, id) : "");
   const quotes = $derived($explainQuotes.get(dkey) ?? []);
   const canSend = $derived(!busy && (quotes.length > 0 || !!(drafts[dkey] ?? "").trim()));

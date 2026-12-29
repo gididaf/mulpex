@@ -10,15 +10,23 @@
 // pane's width once the user dragged it; null = the default, exactly as wide as
 // the five tabs on one line (`tabsWidth`). Remembered in localStorage — a
 // per-viewer nicety.
+//
+// The WIDTH is one for the whole app; the TAB is each project's own (the user's
+// call, 2026-12-29): switching projects shows the tab last picked there, the
+// Board if none was. Switching tabs never resizes anything.
 
-import { writable } from "svelte/store";
+import { derived, get, writable } from "svelte/store";
+import { slotOf } from "./hosts";
+import { parseTabs, tabKey, tabOf, withTab, type PanelTab, type ProjectTabs } from "./panelTabs";
+import { activeProject, type ProjectState } from "./stores";
 
-export type PanelTab = "board" | "docs" | "roles" | "pins" | "explain";
+export type { PanelTab } from "./panelTabs";
 
 export interface RightPanel {
   /** null = never dragged: the default width. */
   frac: number | null;
-  tab: PanelTab;
+  /** The tab each project was left on (`panelTabs.ts`). */
+  tabs: ProjectTabs;
 }
 
 const KEY = "mulpex.rightPanel";
@@ -42,26 +50,20 @@ const savedFrac = (f: number) => (f === OLD_DEFAULT ? null : clampFrac(f));
 export const panelWidth = (frac: number | null, tabs: number | null) =>
   frac != null ? `${frac * 100}%` : tabs != null ? `min(${tabs}px, 40%)` : "30%";
 
-const TABS: PanelTab[] = ["board", "docs", "roles", "pins", "explain"];
-
-/** A saved `open: false` (the panel could hide until
- *  2026-11-30) is ignored: the panel is always shown now. */
+/** Saved values from before are read for their width only: `open: false` (the
+ *  panel could hide until 2026-11-30) and the one `tab` for every project (until
+ *  2026-12-29). */
 function parsePanel(saved: string | null, old: string | null): RightPanel {
-  const def: RightPanel = { frac: null, tab: "board" };
   try {
     const v = JSON.parse(saved ?? "null");
-    if (v && (v.frac === null || typeof v.frac === "number")) {
-      // "todo" was the Board's tab before it replaced the To Do list, and
-      // "questions" had its own tab until it moved into the Board's.
-      const tab = v.tab === "todo" || v.tab === "questions" ? "board" : v.tab;
-      return { frac: v.frac === null ? null : savedFrac(v.frac), tab: TABS.includes(tab) ? tab : "board" };
-    }
+    if (v && (v.frac === null || typeof v.frac === "number"))
+      return { frac: v.frac === null ? null : savedFrac(v.frac), tabs: parseTabs(v.tabs) };
     const o = JSON.parse(old ?? "null");
-    if (o && typeof o.frac === "number") return { frac: savedFrac(o.frac), tab: "pins" };
+    if (o && typeof o.frac === "number") return { frac: savedFrac(o.frac), tabs: {} };
   } catch {
     /* unreadable: defaults */
   }
-  return def;
+  return { frac: null, tabs: {} };
 }
 
 function load(): RightPanel {
@@ -81,8 +83,21 @@ rightPanel.subscribe((v) => {
   }
 });
 
-/** Show `tab`. Already showing it: nothing changes. */
-export const openPanel = (tab: PanelTab) => rightPanel.update((p) => (p.tab === tab ? p : { ...p, tab }));
+const keyOf = (p: ProjectState | null) => (p ? tabKey(slotOf(p.handle), p.dir) : null);
+
+/** The tab the active project shows; the Board while none is open. */
+export const panelTab = derived([rightPanel, activeProject], ([$r, $p]): PanelTab => tabOf($r.tabs, keyOf($p)));
+
+/** Show `tab` in the active project. Already showing it, or no project open:
+ *  nothing changes. */
+export function openPanel(tab: PanelTab) {
+  const key = keyOf(get(activeProject));
+  if (key == null) return;
+  rightPanel.update((r) => {
+    const tabs = withTab(r.tabs, key, tab);
+    return tabs === r.tabs ? r : { ...r, tabs };
+  });
+}
 export const setTab = openPanel;
 export const setPanelFrac = (frac: number) =>
   rightPanel.update((p) => ({ ...p, frac: clampFrac(frac) }));
