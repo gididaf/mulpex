@@ -1045,7 +1045,8 @@ claude already over it goes at once. (Until 2026-10-20 the row itself was exclud
 only; the user asked for the orchestrator to compact itself too, and existing rules picked that up
 with no migration. Its own line reads `auto-compact: …`, without the `(claude#N)`.)
 
-- **On by default at 50% since 2026-12-08** (the user's call): every row *born* in
+- **On by default at 70% since 2026-12-29** (50% from 2026-12-08, which the user found too early;
+  rows born then keep their 50%): every row *born* in
   `Core::spawn_with_parent` — ⌘T, ⌘⌥L, `hub_spawn`, ⌘L resume — gets `DEFAULT_AUTO_COMPACT` if it
   is a claude or a local coder (`default_auto_compact`); a codex starts off. It is silent (no
   "the user enabled…" message). Restored and ⌘⇧R rows keep what the store holds, so rows from

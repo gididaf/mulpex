@@ -3994,10 +3994,10 @@ fn read_adopt_manifest(state_dir: &Path) -> Vec<AdoptRow> {
 /// The thresholds the context menu offers for auto-compact.
 pub const AUTO_COMPACT_CHOICES: [u8; 4] = [50, 60, 70, 80];
 
-/// The rule a newly created row starts with: 50% for a claude or a local
+/// The rule a newly created row starts with: 70% for a claude or a local
 /// coder, none for a codex (it compacts itself). Must be one of
 /// `AUTO_COMPACT_CHOICES` so the context menu shows it ticked.
-pub const DEFAULT_AUTO_COMPACT: u8 = 50;
+pub const DEFAULT_AUTO_COMPACT: u8 = 70;
 
 fn default_auto_compact(agent: Agent) -> Option<u8> {
     match agent {
@@ -6311,17 +6311,18 @@ mod tests {
         let inbox = core.state_dir.join("inbox").join(a.to_string());
         let mail = || std::fs::read_dir(&inbox).map(|d| d.count()).unwrap_or(0);
 
-        assert!(!core.set_auto_compact(term, Some(70)), "a terminal");
+        assert!(!core.set_auto_compact(term, Some(60)), "a terminal");
         assert!(!core.set_auto_compact(a, Some(73)), "not a menu choice");
         assert_eq!(mail(), 0);
 
-        assert!(core.set_auto_compact(a, Some(70)));
-        assert!(!core.set_auto_compact(a, Some(70)), "no change, no second message");
+        // Not the default (70), which the new row already has.
+        assert!(core.set_auto_compact(a, Some(60)));
+        assert!(!core.set_auto_compact(a, Some(60)), "no change, no second message");
         assert_eq!(mail(), 1);
         let infos = core.session_infos();
-        assert_eq!(infos.iter().find(|s| s.id == a).unwrap().auto_compact, Some(70));
+        assert_eq!(infos.iter().find(|s| s.id == a).unwrap().auto_compact, Some(60));
         let saved = core.store.load();
-        assert_eq!(saved.iter().find(|s| s.id == Some(a)).unwrap().auto_compact, Some(70));
+        assert_eq!(saved.iter().find(|s| s.id == Some(a)).unwrap().auto_compact, Some(60));
 
         assert!(core.set_auto_compact(a, None));
         assert_eq!(mail(), 2);
@@ -6331,7 +6332,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A new claude starts with the rule on at 50%, silently; an explicit Off
+    /// A new claude starts with the rule on at 70%, silently; an explicit Off
     /// is what the store keeps. A codex starts with none.
     #[test]
     fn new_claude_starts_with_auto_compact_on() {
@@ -6347,14 +6348,14 @@ mod tests {
 
         core.persist_sessions();
         let saved = core.store.load();
-        assert_eq!(saved.iter().find(|s| s.id == Some(a)).unwrap().auto_compact, Some(50));
+        assert_eq!(saved.iter().find(|s| s.id == Some(a)).unwrap().auto_compact, Some(70));
 
         assert!(core.set_auto_compact(a, None));
         let saved = core.store.load();
         assert_eq!(saved.iter().find(|s| s.id == Some(a)).unwrap().auto_compact, None);
 
         assert_eq!(default_auto_compact(Agent::Codex), None);
-        assert_eq!(default_auto_compact(Agent::Local), Some(50));
+        assert_eq!(default_auto_compact(Agent::Local), Some(70));
 
         core.teardown();
         let _ = std::fs::remove_dir_all(&root);
