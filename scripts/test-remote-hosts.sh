@@ -189,6 +189,21 @@ if [ -n "${LOCALCODER:-}" ]; then
   fi
 fi
 
+# Right-click the connected host › Reconnect now: a new link, same panes.
+links() { grep -c "reconnect host=1" "$WORK/B/remote/mirror.log" 2>/dev/null || true; }
+before=$(links)
+drive '{"click":".hosts .host","text":"◆","context":true}'
+drive '{"click":".menu .item","text":"Reconnect now"}'
+sleep 6
+if [ "$(links)" = "$((${before:-0} + 1))" ] && python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["hosts"][0]["state"]=="connected"' "$WORK/B/dump/ui.txt"; then
+  echo "  ✓ Reconnect now on a connected host dialed again"
+else
+  echo "  ✗ Reconnect now did not reconnect"; FAIL=1
+fi
+req '{"op":"send","id":1,"data":"echo after-reconnect-now\r"}'
+sleep 3
+check "after Reconnect now" 1 2
+
 kill "$RELAY"; sleep 2
 req '{"op":"send","id":1,"data":"echo while-the-relay-was-down\r"}'
 sleep 1; relay; sleep 14

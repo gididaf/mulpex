@@ -337,7 +337,9 @@ already on the new release's wire is not touched.
   - a connection dot.
 - **Clicking a host** lands on its first project with a claude that needs you, else the one last
   in front there.
-- **Right-click a host:** Rename / Disconnect or Connect / Reconnect now / Remove.
+- **Right-click a host:** Rename / Disconnect or Connect / Reconnect now / Remove. Reconnect now is
+  there while connected too (`host_reconnect`: drops the link and dials again; the host's claudes
+  don't notice), hidden only while that link carries an update order.
 - **The tab bar** shows the host in front's projects. ⌘1–9 and ⌘⇧[ / ⌘⇧] act within it.
 - **Switching hosts:** ⌘⌥[ / ⌘⌥], declared in the menu and also claimed in `onGlobalKey` by
   `e.code`, because Option changes the bracket's character. On Linux it is `A-Bracket*` in

@@ -1179,8 +1179,9 @@ pub fn host_input(host: u32, project_handle: u64, id: usize, data: Vec<u8>, n: u
     send_to(host, json!({"t": "in", "h": h, "id": id, "d": b64(&data), "n": n}))
 }
 
-/// Drop a link that no longer answers and dial again. Not while it carries an
-/// update order.
+/// Drop a connected host's link and dial again: typing got no answer, or the
+/// user asked (the host menu's Reconnect now). Not while it carries an update
+/// order.
 #[tauri::command]
 pub fn host_reconnect(host: u32) {
     {
@@ -1190,7 +1191,7 @@ pub fn host_reconnect(host: u32) {
             return;
         }
     }
-    mirror_log(&format!("reconnect host={host}: typing got no answer"));
+    mirror_log(&format!("reconnect host={host}"));
     fail_pending_of(host);
     start(host, None);
 }

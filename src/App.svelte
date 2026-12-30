@@ -31,6 +31,7 @@
     saveCheck,
     focusSession,
     getHubSnapshot,
+    hostReconnect,
     remoteReply,
     setSessionMuted,
     setSessionCollapsed,
@@ -297,6 +298,7 @@
     const st = get(hosts).get(slot);
     if (!st) return;
     const connected = st.state === "connected";
+    const updateRunning = !!st.update && !["done", "error", "cancelled"].includes(st.update.step);
     ctx = {
       x: e.clientX,
       y: e.clientY,
@@ -305,8 +307,10 @@
         st.enabled
           ? { label: "Disconnect", run: () => void connectHost(slot, false) }
           : { label: "Connect", run: () => void connectHost(slot, true) },
-        ...(st.enabled && !connected
-          ? [{ label: "Reconnect now", run: () => void connectHost(slot, true) }]
+        // Also while connected, for a link that looks fine and isn't. Not while
+        // it carries an update order: `host_reconnect` would refuse.
+        ...(st.enabled && !(connected && updateRunning)
+          ? [{ label: "Reconnect now", run: () => void (connected ? hostReconnect(slot) : connectHost(slot, true)) }]
           : []),
         ...(connected ? [{ label: "Restart Mulpex…", run: () => void restartHost(slot) }] : []),
         ...(hostBehind(st, get(appVersion))
